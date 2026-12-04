@@ -24,6 +24,35 @@ import (
 // NonEmptyString は空でない文字列の JSON Schema。
 var NonEmptyString = map[string]any{"type": "string", "minLength": 1}
 
+// SecretSchema は、保管庫の秘密情報の名前を書いた `{"$secret": 名前}` の JSON Schema。
+var SecretSchema = map[string]any{
+	"type": "object", "additionalProperties": false, "required": []any{"$secret"},
+	"properties":  map[string]any{"$secret": NonEmptyString},
+	"description": "保管庫の秘密情報の名前。値は入力先のオリジンで引く",
+}
+
+// ValueSchema は設定の値(Value)の JSON Schema。
+var ValueSchema = map[string]any{"anyOf": []any{map[string]any{"type": "string"}, SecretSchema}}
+
+// Value は設定に書く値。文字列か、`{"$secret": 名前}` を読んだ expr.Secret。Env.Reveal で文字列にする。
+type Value struct{ V any }
+
+func (v *Value) UnmarshalJSON(data []byte) error {
+	var text string
+	if err := json.Unmarshal(data, &text); err == nil {
+		v.V = text
+		return nil
+	}
+	var ref struct {
+		Name string `json:"$secret"`
+	}
+	if err := json.Unmarshal(data, &ref); err != nil {
+		return err
+	}
+	v.V = expr.Secret{Name: ref.Name}
+	return nil
+}
+
 // ArgKind は引数の書き方。
 type ArgKind int
 
@@ -198,45 +227,11 @@ type Call struct {
 	// Args は評価済みの引数。Fill の秘密情報は expr.Secret のまま届く。
 	Args map[string]any
 	Env  *Env
-
-	mu       sync.Mutex
-	revealed []string
 }
 
 // String は引数を文字列として返す。なければ空。
 func (c *Call) String(name string) string {
 	return expr.Text(c.Args[name])
-}
-
-// Reveal は Fill の値を文字列にする。秘密情報なら、入力先のオリジンで保管庫から引く。
-// 引いた値は、操作のエラーメッセージから伏せる。
-func (c *Call) Reveal(ctx context.Context, value any, origin string) (string, error) {
-	s, ok := value.(expr.Secret)
-	if !ok {
-		return expr.Text(value), nil
-	}
-	v, err := c.Env.Secrets.Get(ctx, origin, s.Name)
-	if err != nil {
-		return "", err
-	}
-	c.mu.Lock()
-	c.revealed = append(c.revealed, v)
-	c.mu.Unlock()
-	return v, nil
-}
-
-// Redact は err のメッセージから、この呼び出しで引いた秘密情報を伏せる。
-func (c *Call) Redact(err error) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if len(c.revealed) == 0 {
-		return err
-	}
-	msg := err.Error()
-	for _, v := range c.revealed {
-		msg = strings.ReplaceAll(msg, v, "***")
-	}
-	return errors.New(msg)
 }
 
 // Env は 1 回の実行の中で操作が共有するもの。
@@ -254,6 +249,44 @@ type Env struct {
 
 	mu       sync.Mutex
 	sessions map[string]*session
+	// revealed は、この実行で保管庫から引いた秘密情報。
+	revealed []string
+}
+
+// Reveal は、Fill や設定の値を文字列にする。秘密情報(expr.Secret)なら、入力先のオリジンで保管庫から引く。
+// 引いた値は、この実行のあいだ、操作のエラーメッセージから伏せる。
+func (env *Env) Reveal(ctx context.Context, value any, origin string) (string, error) {
+	s, ok := value.(expr.Secret)
+	if !ok {
+		return expr.Text(value), nil
+	}
+	if origin == "" {
+		return "", fmt.Errorf("秘密情報 %s を引くオリジンがありません", s.Name)
+	}
+	v, err := env.Secrets.Get(ctx, origin, s.Name)
+	if err != nil {
+		return "", err
+	}
+	if v != "" {
+		env.mu.Lock()
+		env.revealed = append(env.revealed, v)
+		env.mu.Unlock()
+	}
+	return v, nil
+}
+
+// Redact は err のメッセージから、この実行で引いた秘密情報を伏せる。
+func (env *Env) Redact(err error) error {
+	env.mu.Lock()
+	defer env.mu.Unlock()
+	if len(env.revealed) == 0 {
+		return err
+	}
+	msg := err.Error()
+	for _, v := range env.revealed {
+		msg = strings.ReplaceAll(msg, v, "***")
+	}
+	return errors.New(msg)
 }
 
 type session struct {
