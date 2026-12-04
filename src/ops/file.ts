@@ -1,19 +1,43 @@
-import { isAbsolute, relative, resolve, SEPARATOR } from "@std/path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  SEPARATOR,
+} from "@std/path";
 import type { Op } from "./op.ts";
 
 export const fileOps: Record<string, Op> = {
   "file.read": async ({ path }, { workdir }) =>
-    await Deno.readTextFile(inside(workdir, String(path))),
+    await Deno.readTextFile(await inside(workdir, String(path))),
   "file.write": async ({ path, text }, { workdir }) => {
-    await Deno.writeTextFile(inside(workdir, String(path)), String(text));
+    const target = await inside(workdir, String(path));
+    await Deno.writeTextFile(target, String(text));
   },
 };
 
-function inside(workdir: string, path: string): string {
-  const full = resolve(workdir, path);
-  const rel = relative(workdir, full);
+/** シンボリックリンクを辿った先が作業フォルダの中にあるときだけ、その実パスを返す。 */
+async function inside(workdir: string, path: string): Promise<string> {
+  const root = await Deno.realPath(workdir);
+  const real = await realPath(resolve(root, path));
+  const rel = relative(root, real);
   if (rel === ".." || rel.startsWith(".." + SEPARATOR) || isAbsolute(rel)) {
     throw new Error(`作業フォルダの外です: ${path}`);
   }
-  return full;
+  return real;
+}
+
+/** まだないファイルは、親フォルダの実パスに名前を付けて返す。 */
+async function realPath(path: string): Promise<string> {
+  try {
+    return await Deno.realPath(path);
+  } catch (error) {
+    if (!(error instanceof Deno.errors.NotFound)) throw error;
+    if (await Deno.lstat(path).then(() => true, () => false)) {
+      throw new Error(`リンク先がありません: ${path}`);
+    }
+    return join(await Deno.realPath(dirname(path)), basename(path));
+  }
 }
