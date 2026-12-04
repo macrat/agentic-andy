@@ -9,9 +9,8 @@ import { runs } from "./src/runs.ts";
 import { Scenario } from "./src/scenario.ts";
 import { secretsFromFile } from "./src/secrets.ts";
 
-const usage =
-  "usage: main.ts schema | serve | (run|flows) <scenario.json> [run-id]";
-const [command, path, runId = crypto.randomUUID()] = Deno.args;
+const usage = "usage: main.ts schema | serve | (run|flows) <scenario.json>";
+const [command, path] = Deno.args;
 
 async function read(path: string): Promise<Scenario> {
   const parsed = parse(JSON.parse(await Deno.readTextFile(path)));
@@ -19,7 +18,6 @@ async function read(path: string): Promise<Scenario> {
   return parsed.scenario;
 }
 
-await Deno.mkdir("data/runs", { recursive: true });
 const store = runs("data/runs", async (scenario, journal) => {
   const workdir = `data/work/${pathSegment(scenario.name)}`;
   await Deno.mkdir(workdir, { recursive: true });
@@ -32,8 +30,8 @@ const store = runs("data/runs", async (scenario, journal) => {
 });
 
 /** 終わるのを待たずに戻る。失敗した実行は、次に serve したときに続きから動かす。 */
-function start(id: string, scenario: Scenario) {
-  store.start(id, scenario).then(
+function background(id: string, running: Promise<void>) {
+  running.then(
     () => console.log(`${id}: 終了`),
     (error) => console.error(`${id}: 失敗`, error),
   );
@@ -42,20 +40,22 @@ function start(id: string, scenario: Scenario) {
 if (command === "schema") {
   console.log(JSON.stringify(z.toJSONSchema(Scenario), null, 2));
 } else if (command === "serve") {
-  for await (const { id, scenario } of store.unfinished()) start(id, scenario);
+  for await (const id of store.unfinished()) background(id, store.resume(id));
   await Deno.mkdir("data/scenarios", { recursive: true });
   for await (const { name } of Deno.readDir("data/scenarios")) {
     const scenario = await read(join("data/scenarios", name));
     if (!scenario.schedule) continue;
     Deno.cron(scenario.name, scenario.schedule, () => {
-      start(crypto.randomUUID(), scenario);
+      const id = crypto.randomUUID();
+      background(id, store.start(id, scenario));
     });
   }
 } else if (command === "flows" && path) {
   console.log(JSON.stringify(flows(await read(path)), null, 2));
 } else if (command === "run" && path) {
-  await store.start(runId, await read(path));
-  console.log(runId);
+  const id = crypto.randomUUID();
+  await store.start(id, await read(path));
+  console.log(id);
 } else {
   throw new Error(usage);
 }

@@ -13,10 +13,8 @@ Deno.test("終わっていない実行を、始めたときのシナリオで続
   });
   await store.start("a", scenario("ok"));
   await store.start("b", scenario("fails")).catch(() => {});
+  assertEquals(await Array.fromAsync(store.unfinished()), ["b"]);
 
-  const unfinished = await Array.fromAsync(store.unfinished());
-  assertEquals(unfinished, [{ id: "b", scenario: scenario("fails") }]);
-
-  await store.start("b", scenario("changed")).catch(() => {});
+  await store.resume("b").catch(() => {});
   assertEquals(executed, ["ok", "fails", "fails"]);
 });
