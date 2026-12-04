@@ -11,6 +11,8 @@ export const browserOps = {
   "browser.open": {
     args: { url: Expr },
     output: "null",
+    destination: ({ url }) =>
+      typeof url === "string" ? `browser.open:${url}` : undefined,
     async run({ url }, { browser }) {
       const page = await browser.page();
       await page.goto(new URL(String(url), page.url()).href);

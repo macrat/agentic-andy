@@ -1,13 +1,14 @@
-import { basename, join } from "@std/path";
+import { join } from "@std/path";
 import { z } from "zod";
 import { type Journal, openJournal, readJournal } from "./journal.ts";
-import { pathSegment } from "./paths.ts";
+import { jsonNames, pathSegment } from "./paths.ts";
 import { Scenario } from "./scenario.ts";
 
 const Copy = z.object({
   scenario: Scenario,
   params: z.record(z.string(), z.unknown()),
   output: z.unknown().optional(),
+  error: z.string().optional(),
 });
 type Copy = z.infer<typeof Copy>;
 
@@ -20,29 +21,34 @@ export type Execute = (
 /**
  * 実行ごとに、記録 `<id>.jsonl` と、始めたときのシナリオと引数の写し `<id>.json` を置く。
  * 終わっていない実行の写しは `active/` にあり、シナリオが書き換わっていても写しのまま続きを動かす。
- * 終わった実行の写しには、シナリオの output の値も入れる。
- * 失敗した実行は、次に動かすまでエラーを `<id>.error` に残す。
+ * 写しには、終わればシナリオの output の値を、失敗すれば次に動かすまでエラーを入れる。
  */
-export function runs(dir: string, execute: Execute) {
+export async function runs(dir: string, execute: Execute) {
   const active = join(dir, "active");
-  const file = (id: string, extension: string) =>
-    join(dir, pathSegment(id) + extension);
-  const copy = (id: string) => join(active, `${pathSegment(id)}.json`);
+  await Deno.mkdir(active, { recursive: true });
+  const path = (folder: string, id: string, extension = ".json") =>
+    join(folder, pathSegment(id) + extension);
+  const write = (folder: string, id: string, copy: Copy) =>
+    Deno.writeTextFile(path(folder, id), JSON.stringify(copy));
   const running = new Map<string, Promise<void>>();
 
   const go = async (id: string) => {
-    const saved = Copy.parse(JSON.parse(await Deno.readTextFile(copy(id))));
-    await Deno.remove(file(id, ".error")).catch(ignoreNotFound);
+    const { error: _, ...saved } = Copy.parse(
+      JSON.parse(await Deno.readTextFile(path(active, id))),
+    );
     let output;
     try {
-      output = await execute(saved, await openJournal(file(id, ".jsonl")), id);
+      output = await execute(
+        saved,
+        await openJournal(path(dir, id, ".jsonl")),
+        id,
+      );
     } catch (error) {
-      await Deno.writeTextFile(file(id, ".error"), (error as Error).message);
+      await write(active, id, { ...saved, error: (error as Error).message });
       throw error;
     }
-    const done = JSON.stringify({ ...saved, output } satisfies Copy);
-    await Deno.writeTextFile(file(id, ".json"), done);
-    await Deno.remove(copy(id));
+    await write(dir, id, { ...saved, output });
+    await Deno.remove(path(active, id));
   };
 
   /** 同じ実行を同時には動かさない。動いている間は running に置く。 */
@@ -53,60 +59,51 @@ export function runs(dir: string, execute: Execute) {
     return done;
   };
 
-  /** 実行の写し・状態・エラー・記録。 */
-  const info = async (id: string) => {
-    const unfinished = await Deno.readTextFile(copy(id)).catch(ignoreNotFound);
-    const saved = Copy.parse(
-      JSON.parse(unfinished ?? await Deno.readTextFile(file(id, ".json"))),
-    );
-    const state = running.has(id)
-      ? "running"
-      : unfinished === undefined
-      ? "done"
-      : "stopped";
-    const error = await Deno.readTextFile(file(id, ".error")).catch(
-      ignoreNotFound,
-    );
-    const journal = await readJournal(file(id, ".jsonl"));
-    return { ...saved, state, error, journal: Object.fromEntries(journal) };
-  };
-
-  const ids = async (folder: string) => {
-    await Deno.mkdir(folder, { recursive: true });
-    return (await Array.fromAsync(Deno.readDir(folder)))
-      .filter((e) => e.isFile && e.name.endsWith(".json"))
-      .map((e) => basename(e.name, ".json"));
+  /** 実行の写しと状態。写しがなければ NotFound を投げる。 */
+  const read = async (id: string) => {
+    try {
+      const copy = await Deno.readTextFile(path(active, id));
+      return { copy, state: running.has(id) ? "running" : "stopped" };
+    } catch (error) {
+      if (!(error instanceof Deno.errors.NotFound)) throw error;
+      return { copy: await Deno.readTextFile(path(dir, id)), state: "done" };
+    }
   };
 
   return {
     /** 終わっていない実行を写しから続ける。 */
     resume: (id: string) => track(id, () => go(id)),
-    info,
-    unfinished: () => ids(active),
-    /** すべての実行の状態。 */
+    start: (id: string, scenario: Scenario, params: Copy["params"]) =>
+      track(id, async () => {
+        await write(active, id, { scenario, params });
+        await go(id);
+      }),
+    unfinished: () => jsonNames(active),
+    /** 実行の写し・状態・記録。 */
+    async info(id: string) {
+      const [{ copy, state }, journal] = await Promise.all([
+        read(id),
+        readJournal(path(dir, id, ".jsonl")),
+      ]);
+      return {
+        ...Copy.parse(JSON.parse(copy)),
+        state,
+        journal: Object.fromEntries(journal),
+      };
+    },
+    /** すべての実行の、シナリオの名前・状態・エラー。 */
     async list() {
-      const all = [...await ids(active), ...await ids(dir)];
-      return await Promise.all(all.map(async (id) => {
-        const { scenario, state, error } = await info(id);
-        return { id, scenario: scenario.name, state, error };
+      const ids = (await Promise.all([jsonNames(active), jsonNames(dir)]))
+        .flat();
+      return await Promise.all(ids.map(async (id) => {
+        const { copy, state } = await read(id);
+        const { scenario, error } = JSON.parse(copy);
+        return { id, scenario: scenario.name as string, state, error };
       }));
     },
     /** 動いている実行が終わるのを待つ。失敗しても待つだけで投げない。 */
     async settled(id: string) {
       await running.get(id)?.catch(() => {});
     },
-    start: (id: string, scenario: Scenario, params: Copy["params"]) =>
-      track(id, async () => {
-        await Deno.mkdir(active, { recursive: true });
-        await Deno.writeTextFile(
-          copy(id),
-          JSON.stringify({ scenario, params } satisfies Copy),
-        );
-        await go(id);
-      }),
   };
-}
-
-function ignoreNotFound(error: unknown): undefined {
-  if (!(error instanceof Deno.errors.NotFound)) throw error;
 }

@@ -11,6 +11,8 @@ export type Op<C> = {
   output: string;
   /** 2 回動かすと外に影響が残りうる。 */
   effect?: true;
+  /** 承認画面に出す送り先のうち、書いた引数から静的に決まるもの。省くと操作名。 */
+  destination?(args: Record<string, unknown>): string | undefined;
   run(args: Record<string, unknown>, context: C): Promise<unknown>;
 };
 

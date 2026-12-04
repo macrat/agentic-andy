@@ -112,6 +112,7 @@ export const mcpOps = {
     },
     output: "ツールの structuredContent。なければ content の配列",
     effect: true,
+    destination: ({ server, tool }) => `mcp:${server}/${tool}`,
     async run({ server, tool, args }, { mcp }) {
       const client = await mcp.client(String(server));
       const result = await client.callTool({

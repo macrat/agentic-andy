@@ -1,19 +1,23 @@
 import { join } from "@std/path";
 import { z } from "zod";
-import { parse } from "./check.ts";
+import { checkArgs, parse } from "./check.ts";
 import { flows } from "./flows.ts";
 import { browserSession } from "./ops/browser.ts";
 import { mcpServersFromFile, mcpSession } from "./ops/mcp.ts";
 import { ops } from "./ops/mod.ts";
 import { envModels } from "./ops/models.ts";
-import { pathSegment } from "./paths.ts";
+import { jsonNames, pathSegment } from "./paths.ts";
 import { digest, run } from "./runner.ts";
-import { type Execute, runs } from "./runs.ts";
+import { runs } from "./runs.ts";
 import { Scenario } from "./scenario.ts";
 import { keyring, saveSecret, type Secrets } from "./secrets.ts";
 
-/** 利用者に返す誤り。直し方が分かるように場所付きの文で書く。 */
-export type Rejected = { errors: string[] };
+/** 利用者の要求の誤り。直し方が分かる文で書く。missing は指したものがないこと。 */
+export class Rejected extends Error {
+  constructor(readonly errors: string[], readonly missing = false) {
+    super(errors.join("\n"));
+  }
+}
 
 export type Andy = Awaited<ReturnType<typeof andy>>;
 
@@ -25,63 +29,73 @@ export type Andy = Awaited<ReturnType<typeof andy>>;
  */
 export async function andy(
   dir: string,
-  vault: { secrets: Secrets; save: typeof saveSecret } = {
-    secrets: keyring,
-    save: saveSecret,
-  },
+  secrets: Secrets = keyring,
+  save: typeof saveSecret = saveSecret,
 ) {
-  const { secrets } = vault;
-  const drafts = join(dir, "drafts");
-  const approved = join(dir, "scenarios");
-  await Deno.mkdir(drafts, { recursive: true });
-  await Deno.mkdir(approved, { recursive: true });
+  const folders = ["drafts", "scenarios", "work", "browser"].map((d) =>
+    join(dir, d)
+  );
+  await Promise.all(folders.map((d) => Deno.mkdir(d, { recursive: true })));
+  const [drafts, approved, work, browsers] = folders;
   const path = (folder: string, name: string) =>
     join(folder, `${pathSegment(name)}.json`);
-  const read = async (name: string) =>
-    Scenario.parse(JSON.parse(await Deno.readTextFile(path(approved, name))));
-
-  const execute: Execute = async ({ scenario, params }, journal, id) => {
-    const workdir = join(dir, "work", pathSegment(scenario.name));
-    await Deno.mkdir(workdir, { recursive: true });
-    await Deno.mkdir(join(dir, "browser"), { recursive: true });
-    const mcp = mcpSession(
-      await mcpServersFromFile(join(dir, "mcp.json")),
-      secrets,
-    );
-    const browser = browserSession(
-      path(join(dir, "browser"), id),
-      scenario.origins ?? [],
-    );
+  /** 名前の誤りも、ないことと同じに扱う。 */
+  const load = async (folder: string, name: string) => {
     try {
-      return await run(scenario, {
-        ops,
-        journal,
-        secrets,
-        context: { workdir, browser, mcp, models: envModels() },
-      }, params);
-    } finally {
-      await Promise.all([mcp.close(), browser.close()]);
+      Scenario.shape.name.parse(name);
+      return await Deno.readTextFile(path(folder, name));
+    } catch (error) {
+      if (
+        error instanceof Deno.errors.NotFound || error instanceof z.ZodError
+      ) throw new Rejected([`シナリオ ${name} がありません`], true);
+      throw error;
     }
   };
-  const store = runs(join(dir, "runs"), execute);
+  const read = async (name: string) =>
+    Scenario.parse(JSON.parse(await load(approved, name)));
+
+  const models = envModels();
+  const store = await runs(
+    join(dir, "runs"),
+    async ({ scenario, params }, journal, id) => {
+      const workdir = join(work, pathSegment(scenario.name));
+      await Deno.mkdir(workdir, { recursive: true });
+      const mcp = mcpSession(
+        await mcpServersFromFile(join(dir, "mcp.json")),
+        secrets,
+      );
+      const browser = browserSession(
+        path(browsers, id),
+        scenario.origins ?? [],
+      );
+      try {
+        return await run(scenario, {
+          ops,
+          journal,
+          secrets,
+          context: { workdir, browser, mcp, models },
+        }, params);
+      } finally {
+        await Promise.all([mcp.close(), browser.close()]);
+      }
+    },
+  );
 
   /** 終わるのを待たずに戻る。失敗した実行は、次に作ったときに続きから動かす。 */
-  const background = (id: string, running: Promise<void>) => {
+  const background = (id: string, running: Promise<void>) =>
     running.then(
       () => console.log(`${id}: 終了`),
       (error) => console.error(`${id}: 失敗`, error),
     );
-    return id;
-  };
-  const start = (scenario: Scenario, params: Record<string, unknown> = {}) => {
+  const launch = (scenario: Scenario, params: Record<string, unknown> = {}) => {
     const id = crypto.randomUUID();
-    return background(id, store.start(id, scenario, params));
+    background(id, store.start(id, scenario, params));
+    return id;
   };
 
   const schedules = new Map<string, AbortController>();
   const schedule = (scenario: Scenario) => {
     schedules.get(scenario.name)?.abort();
-    schedules.delete(scenario.name);
     if (!scenario.schedule) return;
     const controller = new AbortController();
     schedules.set(scenario.name, controller);
@@ -89,16 +103,15 @@ export async function andy(
       scenario.name,
       scenario.schedule,
       { signal: controller.signal },
-      () => void start(scenario),
+      () => void launch(scenario),
     );
   };
 
   for (const id of await store.unfinished()) background(id, store.resume(id));
-  const names = async () =>
-    (await Array.fromAsync(Deno.readDir(approved)))
-      .map((e) => e.name.replace(/\.json$/, ""))
-      .sort();
-  for (const name of await names()) schedule(await read(name));
+  /** 承認済みのシナリオ。 */
+  const scenarios = async () =>
+    await Promise.all((await jsonNames(approved)).map(read));
+  (await scenarios()).forEach(schedule);
 
   return {
     /** シナリオを書くための JSON Schema。 */
@@ -110,7 +123,7 @@ export async function andy(
      */
     async draft(json: unknown) {
       const parsed = parse(json);
-      if ("errors" in parsed) return parsed;
+      if ("errors" in parsed) throw new Rejected(parsed.errors);
       const { scenario } = parsed;
       const text = JSON.stringify(scenario);
       await Deno.writeTextFile(path(drafts, scenario.name), text);
@@ -122,20 +135,16 @@ export async function andy(
     },
 
     /** 承認画面で見せた版の下書きだけを登録し、定期起動を設定し直す。 */
-    async approve(name: string, version: string): Promise<Rejected | null> {
-      const text = await Deno.readTextFile(path(drafts, name));
+    async approve(name: string, version: string) {
+      const text = await load(drafts, name);
       if (await digest(text) !== version) {
-        return { errors: ["下書きが承認画面で見たものから変わっています"] };
+        throw new Rejected(["下書きが承認画面で見たものから変わっています"]);
       }
       await Deno.rename(path(drafts, name), path(approved, name));
       schedule(Scenario.parse(JSON.parse(text)));
-      return null;
     },
 
-    /** 承認済みのシナリオ。 */
-    async scenarios() {
-      return await Promise.all((await names()).map(read));
-    },
+    scenarios,
 
     async scenario(name: string) {
       const scenario = await read(name);
@@ -145,19 +154,28 @@ export async function andy(
     /** 承認済みのシナリオを引数を渡して動かし始め、実行 ID を返す。 */
     async start(name: string, params: Record<string, unknown>) {
       const scenario = await read(name);
-      const want = Object.keys(scenario.params ?? {}).sort().join();
-      const got = Object.keys(params).sort().join();
-      if (want !== got) {
-        return { errors: [`引数は ${want || "なし"} です`] } satisfies Rejected;
-      }
-      return { id: start(scenario, params) };
+      const wrong = checkArgs(scenario, params);
+      if (wrong) throw new Rejected([wrong]);
+      return { id: launch(scenario, params) };
     },
 
     /** 秘密情報を、入力先のオリジンと名前で保管庫に置く。 */
-    saveSecret: vault.save,
+    saveSecret: save,
 
     runs: store.list,
-    run: store.info,
+
+    async run(id: string) {
+      try {
+        z.uuid().parse(id);
+        return await store.info(id);
+      } catch (error) {
+        if (
+          error instanceof Deno.errors.NotFound || error instanceof z.ZodError
+        ) throw new Rejected([`実行 ${id} がありません`], true);
+        throw error;
+      }
+    },
+
     settled: store.settled,
   };
 }

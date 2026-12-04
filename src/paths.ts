@@ -39,3 +39,11 @@ async function realPath(path: string): Promise<string> {
     return join(await Deno.realPath(dirname(path)), basename(path));
   }
 }
+
+/** フォルダにある `*.json` ファイルの、拡張子を除いた名前。 */
+export async function jsonNames(folder: string): Promise<string[]> {
+  return (await Array.fromAsync(Deno.readDir(folder)))
+    .filter((e) => e.isFile && e.name.endsWith(".json"))
+    .map((e) => e.name.slice(0, -".json".length))
+    .sort();
+}

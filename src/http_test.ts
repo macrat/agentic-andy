@@ -5,13 +5,14 @@ import { http } from "./http.ts";
 /** 保管庫の代わりに Map を使うサーバー。 */
 async function server() {
   const vault = new Map<string, string>();
-  const service = await andy(await Deno.makeTempDir(), {
-    secrets: (origin, name) => Promise.resolve(vault.get(`${name}@${origin}`)!),
-    save: (origin, name, value) => {
+  const service = await andy(
+    await Deno.makeTempDir(),
+    (origin, name) => Promise.resolve(vault.get(`${name}@${origin}`)!),
+    (origin, name, value) => {
       vault.set(`${name}@${origin}`, value);
       return Promise.resolve();
     },
-  });
+  );
   const app = http(service);
   const call = async (method: string, path: string, body?: unknown) => {
     const response = await app.request(`http://localhost${path}`, {

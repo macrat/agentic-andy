@@ -1,6 +1,6 @@
-import { type Context, Hono } from "@hono/hono";
+import { Hono } from "@hono/hono";
 import { z } from "zod";
-import type { Andy, Rejected } from "./andy.ts";
+import { type Andy, Rejected } from "./andy.ts";
 
 const Approval = z.object({ version: z.string() });
 const SecretEntry = z.object({
@@ -29,8 +29,8 @@ export function http(andy: Andy): Hono {
   });
 
   app.onError((error, c) => {
-    if (error instanceof Deno.errors.NotFound) {
-      return c.json({ errors: ["見つかりません"] }, 404);
+    if (error instanceof Rejected) {
+      return c.json({ errors: error.errors }, error.missing ? 404 : 400);
     }
     if (error instanceof z.ZodError || error instanceof SyntaxError) {
       return c.json({ errors: [error.message] }, 400);
@@ -43,12 +43,13 @@ export function http(andy: Andy): Hono {
 
   app.post(
     "/drafts",
-    async (c) => reply(c, await andy.draft(await c.req.json())),
+    async (c) => c.json(await andy.draft(await c.req.json())),
   );
 
   app.post("/drafts/:name/approve", async (c) => {
     const { version } = Approval.parse(await c.req.json());
-    return reply(c, await andy.approve(c.req.param("name"), version));
+    await andy.approve(c.req.param("name"), version);
+    return c.body(null, 204);
   });
 
   app.get("/scenarios", async (c) => c.json(await andy.scenarios()));
@@ -57,7 +58,7 @@ export function http(andy: Andy): Hono {
   });
   app.post("/scenarios/:name/runs", async (c) => {
     const params = z.record(z.string(), z.unknown()).parse(await c.req.json());
-    return reply(c, await andy.start(c.req.param("name"), params));
+    return c.json(await andy.start(c.req.param("name"), params));
   });
 
   app.get("/runs", async (c) => c.json(await andy.runs()));
@@ -70,10 +71,4 @@ export function http(andy: Andy): Hono {
   });
 
   return app;
-}
-
-/** 誤りなら 400 で返す。 */
-function reply(c: Context, result: object | null) {
-  if (result && "errors" in result) return c.json(result as Rejected, 400);
-  return result === null ? c.body(null, 204) : c.json(result);
 }

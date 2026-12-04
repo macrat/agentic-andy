@@ -136,10 +136,9 @@ function checkProcedure(
       reads(cond, inner, step.id);
       if ("call" in step) {
         const fn = functions[step.call];
-        const want = Object.keys(fn?.params ?? {}).sort().join();
-        const got = Object.keys(step.args ?? {}).sort().join();
         if (!fn) error(step.id, `未定義の関数です: ${step.call}`);
-        else if (want !== got) error(step.id, `引数は ${want || "なし"} です`);
+        const wrong = fn && checkArgs(fn, step.args ?? {});
+        if (wrong) error(step.id, wrong);
       }
       const after = new Set(inner);
       for (const block of blocks(step)) {
@@ -155,6 +154,16 @@ function checkProcedure(
   walk(procedure.steps, visible);
   reads(procedure.output, visible, "output");
   return errors;
+}
+
+/** 渡す引数の名前が、シナリオや関数の params と合わなければ、その誤りを返す。 */
+export function checkArgs(
+  procedure: Procedure,
+  args: Record<string, unknown>,
+): string | undefined {
+  const want = Object.keys(procedure.params ?? {}).sort().join();
+  const got = Object.keys(args).sort().join();
+  if (want !== got) return `引数は ${want || "なし"} です`;
 }
 
 /** 関数 from から呼び出しを辿って to に着くか。 */
