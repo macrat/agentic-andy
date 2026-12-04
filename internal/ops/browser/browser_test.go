@@ -158,7 +158,7 @@ func (h *harness) call(name string, args map[string]any) (any, error) {
 			c := &op.Call{Args: args, Env: h.env}
 			out, err := s.Run(context.Background(), c)
 			if err != nil {
-				if os.Getenv("CI") == "" && strings.Contains(err.Error(), "ブラウザを起動できません") {
+				if os.Getenv("CI") == "" && errors.Is(err, ErrLaunch) {
 					h.t.Skip(err)
 				}
 				return nil, h.env.Redact(err)

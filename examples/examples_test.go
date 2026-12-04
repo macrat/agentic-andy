@@ -1,4 +1,4 @@
-// examples のタスクを、本物の実行器と操作で、模擬の世界に向けて動かす。
+// examples のタスクを、サービスに登録・承認して、本物の実行器と操作で模擬の世界に向けて動かす。
 // 世界は example.com の各サイト、LLM と Jev の代役、MCP サーバーからなり、すべてテストの中に立てる。
 // ブラウザを起動できない環境では、CI でなければブラウザを使うタスクを飛ばす。
 package examples_test
@@ -6,8 +6,11 @@ package examples_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
+	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -25,12 +28,12 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/macrat/agentic-andy/internal/fakeai"
-	"github.com/macrat/agentic-andy/internal/op"
 	"github.com/macrat/agentic-andy/internal/ops"
+	"github.com/macrat/agentic-andy/internal/ops/browser"
 	"github.com/macrat/agentic-andy/internal/pdftest"
-	"github.com/macrat/agentic-andy/internal/runner"
-	"github.com/macrat/agentic-andy/internal/scenario"
 	"github.com/macrat/agentic-andy/internal/secrets"
+	"github.com/macrat/agentic-andy/internal/service"
+	"github.com/macrat/agentic-andy/internal/store"
 )
 
 // listing は求人サイトの求人。remote なら応募条件を満たす。
@@ -49,23 +52,18 @@ var listings = []listing{
 
 var headlines = []string{"円相場が小幅に反発", "新型ロケットの打ち上げ成功", "AI 規制法案が成立"}
 
-type mcpCall struct {
-	Tool string
-	Args any
-}
-
 // world は、1 つのタスクを動かす模擬の世界。サイトの URL はテストごとに変わる。
 type world struct {
 	t *testing.T
 	// hosts は examples の URL を模擬のサイトの URL に置き換える。
-	hosts    *strings.Replacer
-	jobs     string
-	secrets  *secrets.Memory
-	settings map[string]json.RawMessage
+	hosts *strings.Replacer
+	dir   string
+	svc   *service.Service
 
 	mu           sync.Mutex
 	applications map[string]string
-	calls        []mcpCall
+	// calls は MCP のツールの名前ごとの、渡された引数。
+	calls map[string][]any
 }
 
 func page(w http.ResponseWriter, body string) {
@@ -81,8 +79,8 @@ func serve(t *testing.T, h http.Handler) string {
 
 // newWorld は世界を立てる。news は news.example.com の中身。
 func newWorld(t *testing.T, news []string) *world {
-	w := &world{t: t, secrets: &secrets.Memory{}, applications: map[string]string{}}
-	w.jobs = serve(t, w.jobSite())
+	w := &world{t: t, dir: t.TempDir(), applications: map[string]string{}, calls: map[string][]any{}}
+	jobs := serve(t, w.jobSite())
 	search := serve(t, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		q := html.EscapeString(r.URL.Query().Get("q"))
 		var b strings.Builder
@@ -116,37 +114,36 @@ func newWorld(t *testing.T, news []string) *world {
 		"https://search.example.com", search,
 		"https://news.example.com", newsSite,
 		"https://directory.example.com", directory,
-		"https://example.com", w.jobs,
+		"https://example.com", jobs,
 	)
+
+	svc, err := service.Open(service.Options{
+		Dir:     w.dir,
+		Secrets: &secrets.Memory{},
+		Catalog: ops.Catalog,
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Sleep:   func(context.Context, time.Time) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { svc.Close() })
+	w.svc = svc
 
 	ai := serve(t, fakeai.AI{Generate: generate, Decide: decide}.Handler())
 	mcp := serve(t, w.mcpServers())
+	ctx := context.Background()
 	for name, value := range map[string]string{"example_user": "andy", "example_password": "s3cret!"} {
-		if err := w.secrets.Set(context.Background(), w.jobs, name, value); err != nil {
+		if err := svc.SetSecret(ctx, jobs, name, value); err != nil {
 			t.Fatal(err)
 		}
 	}
-	w.settings = map[string]json.RawMessage{}
-	for section, v := range map[string]any{
-		"llm": map[string]any{
-			"model":     "fake/m",
-			"providers": map[string]any{"fake": map[string]any{"type": "openai", "baseURL": ai + "/v1"}},
-			"jev":       map[string]any{"baseURL": ai + "/v1"},
-		},
-		"mcp": map[string]any{
-			"accounting": map[string]any{"url": mcp + "/accounting"},
-			"slack":      map[string]any{"url": mcp + "/slack"},
-			"gmail":      map[string]any{"url": mcp + "/gmail"},
-		},
-	} {
-		raw, err := json.Marshal(v)
-		if err != nil {
-			t.Fatal(err)
-		}
-		w.settings[section] = raw
-	}
-	if errs := ops.Catalog.CheckSettings(w.settings); len(errs) > 0 {
-		t.Fatal(errs)
+	err = svc.PutSettings(ctx, map[string]json.RawMessage{
+		"llm": json.RawMessage(fmt.Sprintf(`{"model": "fake/m", "providers": {"fake": {"type": "openai", "baseURL": "%[1]s/v1"}}, "jev": {"baseURL": "%[1]s/v1"}}`, ai)),
+		"mcp": json.RawMessage(fmt.Sprintf(`{"accounting": {"url": "%[1]s/accounting"}, "slack": {"url": "%[1]s/slack"}, "gmail": {"url": "%[1]s/gmail"}}`, mcp)),
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	return w
 }
@@ -261,6 +258,10 @@ type bill struct {
 	Due    string `json:"due_date"`
 }
 
+type billID struct {
+	ID string `json:"id"`
+}
+
 type post struct {
 	Channel string `json:"channel"`
 	Text    string `json:"text"`
@@ -273,6 +274,10 @@ type mail struct {
 
 type thread struct {
 	ID string `json:"thread_id"`
+}
+
+type threadView struct {
+	Messages []mail `json:"messages"`
 }
 
 type reply struct {
@@ -289,7 +294,7 @@ func text(s string) *sdk.CallToolResult {
 func tool[In, Out any](w *world, s *sdk.Server, name string, f func(In) (*sdk.CallToolResult, Out)) {
 	sdk.AddTool(s, &sdk.Tool{Name: name}, func(_ context.Context, _ *sdk.CallToolRequest, in In) (*sdk.CallToolResult, Out, error) {
 		w.mu.Lock()
-		w.calls = append(w.calls, mcpCall{name, in})
+		w.calls[name] = append(w.calls[name], in)
 		w.mu.Unlock()
 		res, out := f(in)
 		return res, out, nil
@@ -300,117 +305,128 @@ func tool[In, Out any](w *world, s *sdk.Server, name string, f func(In) (*sdk.Ca
 // gmail のスレッドには、一度催促すると相手から返信が来る。
 func (w *world) mcpServers() http.Handler {
 	accounting := sdk.NewServer(&sdk.Implementation{Name: "accounting"}, nil)
-	tool(w, accounting, "create_bill", func(b bill) (*sdk.CallToolResult, struct {
-		ID string `json:"id"`
-	}) {
-		return nil, struct {
-			ID string `json:"id"`
-		}{"BILL-" + b.Due}
-	})
+	tool(w, accounting, "create_bill", func(b bill) (*sdk.CallToolResult, billID) { return nil, billID{"BILL-" + b.Due} })
 	slack := sdk.NewServer(&sdk.Implementation{Name: "slack"}, nil)
 	tool(w, slack, "send_message", func(post) (*sdk.CallToolResult, any) { return text("posted"), nil })
 	gmail := sdk.NewServer(&sdk.Implementation{Name: "gmail"}, nil)
-	tool(w, gmail, "get_thread", func(thread) (*sdk.CallToolResult, struct {
-		Messages []mail `json:"messages"`
-	}) {
+	tool(w, gmail, "get_thread", func(thread) (*sdk.CallToolResult, threadView) {
 		messages := []mail{{"me", "お見積りの件、ご確認いただけましたか"}}
-		if len(w.called("reply")) > 0 {
+		if len(called[reply](w, "reply")) > 0 {
 			messages = append(messages, mail{"client", "確認しました。発注します"})
 		}
-		return nil, struct {
-			Messages []mail `json:"messages"`
-		}{messages}
+		return nil, threadView{messages}
 	})
 	tool(w, gmail, "reply", func(reply) (*sdk.CallToolResult, any) { return text("sent"), nil })
 	servers := map[string]*sdk.Server{"/accounting": accounting, "/slack": slack, "/gmail": gmail}
 	return sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server { return servers[r.URL.Path] }, nil)
 }
 
-// called は、名前が tool のツールに渡した引数を呼んだ順に返す。
-func (w *world) called(tool string) []any {
+// called は、名前が name のツールに渡した引数を呼んだ順に返す。
+func called[T any](w *world, name string) []T {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	var out []any
-	for _, c := range w.calls {
-		if c.Tool == tool {
-			out = append(out, c.Args)
-		}
+	out := make([]T, len(w.calls[name]))
+	for i, c := range w.calls[name] {
+		out[i] = c.(T)
 	}
 	return out
 }
 
-// run は examples の name.json を、workdir を作業フォルダにして動かす。待つステップはすぐに終わる。
-func (w *world) run(name, workdir string, params map[string]any) (any, error) {
+// put は、タスク name の作業フォルダにファイルを置く。
+func (w *world) put(name, path string, data []byte) {
+	w.t.Helper()
+	p := filepath.Join(w.workdir(name), path)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.WriteFile(p, data, 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *world) workdir(name string) string { return filepath.Join(w.dir, "work", name) }
+
+// readJSON は、タスク name の作業フォルダのファイルを JSON として v に読む。
+func (w *world) readJSON(name, path string, v any) {
+	w.t.Helper()
+	b, err := os.ReadFile(filepath.Join(w.workdir(name), path))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *world) read(name, path string) string {
+	w.t.Helper()
+	b, err := os.ReadFile(filepath.Join(w.workdir(name), path))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return string(b)
+}
+
+// run は examples の name.json を登録・承認して params で動かし、終わるのを待って、出力かエラーを返す。
+// 作業フォルダは workdir(name)。待つステップはすぐに終わる。
+func (w *world) run(name string, params map[string]any) (any, error) {
 	w.t.Helper()
 	raw, err := os.ReadFile(name + ".json")
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	task, err := scenario.LoadTask([]byte(w.hosts.Replace(string(raw))), ops.Catalog)
+	ctx := context.Background()
+	rev, err := w.svc.PutDraft(ctx, name, []byte(w.hosts.Replace(string(raw))))
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	root, err := os.OpenRoot(workdir)
+	if err := w.svc.Approve(ctx, name, rev.Version); err != nil {
+		w.t.Fatal(err)
+	}
+	notify, cancel := w.svc.Subscribe()
+	defer cancel()
+	id, err := w.svc.Start(ctx, name, params)
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	defer root.Close()
-	env := &op.Env{RunID: name, Workdir: root, Origins: task.Scenario.Origins, Secrets: w.secrets,
-		Settings: w.settings, StateDir: w.t.TempDir()}
-	defer env.Close()
-	r := &runner.Runner{
-		Scenario: task.Scenario,
-		Journal:  &runner.MemoryJournal{},
-		Env:      env,
-		Sleep:    func(context.Context, time.Time) error { return nil },
-		Event:    func(e runner.Event) { w.t.Logf("%+v", e) },
-	}
-	// サービスと同じく、引数は JSON から読んだ値で渡す。
-	rawParams, err := json.Marshal(params)
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	var decoded map[string]any
-	if err := json.Unmarshal(rawParams, &decoded); err != nil {
-		w.t.Fatal(err)
-	}
-	out, err := r.Run(context.Background(), decoded)
-	if err != nil {
-		if os.Getenv("CI") == "" && strings.Contains(err.Error(), "ブラウザを起動できません") {
-			w.t.Skip(err)
+	timeout := time.After(time.Minute)
+	for {
+		r, err := w.svc.Run(ctx, id)
+		if err != nil {
+			w.t.Fatal(err)
 		}
-		return nil, env.Redact(err)
+		switch r.State {
+		case store.Done:
+			var out any
+			if err := json.Unmarshal(r.Output, &out); err != nil {
+				w.t.Fatal(err)
+			}
+			return out, nil
+		case store.Failed:
+			var re service.RunError
+			if err := json.Unmarshal(r.Error, &re); err != nil {
+				w.t.Fatal(err)
+			}
+			if os.Getenv("CI") == "" && strings.Contains(re.Message, browser.ErrLaunch.Error()) {
+				w.t.Skip(re.Message)
+			}
+			return nil, errors.New(re.Message)
+		}
+		select {
+		case <-notify:
+		case <-timeout:
+			w.t.Fatalf("%s did not finish: %s", name, r.State)
+		}
 	}
-	return out, nil
 }
 
-func (w *world) must(name, workdir string, params map[string]any) any {
+func (w *world) must(name string, params map[string]any) any {
 	w.t.Helper()
-	out, err := w.run(name, workdir, params)
+	out, err := w.run(name, params)
 	if err != nil {
 		w.t.Fatal(err)
 	}
 	return out
-}
-
-func write(t *testing.T, dir, name string, data []byte) {
-	t.Helper()
-	p := filepath.Join(dir, name)
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func read(t *testing.T, dir, name string) string {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join(dir, name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
 }
 
 func equal(t *testing.T, what string, got, want any) {
@@ -440,10 +456,10 @@ func TestEveryExampleIsTested(t *testing.T) {
 func TestApplyListings(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, nil)
-	dir := t.TempDir()
-	write(t, dir, "template.txt", []byte("貴社の求人に応募します"))
-	write(t, dir, "sent-A-101", []byte("前回の応募"))
-	out := w.must("apply-listings", dir, map[string]any{"keyword": "", "limit": 2})
+	const name = "apply-listings"
+	w.put(name, "template.txt", []byte("貴社の求人に応募します"))
+	w.put(name, "sent-A-101", []byte("前回の応募"))
+	out := w.must(name, map[string]any{"keyword": "", "limit": 2})
 	equal(t, "output", out, map[string]any{"i": 4, "sent": 2, "errors": []any{}})
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -454,7 +470,7 @@ func TestApplyListings(t *testing.T) {
 		if !strings.Contains(message, "貴社の求人に応募します") || !strings.Contains(message, "勤務形態: フルリモート可") {
 			t.Errorf("%s: message = %q", id, message)
 		}
-		if sent := read(t, dir, "sent-"+id); sent != message {
+		if sent := w.read(name, "sent-"+id); sent != message {
 			t.Errorf("sent-%s = %q, want %q", id, sent, message)
 		}
 	}
@@ -464,10 +480,10 @@ func TestApplyListings(t *testing.T) {
 func TestCSVReport(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, nil)
-	dir := t.TempDir()
-	write(t, dir, "companies.csv", []byte("name\n物流商事\n製造工業\n"))
-	w.must("csv-report", dir, nil)
-	report := read(t, dir, "report.md")
+	const name = "csv-report"
+	w.put(name, "companies.csv", []byte("name\n物流商事\n製造工業\n"))
+	w.must(name, nil)
+	report := w.read(name, "report.md")
 	for _, want := range []string{"## 物流商事\n\n[生成] ", "物流商事 に関する記事 3", "## 製造工業\n\n", "製造工業 に関する記事 1"} {
 		if !strings.Contains(report, want) {
 			t.Errorf("report.md does not contain %q:\n%s", want, report)
@@ -481,20 +497,20 @@ func TestDailyDigest(t *testing.T) {
 	t.Run("見出しがある", func(t *testing.T) {
 		t.Parallel()
 		w := newWorld(t, headlines)
-		w.must("daily-digest", t.TempDir(), nil)
-		posts := w.called("send_message")
-		if len(posts) != 1 || posts[0].(post).Channel != "#news" || !strings.Contains(posts[0].(post).Text, headlines[2]) {
+		w.must("daily-digest", nil)
+		posts := called[post](w, "send_message")
+		if len(posts) != 1 || posts[0].Channel != "#news" || !strings.Contains(posts[0].Text, headlines[2]) {
 			t.Errorf("posts = %v", posts)
 		}
 	})
 	t.Run("見出しがない", func(t *testing.T) {
 		t.Parallel()
 		w := newWorld(t, nil)
-		_, err := w.run("daily-digest", t.TempDir(), nil)
+		_, err := w.run("daily-digest", nil)
 		if err == nil || !strings.Contains(err.Error(), "見出しが見つからない") {
 			t.Errorf("error = %v", err)
 		}
-		if posts := w.called("send_message"); len(posts) != 0 {
+		if posts := called[post](w, "send_message"); len(posts) != 0 {
 			t.Errorf("posts = %v", posts)
 		}
 	})
@@ -504,16 +520,16 @@ func TestDailyDigest(t *testing.T) {
 func TestFollowUp(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, nil)
-	out := w.must("follow-up", t.TempDir(), map[string]any{"to": "client@example.com", "thread": "T-1"})
+	out := w.must("follow-up", map[string]any{"to": "client@example.com", "thread": "T-1"})
 	equal(t, "output", out, map[string]any{"attempts": 2, "replied": true})
-	replies := w.called("reply")
+	replies := called[reply](w, "reply")
 	if len(replies) != 1 {
 		t.Fatalf("replies = %v", replies)
 	}
-	if r := replies[0].(reply); r.ID != "T-1" || r.To != "client@example.com" || !strings.Contains(r.Body, "お見積りの件") {
+	if r := replies[0]; r.ID != "T-1" || r.To != "client@example.com" || !strings.Contains(r.Body, "お見積りの件") {
 		t.Errorf("reply = %+v", r)
 	}
-	if n := len(w.called("get_thread")); n != 2 {
+	if n := len(called[thread](w, "get_thread")); n != 2 {
 		t.Errorf("get_thread was called %d times", n)
 	}
 }
@@ -522,26 +538,21 @@ func TestFollowUp(t *testing.T) {
 func TestInvoiceInbox(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, nil)
-	dir := t.TempDir()
+	const name = "invoice-inbox"
 	invoices := []bill{{"株式会社サンプル", 12345, "2026-12-31"}, {"見本商店", 800, "2027-01-15"}, {"例示運輸", 1500000, "2027-02-28"}}
 	for i, b := range invoices {
-		write(t, dir, fmt.Sprintf("inbox/%d.pdf", i), pdftest.Text([]string{
+		w.put(name, fmt.Sprintf("inbox/%d.pdf", i), pdftest.Text([]string{
 			"請求書", "請求元: " + b.Vendor, "合計: " + strconv.Itoa(b.Amount) + " 円", "支払期限: " + b.Due,
 		}))
 	}
-	write(t, dir, "inbox/memo.txt", []byte("PDF ではない"))
-	w.must("invoice-inbox", dir, nil)
+	w.put(name, "inbox/memo.txt", []byte("PDF ではない"))
+	w.must(name, nil)
 
-	var got []bill
-	for _, c := range w.called("create_bill") {
-		got = append(got, c.(bill))
-	}
+	got := called[bill](w, "create_bill")
 	slices.SortFunc(got, func(a, b bill) int { return strings.Compare(a.Due, b.Due) })
 	equal(t, "bills", got, invoices)
 	var processed []map[string]any
-	if err := json.Unmarshal([]byte(read(t, dir, "processed.json")), &processed); err != nil {
-		t.Fatal(err)
-	}
+	w.readJSON(name, "processed.json", &processed)
 	for i, p := range processed {
 		equal(t, "processed", p, map[string]any{"file": fmt.Sprintf("inbox/%d.pdf", i), "bill": map[string]any{"id": "BILL-" + invoices[i].Due}})
 	}
@@ -551,12 +562,9 @@ func TestInvoiceInbox(t *testing.T) {
 func TestPaginate(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, nil)
-	dir := t.TempDir()
-	equal(t, "output", w.must("paginate", dir, nil), 12)
+	equal(t, "output", w.must("paginate", nil), 12)
 	var names []string
-	if err := json.Unmarshal([]byte(read(t, dir, "names.json")), &names); err != nil {
-		t.Fatal(err)
-	}
+	w.readJSON("paginate", "names.json", &names)
 	if len(names) != 12 || names[0] != "会員1" || names[11] != "会員12" {
 		t.Errorf("names = %v", names)
 	}

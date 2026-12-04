@@ -78,16 +78,11 @@ func Build(pages ...string) []byte {
 func Text(pages ...[]string) []byte {
 	contents := make([]string, len(pages))
 	for i, lines := range pages {
-		var b strings.Builder
-		b.WriteString("BT /F2 12 Tf 72 760 Td")
+		hexes := make([]string, len(lines))
 		for j, line := range lines {
-			if j > 0 {
-				b.WriteString(" 0 -20 Td")
-			}
-			b.WriteString(" " + Hex(line) + " Tj")
+			hexes[j] = Hex(line)
 		}
-		b.WriteString(" ET")
-		contents[i] = b.String()
+		contents[i] = "BT /F2 12 Tf 72 760 Td " + strings.Join(hexes, " Tj 0 -20 Td ") + " Tj ET"
 	}
 	return Build(contents...)
 }
