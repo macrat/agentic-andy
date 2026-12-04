@@ -11,19 +11,19 @@ import { keyring, saveSecret } from "./src/secrets.ts";
 
 const usage =
   "usage: main.ts schema | secret <name> | (run|flows) <scenario.json> [run-id]";
-const [command, path, runId = crypto.randomUUID()] = Deno.args;
+const [command, arg, runId = crypto.randomUUID()] = Deno.args;
 if (command === "schema") {
   console.log(JSON.stringify(z.toJSONSchema(Scenario), null, 2));
   Deno.exit();
 }
-if (!path) throw new Error(usage);
+if (!arg) throw new Error(usage);
 if (command === "secret") {
-  const value = promptSecret(`${path}: `);
+  const value = promptSecret(`${arg}: `);
   if (!value) throw new Error("値が入力されませんでした");
-  await saveSecret(path, value);
+  await saveSecret(arg, value);
   Deno.exit();
 }
-const parsed = parse(JSON.parse(await Deno.readTextFile(path)));
+const parsed = parse(JSON.parse(await Deno.readTextFile(arg)));
 if (!("scenario" in parsed)) throw new Error(parsed.errors.join("\n"));
 const { scenario } = parsed;
 
