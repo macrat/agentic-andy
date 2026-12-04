@@ -1,39 +1,81 @@
 {
   "name": "paginate",
-  "origins": ["https://directory.example.com"],
+  "origins": [
+    "https://directory.example.com"
+  ],
   "steps": [
     {
       "id": "pages",
-      "while": { "$ne": [{ "$ref": "s.url" }, null] },
-      "state": { "url": "https://directory.example.com/list", "rows": [] },
+      "while": {
+        "$ne": [
+          {
+            "$ref": "s.url"
+          },
+          null
+        ]
+      },
+      "state": {
+        "url": "https://directory.example.com/list",
+        "rows": []
+      },
       "as": "s",
       "steps": [
         {
           "id": "open",
           "op": "browser.open",
-          "args": { "url": { "$ref": "s.url" } }
+          "args": {
+            "url": {
+              "$ref": "s.url"
+            }
+          }
         },
         {
           "id": "names",
           "op": "browser.read",
-          "args": { "selector": "table td.name", "all": true }
+          "args": {
+            "selector": "table td.name",
+            "all": true
+          }
         },
         {
           "id": "next_page",
           "op": "browser.read",
-          "args": { "selector": "a[rel=next]", "attribute": "href" }
+          "args": {
+            "selector": "a[rel=next]",
+            "attribute": "href"
+          }
         }
       ],
       "next": {
-        "url": { "$ref": "next_page" },
-        "rows": { "$flatten": [{ "$ref": "s.rows" }, { "$ref": "names" }] }
+        "url": {
+          "$ref": "next_page"
+        },
+        "rows": {
+          "$flatten": [
+            {
+              "$ref": "s.rows"
+            },
+            {
+              "$ref": "names"
+            }
+          ]
+        }
       }
     },
     {
       "id": "save",
       "op": "file.write",
-      "args": { "path": "names.json", "content": { "$ref": "pages.rows" } }
+      "args": {
+        "path": "names.json",
+        "content": {
+          "$ref": "pages.rows"
+        }
+      }
     }
   ],
-  "output": { "$len": { "$ref": "pages.rows" } }
+  "output": {
+    "$len": {
+      "$ref": "pages.rows"
+    }
+  }
 }

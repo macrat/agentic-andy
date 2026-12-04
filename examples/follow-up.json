@@ -1,36 +1,64 @@
 {
   "name": "follow-up",
   "params": {
-    "to": { "type": "string", "format": "email" },
-    "thread": { "type": "string" }
+    "to": {
+      "type": "string",
+      "format": "email"
+    },
+    "thread": {
+      "type": "string"
+    }
   },
   "steps": [
     {
       "id": "remind",
       "while": {
         "$and": [
-          { "$not": { "$ref": "s.replied" } },
-          { "$lt": [{ "$ref": "s.attempts" }, 3] }
+          {
+            "$not": {
+              "$ref": "s.replied"
+            }
+          },
+          {
+            "$lt": [
+              {
+                "$ref": "s.attempts"
+              },
+              3
+            ]
+          }
         ]
       },
-      "state": { "attempts": 0, "replied": false },
+      "state": {
+        "attempts": 0,
+        "replied": false
+      },
       "as": "s",
       "steps": [
-        { "id": "pause", "wait": "P3D" },
+        {
+          "id": "pause",
+          "wait": "P3D"
+        },
         {
           "id": "thread_now",
           "op": "mcp",
           "args": {
             "server": "gmail",
             "tool": "get_thread",
-            "args": { "thread_id": { "$ref": "thread" } }
+            "args": {
+              "thread_id": {
+                "$ref": "thread"
+              }
+            }
           }
         },
         {
           "id": "judge",
           "op": "jev",
           "args": {
-            "state": { "$ref": "thread_now" },
+            "state": {
+              "$ref": "thread_now"
+            },
             "questions": {
               "replied": {
                 "type": "boolean",
@@ -42,40 +70,69 @@
         {
           "id": "no_reply",
           "if": {
-            "$lt": [{ "$ref": "judge.answers.replied.probability" }, 0.5]
+            "$lt": [
+              {
+                "$ref": "judge.answers.replied.probability"
+              },
+              0.5
+            ]
           },
-          "then": [
-            {
-              "id": "draft",
-              "op": "llm",
-              "args": {
-                "prompt": "丁寧な催促のメールを短く書く",
-                "input": { "$ref": "thread_now" }
-              }
-            },
-            {
-              "id": "send",
-              "op": "mcp",
-              "args": {
-                "server": "gmail",
-                "tool": "reply",
+          "then": {
+            "steps": [
+              {
+                "id": "draft",
+                "op": "llm",
                 "args": {
-                  "thread_id": { "$ref": "thread" },
-                  "to": { "$ref": "to" },
-                  "body": { "$ref": "draft" }
+                  "prompt": "丁寧な催促のメールを短く書く",
+                  "input": {
+                    "$ref": "thread_now"
+                  }
+                }
+              },
+              {
+                "id": "send",
+                "op": "mcp",
+                "args": {
+                  "server": "gmail",
+                  "tool": "reply",
+                  "args": {
+                    "thread_id": {
+                      "$ref": "thread"
+                    },
+                    "to": {
+                      "$ref": "to"
+                    },
+                    "body": {
+                      "$ref": "draft"
+                    }
+                  }
                 }
               }
-            }
-          ]
+            ]
+          }
         }
       ],
       "next": {
-        "attempts": { "$add": [{ "$ref": "s.attempts" }, 1] },
+        "attempts": {
+          "$add": [
+            {
+              "$ref": "s.attempts"
+            },
+            1
+          ]
+        },
         "replied": {
-          "$gte": [{ "$ref": "judge.answers.replied.probability" }, 0.5]
+          "$gte": [
+            {
+              "$ref": "judge.answers.replied.probability"
+            },
+            0.5
+          ]
         }
       }
     }
   ],
-  "output": { "$ref": "remind" }
+  "output": {
+    "$ref": "remind"
+  }
 }

@@ -1,15 +1,22 @@
 {
   "name": "csv-report",
-  "origins": ["https://search.example.com"],
+  "origins": [
+    "https://search.example.com"
+  ],
   "steps": [
     {
       "id": "rows",
       "op": "file.read",
-      "args": { "path": "companies.csv", "format": "csv" }
+      "args": {
+        "path": "companies.csv",
+        "format": "csv"
+      }
     },
     {
       "id": "summaries",
-      "foreach": { "$ref": "rows" },
+      "foreach": {
+        "$ref": "rows"
+      },
       "as": "row",
       "steps": [
         {
@@ -19,7 +26,11 @@
             "url": {
               "$concat": [
                 "https://search.example.com/?q=",
-                { "$urlencode": { "$ref": "row.name" } }
+                {
+                  "$urlencode": {
+                    "$ref": "row.name"
+                  }
+                }
               ]
             }
           }
@@ -27,7 +38,10 @@
         {
           "id": "results",
           "op": "browser.read",
-          "args": { "selector": ".result", "all": true }
+          "args": {
+            "selector": ".result",
+            "all": true
+          }
         },
         {
           "id": "summary",
@@ -35,8 +49,12 @@
           "args": {
             "prompt": "検索結果から会社の概要を 3 行でまとめる",
             "input": {
-              "company": { "$ref": "row.name" },
-              "results": { "$ref": "results" }
+              "company": {
+                "$ref": "row.name"
+              },
+              "results": {
+                "$ref": "results"
+              }
             }
           }
         }
@@ -44,9 +62,13 @@
       "output": {
         "$concat": [
           "## ",
-          { "$ref": "row.name" },
+          {
+            "$ref": "row.name"
+          },
           "\n\n",
-          { "$ref": "summary" },
+          {
+            "$ref": "summary"
+          },
           "\n"
         ]
       }
@@ -56,7 +78,14 @@
       "op": "file.write",
       "args": {
         "path": "report.md",
-        "content": { "$join": [{ "$ref": "summaries" }, "\n"] }
+        "content": {
+          "$join": [
+            {
+              "$ref": "summaries"
+            },
+            "\n"
+          ]
+        }
       }
     }
   ]

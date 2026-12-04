@@ -1,32 +1,57 @@
 {
   "name": "invoice-inbox",
   "steps": [
-    { "id": "files", "op": "file.list", "args": { "pattern": "inbox/*.pdf" } },
+    {
+      "id": "files",
+      "op": "file.list",
+      "args": {
+        "pattern": "inbox/*.pdf"
+      }
+    },
     {
       "id": "bills",
-      "foreach": { "$ref": "files" },
+      "foreach": {
+        "$ref": "files"
+      },
       "as": "file",
       "concurrency": 4,
       "steps": [
         {
           "id": "text",
           "op": "pdf.text",
-          "args": { "path": { "$ref": "file" } }
+          "args": {
+            "path": {
+              "$ref": "file"
+            }
+          }
         },
         {
           "id": "invoice",
           "op": "llm",
           "args": {
             "prompt": "請求書から項目を抜き出す",
-            "input": { "$ref": "text" },
+            "input": {
+              "$ref": "text"
+            },
             "schema": {
               "type": "object",
               "properties": {
-                "vendor": { "type": "string" },
-                "amount": { "type": "number" },
-                "due": { "type": "string", "format": "date" }
+                "vendor": {
+                  "type": "string"
+                },
+                "amount": {
+                  "type": "number"
+                },
+                "due": {
+                  "type": "string",
+                  "format": "date"
+                }
               },
-              "required": ["vendor", "amount", "due"]
+              "required": [
+                "vendor",
+                "amount",
+                "due"
+              ]
             }
           }
         },
@@ -37,19 +62,37 @@
             "server": "accounting",
             "tool": "create_bill",
             "args": {
-              "vendor": { "$ref": "invoice.vendor" },
-              "amount": { "$ref": "invoice.amount" },
-              "due_date": { "$ref": "invoice.due" }
+              "vendor": {
+                "$ref": "invoice.vendor"
+              },
+              "amount": {
+                "$ref": "invoice.amount"
+              },
+              "due_date": {
+                "$ref": "invoice.due"
+              }
             }
           }
         }
       ],
-      "output": { "file": { "$ref": "file" }, "bill": { "$ref": "record" } }
+      "output": {
+        "file": {
+          "$ref": "file"
+        },
+        "bill": {
+          "$ref": "record"
+        }
+      }
     },
     {
       "id": "log",
       "op": "file.write",
-      "args": { "path": "processed.json", "content": { "$ref": "bills" } }
+      "args": {
+        "path": "processed.json",
+        "content": {
+          "$ref": "bills"
+        }
+      }
     }
   ]
 }

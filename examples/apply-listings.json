@@ -1,9 +1,16 @@
 {
   "name": "apply-listings",
-  "origins": ["https://example.com"],
+  "origins": [
+    "https://example.com"
+  ],
   "params": {
-    "keyword": { "type": "string" },
-    "limit": { "type": "integer", "minimum": 1 }
+    "keyword": {
+      "type": "string"
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1
+    }
   },
   "functions": {
     "login": {
@@ -11,7 +18,9 @@
         {
           "id": "open",
           "op": "browser.open",
-          "args": { "url": "https://example.com/login" }
+          "args": {
+            "url": "https://example.com/login"
+          }
         },
         {
           "id": "submit",
@@ -19,8 +28,12 @@
           "args": {
             "selector": "button[type=submit]",
             "fill": {
-              "#user": { "$secret": "example_user" },
-              "#password": { "$secret": "example_password" }
+              "#user": {
+                "$secret": "example_user"
+              },
+              "#password": {
+                "$secret": "example_password"
+              }
             }
           }
         }
@@ -28,107 +41,185 @@
     },
     "apply": {
       "params": {
-        "link": { "type": "string" },
-        "template": { "type": "string" }
+        "link": {
+          "type": "string"
+        },
+        "template": {
+          "type": "string"
+        }
       },
       "steps": [
         {
           "id": "detail",
           "op": "browser.open",
-          "args": { "url": { "$ref": "link" } }
+          "args": {
+            "url": {
+              "$ref": "link"
+            }
+          }
         },
         {
           "id": "listing",
           "op": "browser.read",
-          "args": { "selector": "#listing-id" }
+          "args": {
+            "selector": "#listing-id"
+          }
         },
         {
           "id": "done",
           "op": "file.exists",
-          "args": { "path": { "$concat": ["sent-", { "$ref": "listing" }] } }
+          "args": {
+            "path": {
+              "$concat": [
+                "sent-",
+                {
+                  "$ref": "listing"
+                }
+              ]
+            }
+          }
         },
         {
           "id": "new",
-          "if": { "$not": { "$ref": "done" } },
-          "then": [
-            {
-              "id": "pdf",
-              "op": "browser.download",
-              "args": {
-                "selector": "a.pdf",
-                "path": {
-                  "$concat": ["listing-", { "$ref": "listing" }, ".pdf"]
-                }
-              }
-            },
-            {
-              "id": "text",
-              "op": "pdf.text",
-              "args": { "path": { "$ref": "pdf" } }
-            },
-            {
-              "id": "judge",
-              "op": "jev",
-              "args": {
-                "state": { "$ref": "text" },
-                "questions": {
-                  "eligible": {
-                    "type": "boolean",
-                    "instructions": "この案件は応募条件を満たすか"
+          "if": {
+            "$not": {
+              "$ref": "done"
+            }
+          },
+          "then": {
+            "steps": [
+              {
+                "id": "pdf",
+                "op": "browser.download",
+                "args": {
+                  "selector": "a.pdf",
+                  "path": {
+                    "$concat": [
+                      "listing-",
+                      {
+                        "$ref": "listing"
+                      },
+                      ".pdf"
+                    ]
                   }
                 }
-              }
-            },
-            {
-              "id": "eligible",
-              "if": {
-                "$gte": [{ "$ref": "judge.answers.eligible.probability" }, 0.8]
               },
-              "then": [
-                {
-                  "id": "message",
-                  "op": "llm",
-                  "args": {
-                    "prompt": "テンプレートに沿って案件に合う応募文を書く",
-                    "input": {
-                      "template": { "$ref": "template" },
-                      "listing": { "$ref": "text" }
+              {
+                "id": "text",
+                "op": "pdf.text",
+                "args": {
+                  "path": {
+                    "$ref": "pdf"
+                  }
+                }
+              },
+              {
+                "id": "judge",
+                "op": "jev",
+                "args": {
+                  "state": {
+                    "$ref": "text"
+                  },
+                  "questions": {
+                    "eligible": {
+                      "type": "boolean",
+                      "instructions": "この案件は応募条件を満たすか"
                     }
                   }
-                },
-                {
-                  "id": "form",
-                  "op": "browser.click",
-                  "args": { "selector": "a.apply" }
-                },
-                {
-                  "id": "send",
-                  "op": "browser.click",
-                  "args": {
-                    "selector": "button.send",
-                    "fill": { "textarea[name=message]": { "$ref": "message" } }
-                  }
-                },
-                {
-                  "id": "mark",
-                  "op": "file.write",
-                  "args": {
-                    "path": { "$concat": ["sent-", { "$ref": "listing" }] },
-                    "content": { "$ref": "message" }
-                  }
                 }
-              ],
-              "output": true
+              },
+              {
+                "id": "eligible",
+                "if": {
+                  "$gte": [
+                    {
+                      "$ref": "judge.answers.eligible.probability"
+                    },
+                    0.8
+                  ]
+                },
+                "then": {
+                  "steps": [
+                    {
+                      "id": "message",
+                      "op": "llm",
+                      "args": {
+                        "prompt": "テンプレートに沿って案件に合う応募文を書く",
+                        "input": {
+                          "template": {
+                            "$ref": "template"
+                          },
+                          "listing": {
+                            "$ref": "text"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "id": "form",
+                      "op": "browser.click",
+                      "args": {
+                        "selector": "a.apply"
+                      }
+                    },
+                    {
+                      "id": "send",
+                      "op": "browser.click",
+                      "args": {
+                        "selector": "button.send",
+                        "fill": {
+                          "textarea[name=message]": {
+                            "$ref": "message"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "id": "mark",
+                      "op": "file.write",
+                      "args": {
+                        "path": {
+                          "$concat": [
+                            "sent-",
+                            {
+                              "$ref": "listing"
+                            }
+                          ]
+                        },
+                        "content": {
+                          "$ref": "message"
+                        }
+                      }
+                    }
+                  ],
+                  "output": true
+                },
+                "else": {
+                  "steps": [],
+                  "output": false
+                }
+              }
+            ],
+            "output": {
+              "$ref": "eligible"
             }
-          ],
-          "output": { "$ref": "eligible" }
+          },
+          "else": {
+            "steps": [],
+            "output": false
+          }
         }
       ],
-      "output": { "$and": [{ "$not": { "$ref": "done" } }, { "$ref": "new" }] }
+      "output": {
+        "$ref": "new"
+      }
     }
   },
   "steps": [
-    { "id": "login", "call": "login" },
+    {
+      "id": "login",
+      "call": "login"
+    },
     {
       "id": "search",
       "op": "browser.open",
@@ -136,7 +227,11 @@
         "url": {
           "$concat": [
             "https://example.com/search?q=",
-            { "$urlencode": { "$ref": "keyword" } }
+            {
+              "$urlencode": {
+                "$ref": "keyword"
+              }
+            }
           ]
         }
       }
@@ -144,18 +239,52 @@
     {
       "id": "links",
       "op": "browser.read",
-      "args": { "selector": ".result a", "attribute": "href", "all": true }
+      "args": {
+        "selector": ".result a",
+        "attribute": "href",
+        "all": true
+      }
     },
-    { "id": "template", "op": "file.read", "args": { "path": "template.txt" } },
+    {
+      "id": "template",
+      "op": "file.read",
+      "args": {
+        "path": "template.txt"
+      }
+    },
     {
       "id": "each",
       "while": {
         "$and": [
-          { "$lt": [{ "$ref": "s.i" }, { "$len": { "$ref": "links" } }] },
-          { "$lt": [{ "$ref": "s.sent" }, { "$ref": "limit" }] }
+          {
+            "$lt": [
+              {
+                "$ref": "s.i"
+              },
+              {
+                "$len": {
+                  "$ref": "links"
+                }
+              }
+            ]
+          },
+          {
+            "$lt": [
+              {
+                "$ref": "s.sent"
+              },
+              {
+                "$ref": "limit"
+              }
+            ]
+          }
         ]
       },
-      "state": { "i": 0, "sent": 0, "errors": [] },
+      "state": {
+        "i": 0,
+        "sent": 0,
+        "errors": []
+      },
       "as": "s",
       "steps": [
         {
@@ -165,25 +294,51 @@
               "id": "applied",
               "call": "apply",
               "args": {
-                "link": { "$at": [{ "$ref": "links" }, { "$ref": "s.i" }] },
-                "template": { "$ref": "template" }
+                "link": {
+                  "$at": [
+                    {
+                      "$ref": "links"
+                    },
+                    {
+                      "$ref": "s.i"
+                    }
+                  ]
+                },
+                "template": {
+                  "$ref": "template"
+                }
               }
             }
           ],
-          "output": { "$ref": "applied" }
+          "output": {
+            "$ref": "applied"
+          }
         }
       ],
       "next": {
-        "i": { "$add": [{ "$ref": "s.i" }, 1] },
+        "i": {
+          "$add": [
+            {
+              "$ref": "s.i"
+            },
+            1
+          ]
+        },
         "sent": {
           "$add": [
-            { "$ref": "s.sent" },
+            {
+              "$ref": "s.sent"
+            },
             {
               "$if": [
                 {
                   "$and": [
-                    { "$ref": "attempt.ok" },
-                    { "$ref": "attempt.value" }
+                    {
+                      "$ref": "attempt.ok"
+                    },
+                    {
+                      "$ref": "attempt.value"
+                    }
                   ]
                 },
                 1,
@@ -194,12 +349,20 @@
         },
         "errors": {
           "$flatten": [
-            { "$ref": "s.errors" },
+            {
+              "$ref": "s.errors"
+            },
             {
               "$if": [
-                { "$ref": "attempt.ok" },
+                {
+                  "$ref": "attempt.ok"
+                },
                 [],
-                [{ "$ref": "attempt.error" }]
+                [
+                  {
+                    "$ref": "attempt.error"
+                  }
+                ]
               ]
             }
           ]
@@ -207,5 +370,7 @@
       }
     }
   ],
-  "output": { "$ref": "each" }
+  "output": {
+    "$ref": "each"
+  }
 }
