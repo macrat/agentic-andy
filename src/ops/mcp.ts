@@ -1,7 +1,14 @@
 import { createMCPClient, type MCPClient } from "@ai-sdk/mcp";
 import { StdioMCPTransport } from "@ai-sdk/mcp/mcp-stdio";
 import { z } from "zod";
+import type { Secrets } from "../secrets.ts";
 import type { Op } from "./op.ts";
+
+/** 秘密情報は保管庫の名前で書き、つなぐときに引く。 */
+const Values = z.record(
+  z.string(),
+  z.union([z.string(), z.strictObject({ $secret: z.string() })]),
+);
 
 /** シナリオが名前で指す MCP サーバーの、起動するコマンドか URL。 */
 const McpServers = z.record(
@@ -10,11 +17,11 @@ const McpServers = z.record(
     z.strictObject({
       command: z.string(),
       args: z.array(z.string()).optional(),
-      env: z.record(z.string(), z.string()).optional(),
+      env: Values.optional(),
     }),
     z.strictObject({
       url: z.url(),
-      headers: z.record(z.string(), z.string()).optional(),
+      headers: Values.optional(),
     }),
   ]),
 );
@@ -31,7 +38,7 @@ export async function mcpServersFromFile(path: string): Promise<McpServers> {
 }
 
 /** 1 回の実行の中で、使ったサーバーにだけつなぎ、つないだものを使い回す。 */
-export function mcpSession(servers: McpServers) {
+export function mcpSession(servers: McpServers, secrets: Secrets) {
   const clients = new Map<string, Promise<MCPClient>>();
   return {
     async client(server: string): Promise<MCPClient> {
@@ -39,11 +46,7 @@ export function mcpSession(servers: McpServers) {
       if (!config) throw new Error(`未設定の MCP サーバーです: ${server}`);
       let client = clients.get(server);
       if (!client) {
-        client = createMCPClient({
-          transport: "url" in config
-            ? { type: "http", ...config }
-            : new StdioMCPTransport(config),
-        });
+        client = connect(config, secrets);
         clients.set(server, client);
       }
       return await client;
@@ -54,6 +57,39 @@ export function mcpSession(servers: McpServers) {
       );
     },
   };
+}
+
+async function connect(
+  config: McpServers[string],
+  secrets: Secrets,
+): Promise<MCPClient> {
+  return await createMCPClient({
+    transport: "url" in config
+      ? {
+        type: "http",
+        url: config.url,
+        headers: await resolve(config.headers, secrets),
+      }
+      : new StdioMCPTransport({
+        ...config,
+        env: await resolve(config.env, secrets),
+      }),
+  });
+}
+
+async function resolve(
+  values: z.infer<typeof Values> | undefined,
+  secrets: Secrets,
+): Promise<Record<string, string> | undefined> {
+  if (!values) return undefined;
+  return Object.fromEntries(
+    await Promise.all(
+      Object.entries(values).map(async ([key, value]) => [
+        key,
+        typeof value === "string" ? value : await secrets(value.$secret),
+      ]),
+    ),
+  );
 }
 
 export const mcpOps = (

@@ -26,12 +26,13 @@ if (command === "flows") {
   const workdir = `data/work/${pathSegment(scenario.name)}`;
   await Deno.mkdir(workdir, { recursive: true });
   await Deno.mkdir("data/runs", { recursive: true });
-  const mcp = mcpSession(await mcpServersFromFile("data/mcp.json"));
+  const secrets = secretsFromFile("data/secrets.json");
+  const mcp = mcpSession(await mcpServersFromFile("data/mcp.json"), secrets);
   try {
     await run(scenario, {
       ops: { ...ops, ...mcpOps(mcp) },
       journal: await openJournal(`data/runs/${pathSegment(runId)}.jsonl`),
-      secrets: secretsFromFile("data/secrets.json"),
+      secrets,
       workdir,
     });
   } finally {

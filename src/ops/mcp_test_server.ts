@@ -1,4 +1,4 @@
-// テスト用の MCP サーバー。echo ツールは引数をそのまま structuredContent で返し、fail ツールはエラーを返す。
+// テスト用の MCP サーバー。echo ツールは引数と環境変数 TOKEN を structuredContent で返し、fail ツールはエラーを返す。
 import { TextLineStream } from "@std/streams";
 
 const send = (message: unknown) =>
@@ -24,7 +24,10 @@ for await (const line of lines) {
       jsonrpc: "2.0",
       id,
       result: name === "echo"
-        ? { content: [], structuredContent: args }
+        ? {
+          content: [],
+          structuredContent: { args, token: Deno.env.get("TOKEN") },
+        }
         : { content: [{ type: "text", text: "失敗" }], isError: true },
     });
   }
