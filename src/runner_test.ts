@@ -1,6 +1,7 @@
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { memoryJournal } from "./journal.ts";
-import type { Op, OpContext, SecretInput } from "./ops/op.ts";
+import type { SecretInput } from "./ops/op.ts";
+import type { RunOptions } from "./runner.ts";
 import { deadline, run } from "./runner.ts";
 import type { Scenario } from "./scenario.ts";
 
@@ -50,7 +51,7 @@ Deno.test("参照・if・foreach・秘密情報を解決し、記録済みの操
 
 Deno.test("データに紛れた $secret は保管庫の値に置き換えない", async () => {
   const { calls, options } = setup();
-  options.ops.mcp = () => Promise.resolve({ $secret: "pw" });
+  options.ops.mcp = { run: () => Promise.resolve({ $secret: "pw" }) };
   await run({
     name: "inject",
     steps: [
@@ -162,7 +163,10 @@ Deno.test("並列の foreach は失敗したら新しい回を始めない", asy
   const { calls, options } = setup();
   const failing = {
     ...options,
-    ops: { ...options.ops, fail: () => Promise.reject(new Error("壊れた")) },
+    ops: {
+      ...options.ops,
+      fail: { run: () => Promise.reject(new Error("壊れた")) },
+    },
   };
   await assertRejects(
     () =>
@@ -222,9 +226,11 @@ Deno.test("日や月の単位の期間も期限にできる", () => {
 
 Deno.test("操作のエラーメッセージから、引いた秘密情報の値を伏せる", async () => {
   const { options } = setup();
-  options.ops["browser.click"] = async ({ fill }) => {
-    const input = (fill as Record<string, SecretInput>)["#pw"];
-    throw new Error(`failed: ${await input("https://a.example")}`);
+  options.ops["browser.click"] = {
+    async run({ fill }) {
+      const input = (fill as Record<string, SecretInput>)["#pw"];
+      throw new Error(`failed: ${await input("https://a.example")}`);
+    },
   };
   const error = await assertRejects(() =>
     run({
@@ -243,7 +249,7 @@ Deno.test("操作のエラーメッセージから、引いた秘密情報の値
 function setup() {
   const calls: { op: string; args: unknown }[] = [];
   const rows = [{ name: "a", urgent: true }, { name: "b", urgent: false }];
-  const record = (op: string): Op => async (args) => {
+  const record = (op: string) => async (args: Record<string, unknown>) => {
     const fill = args.fill as Record<string, unknown> | undefined;
     for (const [field, value] of Object.entries(fill ?? {})) {
       if (typeof value === "function") {
@@ -253,16 +259,14 @@ function setup() {
     calls.push({ op, args });
     return op === "mcp" ? rows : "ok";
   };
-  const ops: Record<string, Op> = {
-    mcp: record("mcp"),
-    "browser.click": record("browser.click"),
-  };
-  const options = {
-    ops,
+  const options: RunOptions<null> = {
+    ops: {
+      mcp: { run: record("mcp"), effect: true },
+      "browser.click": { run: record("browser.click"), effect: true },
+    },
     journal: memoryJournal(),
-    secrets: (origin: string, name: string) =>
-      Promise.resolve(`${name}@${origin}`),
-    context: { workdir: "." } as OpContext,
+    secrets: (origin, name) => Promise.resolve(`${name}@${origin}`),
+    context: null,
   };
   return { calls, options };
 }

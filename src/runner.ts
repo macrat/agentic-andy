@@ -1,27 +1,15 @@
 import { encodeHex } from "@std/encoding/hex";
 import type { Journal } from "./journal.ts";
-import type { Op, OpContext, SecretInput } from "./ops/op.ts";
-import {
-  type Expr,
-  type OpName,
-  ops,
-  type Procedure,
-  type Scenario,
-  type Step,
-} from "./scenario.ts";
+import { boolean, evaluate, type Expr, type Scope } from "./expr.ts";
+import type { Op, SecretInput } from "./ops/op.ts";
+import type { Procedure, Scenario, Step } from "./scenario.ts";
 import type { Secrets } from "./secrets.ts";
-import { boolean, evaluate, type Scope } from "./value.ts";
 
-export type RunOptions = {
-  ops: Partial<Record<OpName, Op>>;
+export type RunOptions<C> = {
+  ops: Record<string, Pick<Op<NoInfer<C>>, "run" | "effect">>;
   journal: Journal;
   secrets: Secrets;
-  context: OpContext;
-};
-
-type Context = {
-  functions: Record<string, Procedure>;
-  options: RunOptions;
+  context: C;
 };
 
 /**
@@ -29,137 +17,124 @@ type Context = {
  * 同じ記録で動かし直すと止まったところから続く。記録のキーには foreach の要素と
  * 操作の引数が入るので、シナリオや入力が変わったところは記録を使わずに動かし直す。
  */
-export async function run(
+export async function run<C>(
   scenario: Scenario,
-  options: RunOptions,
+  { ops, journal, secrets, context }: RunOptions<C>,
   params: Scope = {},
 ): Promise<unknown> {
-  const context = { functions: scenario.functions ?? {}, options };
-  return await call(scenario, params, "", context);
-}
+  const functions = scenario.functions ?? {};
 
-async function call(
-  procedure: Procedure,
-  params: Scope,
-  prefix: string,
-  context: Context,
-): Promise<unknown> {
-  const scope = { ...params };
-  await runSteps(procedure.steps, scope, prefix, context);
-  return await at(`${prefix}output`, () => result(procedure.output, scope));
-}
+  async function call(procedure: Procedure, params: Scope, prefix: string) {
+    const scope = { ...params };
+    await runSteps(procedure.steps, scope, prefix);
+    return await at(`${prefix}output`, () => result(procedure.output, scope));
+  }
 
-async function runSteps(
-  steps: Step[],
-  scope: Scope,
-  prefix: string,
-  context: Context,
-): Promise<void> {
-  for (const step of steps) {
-    const key = prefix + step.id;
-    const output = await at(key, () => runStep(step, scope, key, context));
-    if (output !== undefined) scope[step.id] = output;
-  }
-}
-
-/** ステップを動かし、出力を返す。出力のないステップは undefined を返す。 */
-async function runStep(
-  step: Step,
-  scope: Scope,
-  key: string,
-  context: Context,
-): Promise<unknown> {
-  const { journal, secrets } = context.options;
-  if ("op" in step) {
-    const args = evaluate(step.args, scope);
-    const hash = await digest(JSON.stringify(args));
-    return await once(journal, `${key}:${hash}`, async () => {
-      const op = context.options.ops[step.op];
-      if (!op) throw new Error(`未実装の操作です: ${step.op}`);
-      const revealed: string[] = [];
-      const resolved = withSecrets(step.args, args, async (origin, name) => {
-        const value = await secrets(origin, name);
-        revealed.push(value);
-        return value;
-      }) as Scope;
-      return await op(resolved, context.options.context).catch((error) => {
-        throw new Error(redact(String(error?.message ?? error), revealed));
-      });
-    }, "effect" in ops[step.op]);
-  }
-  if ("if" in step) {
-    const branch = boolean(evaluate(step.if, scope)) ? step.then : step.else;
-    const inner = { ...scope };
-    await runSteps(branch ?? [], inner, `${key}.`, context);
-    return result(step.output, inner);
-  }
-  if ("foreach" in step) return await forEach(step, scope, key, context);
-  if ("while" in step) {
-    let state = evaluate(step.state, scope);
-    for (let i = 0;; i++) {
-      const inner = { ...scope, [step.as]: state };
-      if (!boolean(evaluate(step.while, inner))) return state;
-      await runSteps(step.steps, inner, `${key}[${i}].`, context);
-      state = evaluate(step.next, inner);
+  async function runSteps(steps: Step[], scope: Scope, prefix: string) {
+    for (const step of steps) {
+      const key = prefix + step.id;
+      const output = await at(key, () => runStep(step, scope, key));
+      if (output !== undefined) scope[step.id] = output;
     }
   }
-  if ("wait" in step) {
-    const now = Temporal.Now.instant();
-    await sleepUntil(
-      String(await once(journal, key, () => deadline(step.wait, now))),
-    );
-    return undefined;
-  }
-  if ("call" in step) {
-    const fn = context.functions[step.call];
-    if (!fn) throw new Error(`未定義の関数です: ${step.call}`);
-    const args = evaluate(step.args ?? {}, scope) as Scope;
-    return await call(fn, args, `${key}.`, context);
-  }
-  if ("try" in step) {
-    return await once(journal, key, async () => {
+
+  /** ステップを動かし、出力を返す。出力のないステップは undefined を返す。 */
+  async function runStep(step: Step, scope: Scope, key: string) {
+    if ("op" in step) {
+      const op = ops[step.op];
+      const args = evaluate(step.args, scope);
+      const hash = await digest(JSON.stringify(args));
+      return await once(journal, `${key}:${hash}`, async () => {
+        if (!op) throw new Error(`未実装の操作です: ${step.op}`);
+        const revealed: string[] = [];
+        const resolved = withSecrets(step.args, args, async (origin, name) => {
+          const value = await secrets(origin, name);
+          revealed.push(value);
+          return value;
+        }) as Scope;
+        return await op.run(resolved, context).catch((error) => {
+          throw new Error(redact(String(error?.message ?? error), revealed));
+        });
+      }, op?.effect);
+    }
+    if ("if" in step) {
+      const branch = boolean(evaluate(step.if, scope)) ? step.then : step.else;
       const inner = { ...scope };
-      try {
-        await runSteps(step.try, inner, `${key}.`, context);
-      } catch (error) {
-        return { ok: false, error: (error as Error).message };
-      }
-      return { ok: true, value: result(step.output, inner) };
-    });
-  }
-  throw new Error(String(evaluate(step.fail, scope)));
-}
-
-/** 各回を concurrency 個まで同時に動かす。失敗したら新しい回は始めない。 */
-async function forEach(
-  step: Extract<Step, { foreach: unknown }>,
-  scope: Scope,
-  key: string,
-  context: Context,
-): Promise<unknown[]> {
-  const items = evaluate(step.foreach, scope);
-  if (!Array.isArray(items)) throw new Error("foreach が配列ではありません");
-  const keys = await itemKeys(key, items);
-  const outputs: unknown[] = [];
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const i = next++;
-      const inner = { ...scope, [step.as]: items[i] };
-      try {
-        await runSteps(step.steps, inner, keys[i], context);
-      } catch (error) {
-        next = items.length;
-        throw error;
-      }
-      outputs[i] = result(step.output, inner);
+      await runSteps(branch ?? [], inner, `${key}.`);
+      return result(step.output, inner);
     }
-  };
-  const workers = Array.from({ length: step.concurrency ?? 1 }, worker);
-  const rejected = (await Promise.allSettled(workers))
-    .find((r) => r.status === "rejected");
-  if (rejected) throw rejected.reason;
-  return outputs;
+    if ("foreach" in step) return await forEach(step, scope, key);
+    if ("while" in step) {
+      let state = evaluate(step.state, scope);
+      for (let i = 0;; i++) {
+        const inner = { ...scope, [step.as]: state };
+        if (!boolean(evaluate(step.while, inner))) return state;
+        await runSteps(step.steps, inner, `${key}[${i}].`);
+        state = evaluate(step.next, inner);
+      }
+    }
+    if ("wait" in step) {
+      const now = Temporal.Now.instant();
+      await sleepUntil(
+        String(await once(journal, key, () => deadline(step.wait, now))),
+      );
+      return undefined;
+    }
+    if ("call" in step) {
+      const fn = functions[step.call];
+      if (!fn) throw new Error(`未定義の関数です: ${step.call}`);
+      return await call(
+        fn,
+        evaluate(step.args ?? {}, scope) as Scope,
+        `${key}.`,
+      );
+    }
+    if ("try" in step) {
+      return await once(journal, key, async () => {
+        const inner = { ...scope };
+        try {
+          await runSteps(step.try, inner, `${key}.`);
+        } catch (error) {
+          return { ok: false, error: (error as Error).message };
+        }
+        return { ok: true, value: result(step.output, inner) };
+      });
+    }
+    throw new Error(String(evaluate(step.fail, scope)));
+  }
+
+  /** 各回を concurrency 個まで同時に動かす。失敗したら新しい回は始めない。 */
+  async function forEach(
+    step: Extract<Step, { foreach: unknown }>,
+    scope: Scope,
+    key: string,
+  ): Promise<unknown[]> {
+    const items = evaluate(step.foreach, scope);
+    if (!Array.isArray(items)) throw new Error("foreach が配列ではありません");
+    const keys = await itemKeys(key, items);
+    const outputs: unknown[] = [];
+    let next = 0;
+    const worker = async () => {
+      while (next < items.length) {
+        const i = next++;
+        const inner = { ...scope, [step.as]: items[i] };
+        try {
+          await runSteps(step.steps, inner, keys[i]);
+        } catch (error) {
+          next = items.length;
+          throw error;
+        }
+        outputs[i] = result(step.output, inner);
+      }
+    };
+    const workers = Array.from({ length: step.concurrency ?? 1 }, worker);
+    const rejected = (await Promise.allSettled(workers))
+      .find((r) => r.status === "rejected");
+    if (rejected) throw rejected.reason;
+    return outputs;
+  }
+
+  return await call(scenario, params, "");
 }
 
 function result(expr: Expr | undefined, scope: Scope): unknown {
@@ -213,7 +188,7 @@ async function itemKeys(key: string, items: unknown[]): Promise<string[]> {
   });
 }
 
-async function digest(text: string): Promise<string> {
+export async function digest(text: string): Promise<string> {
   const bytes = new TextEncoder().encode(text);
   const sum = await crypto.subtle.digest("SHA-256", bytes);
   return encodeHex(new Uint8Array(sum)).slice(0, 16);
@@ -240,7 +215,7 @@ async function once(
   journal: Journal,
   key: string,
   act: () => unknown,
-  effect = false,
+  effect?: boolean,
 ): Promise<unknown> {
   const done = await journal.get(key);
   if (done) return done.output;

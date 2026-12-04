@@ -56,14 +56,21 @@ jobs:
       - uses: actions/download-artifact@v6
         with:
           name: andy-${{ matrix.target }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
       - run: |
           chmod +x andy*
           mkdir site
           echo '<input id="p"><button id="b">go</button>' > site/index.html
-          echo '{"name":"smoke","origins":["http://127.0.0.1:8000"],"steps":[
+          (cd site && python -m http.server 8000 &)
+          (./andy > out.txt 2>&1 &) && sleep 5
+          api() { curl -sf -H 'content-type: application/json' "http://127.0.0.1:8510$1" -d "$2"; }
+          version=$(api /drafts '{"name":"smoke","origins":["http://127.0.0.1:8000"],"steps":[
             {"id":"open","op":"browser.open","args":{"url":"http://127.0.0.1:8000/"}},
             {"id":"login","op":"browser.click","args":{"selector":"#b","fill":{"#p":{"$secret":"pw"}}}}
-          ]}' > smoke.json
-          (cd site && python3 -m http.server 8000 &) && sleep 2
-          ./andy run smoke.json 2>&1 | tee out.txt || true
-          grep "秘密情報 pw がありません" out.txt
+          ]}' | jq -r .version)
+          api /drafts/smoke/approve "{\"version\":\"$version\"}"
+          api /scenarios/smoke/runs '{}'
+          for _ in $(seq 60); do grep -q "秘密情報 pw がありません" out.txt && exit; sleep 1; done
+          cat out.txt && exit 1
