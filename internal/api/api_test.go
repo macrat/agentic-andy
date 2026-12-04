@@ -1,0 +1,385 @@
+package api_test
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/macrat/agentic-andy/internal/api"
+	"github.com/macrat/agentic-andy/internal/op"
+	"github.com/macrat/agentic-andy/internal/ops/file"
+	"github.com/macrat/agentic-andy/internal/secrets"
+	"github.com/macrat/agentic-andy/internal/service"
+)
+
+type env struct {
+	t   *testing.T
+	url string
+	// gate を閉じるまで t.block は終わらない。
+	gate chan struct{}
+}
+
+func setup(t *testing.T) *env {
+	t.Helper()
+	e := &env{t: t, gate: make(chan struct{})}
+	test := op.Family{
+		Section:        "test",
+		SettingsSchema: map[string]any{"type": "object", "properties": map[string]any{"n": map[string]any{"type": "integer"}}},
+		Specs: []*op.Spec{
+			{Name: "t.block", Effect: true, Args: []*op.Arg{{Name: "value"}}, Run: func(ctx context.Context, c *op.Call) (any, error) {
+				select {
+				case <-e.gate:
+					return c.Args["value"], nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}},
+		},
+	}
+	svc, err := service.Open(service.Options{
+		Dir:     t.TempDir(),
+		Secrets: &secrets.Memory{},
+		Catalog: op.NewCatalog(file.Family, test),
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(api.New(svc, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	t.Cleanup(func() {
+		srv.Close()
+		svc.Close()
+	})
+	e.url = strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
+	return e
+}
+
+func (e *env) do(method, path, body string, out any) int {
+	e.t.Helper()
+	req, _ := http.NewRequest(method, e.url+path, strings.NewReader(body))
+	if method != http.MethodGet {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if out != nil {
+		if err := json.NewDecoder(res.Body).Decode(out); err != nil {
+			e.t.Fatalf("%s %s: %v", method, path, err)
+		}
+	}
+	return res.StatusCode
+}
+
+type errorsBody struct {
+	Errors []struct{ Path, Message string }
+}
+
+const scenarioJSON = `{
+	"params": {"n": {"type": "integer"}},
+	"steps": [
+		{"id": "save", "op": "file.write", "args": {"path": "out/n.txt", "content": {"$ref": "n"}}},
+		{"id": "back", "op": "file.read", "args": {"path": "out/n.txt", "format": "json"}},
+		{"id": "held", "op": "t.block", "args": {"value": {"$add": [{"$ref": "back"}, 1]}}}
+	],
+	"output": {"$ref": "held"}
+}`
+
+const taskJSON = `{"scenario": ` + scenarioJSON + `}`
+
+// approve は task を demo の下書きに置いて承認する。
+func (e *env) approve(task string) {
+	e.t.Helper()
+	var d struct{ Version string }
+	if code := e.do("PUT", "/api/tasks/demo/draft", task, &d); code != 200 {
+		e.t.Fatalf("draft: %d", code)
+	}
+	if code := e.do("POST", "/api/tasks/demo/approve", `{"version":"`+d.Version+`"}`, nil); code != 204 {
+		e.t.Fatalf("approve: %d", code)
+	}
+}
+
+func (e *env) waitState(id, want string) map[string]any {
+	e.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var run map[string]any
+		e.do("GET", "/api/runs/"+id, "", &run)
+		if run["state"] == want {
+			return run
+		}
+		if time.Now().After(deadline) {
+			e.t.Fatalf("state = %v, want %s: %v", run["state"], want, run)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestDraftErrorsHavePaths(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	var body errorsBody
+	code := e.do("PUT", "/api/tasks/x/draft", `{"scenario":{"steps":[{"id":"a","op":"file.read","args":{"path":{"$ref":"nope"}}}]}}`, &body)
+	if code != 400 || len(body.Errors) != 1 || body.Errors[0].Path != "/scenario/steps/0/args/path" {
+		t.Errorf("%d %+v", code, body)
+	}
+	if code := e.do("PUT", "/api/tasks/Bad_Name/draft", taskJSON, nil); code != 400 {
+		t.Errorf("bad name: %d", code)
+	}
+}
+
+func TestApproveNeedsShownVersion(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	e.do("PUT", "/api/tasks/demo/draft", taskJSON, nil)
+	var body errorsBody
+	if code := e.do("POST", "/api/tasks/demo/approve", `{"version":"old"}`, &body); code != 400 || body.Errors[0].Path != "/version" {
+		t.Errorf("%d %+v", code, body)
+	}
+	if code := e.do("POST", "/api/tasks/none/approve", `{"version":"x"}`, nil); code != 404 {
+		t.Errorf("missing draft: %d", code)
+	}
+	// 承認するまでは動かせない
+	if code := e.do("POST", "/api/tasks/demo/runs", "", nil); code != 404 {
+		t.Errorf("start unapproved: %d", code)
+	}
+}
+
+func TestRunLifecycle(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	e.approve(taskJSON)
+
+	var body errorsBody
+	if code := e.do("POST", "/api/tasks/demo/runs", `{"params":{"n":"x"}}`, &body); code != 400 || body.Errors[0].Path != "/params/n" {
+		t.Fatalf("bad params: %d %+v", code, body)
+	}
+	var started struct{ ID string }
+	if code := e.do("POST", "/api/tasks/demo/runs", `{"params":{"n":41}}`, &started); code != 200 {
+		t.Fatalf("start: %d", code)
+	}
+
+	// 経過を購読しておく
+	req, _ := http.NewRequest("GET", e.url+"/api/runs/"+started.ID+"/events", nil)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+
+	close(e.gate)
+	run := e.waitState(started.ID, "done")
+	if run["output"] != 42.0 {
+		t.Errorf("output = %v", run["output"])
+	}
+	if journal, _ := run["journal"].(map[string]any); len(journal) < 3 {
+		t.Errorf("journal = %v", journal)
+	}
+
+	types := []string{}
+	for ev := range events(res.Body) {
+		types = append(types, ev["type"].(string))
+		if ev["state"] == "done" {
+			break
+		}
+	}
+	if got := strings.Join(types, ","); got != "state,start,done,start,done,start,done,state" {
+		t.Errorf("events = %s", got)
+	}
+}
+
+// events は Server-Sent Events の data を順に返す。
+func events(r io.Reader) func(yield func(map[string]any) bool) {
+	return func(yield func(map[string]any) bool) {
+		scanner := bufio.NewScanner(r)
+		for scanner.Scan() {
+			line, found := strings.CutPrefix(scanner.Text(), "data: ")
+			if !found {
+				continue
+			}
+			var ev map[string]any
+			if err := json.Unmarshal([]byte(line), &ev); err != nil || !yield(ev) {
+				return
+			}
+		}
+	}
+}
+
+func TestAllEventsStreamsNewEventsOfEveryRun(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	close(e.gate)
+	e.approve(taskJSON)
+	var first struct{ ID string }
+	e.do("POST", "/api/tasks/demo/runs", `{"params":{"n":1}}`, &first)
+	e.waitState(first.ID, "done")
+
+	// 購読する前の経過は送らない
+	res, err := http.Get(e.url + "/api/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var second struct{ ID string }
+	e.do("POST", "/api/tasks/demo/runs", `{"params":{"n":2}}`, &second)
+	for ev := range events(res.Body) {
+		if ev["run"] != second.ID || ev["task"] != "demo" {
+			t.Fatalf("event = %v", ev)
+		}
+		if body := ev["event"].(map[string]any); body["state"] == "done" {
+			return
+		}
+	}
+	t.Error("stream ended")
+}
+
+func TestTaskManagement(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	e.approve(`{"trigger": {"schedule": "0 8 * * *", "args": {"n": 1}}, "scenario": ` + scenarioJSON + `}`)
+
+	type task struct {
+		Name    string
+		Enabled bool
+		Pending bool
+		Next    *time.Time
+		Trigger map[string]any
+		Current *struct{ Version string }
+		Draft   *struct{ Version string }
+	}
+	var list []task
+	e.do("GET", "/api/tasks", "", &list)
+	if len(list) != 1 || !list[0].Enabled || list[0].Pending || list[0].Next == nil || list[0].Trigger["schedule"] != "0 8 * * *" {
+		t.Fatalf("tasks = %+v", list)
+	}
+
+	// 無効にすると次の起動はない
+	if code := e.do("PUT", "/api/tasks/demo/enabled", `{"enabled":false}`, nil); code != 204 {
+		t.Fatalf("disable: %d", code)
+	}
+	get := func() (got task) {
+		e.do("GET", "/api/tasks/demo", "", &got)
+		return got
+	}
+	got := get()
+	if got.Enabled || got.Next != nil || got.Current == nil || got.Draft != nil {
+		t.Errorf("disabled = %+v", got)
+	}
+
+	// 変更の下書きは承認を待ち、承認しても無効のまま
+	e.do("PUT", "/api/tasks/demo/draft", taskJSON, nil)
+	got = get()
+	if !got.Pending || got.Draft == nil || got.Draft.Version == got.Current.Version {
+		t.Errorf("pending = %+v", got)
+	}
+	e.approve(taskJSON)
+	got = get()
+	if got.Enabled || got.Pending || got.Trigger != nil {
+		t.Errorf("approved = %+v", got)
+	}
+
+	if code := e.do("DELETE", "/api/tasks/demo", "", nil); code != 204 {
+		t.Fatalf("delete: %d", code)
+	}
+	if code := e.do("GET", "/api/tasks/demo", "", nil); code != 404 {
+		t.Errorf("deleted: %d", code)
+	}
+	if code := e.do("PUT", "/api/tasks/demo/enabled", `{"enabled":true}`, nil); code != 404 {
+		t.Errorf("enable deleted: %d", code)
+	}
+}
+
+func TestCancelResumeAndResolveEffect(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	e.approve(taskJSON)
+	var started struct{ ID string }
+	e.do("POST", "/api/tasks/demo/runs", `{"params":{"n":1}}`, &started)
+	e.waitStateJournal(started.ID)
+	if code := e.do("POST", "/api/runs/"+started.ID+"/cancel", "", nil); code != 204 {
+		t.Fatalf("cancel: %d", code)
+	}
+	e.waitState(started.ID, "cancelled")
+	if code := e.do("POST", "/api/runs/"+started.ID+"/cancel", "", nil); code != 409 {
+		t.Errorf("cancel again: %d", code)
+	}
+
+	// 止めた操作は動いたか分からないので、再開すると Interrupted で止まる
+	if code := e.do("POST", "/api/runs/"+started.ID+"/resume", "", nil); code != 204 {
+		t.Fatalf("resume: %d", code)
+	}
+	failed := e.waitState(started.ID, "failed")
+	runErr := failed["error"].(map[string]any)
+	key, _ := runErr["key"].(string)
+	if key == "" || runErr["path"] != "/steps/2" {
+		t.Fatalf("error = %v", runErr)
+	}
+	if code := e.do("POST", "/api/runs/"+started.ID+"/effects", `{"key":"`+key+`","done":false}`, nil); code != 204 {
+		t.Fatalf("resolve: %d", code)
+	}
+	close(e.gate)
+	e.do("POST", "/api/runs/"+started.ID+"/resume", "", nil)
+	if done := e.waitState(started.ID, "done"); done["output"] != 2.0 {
+		t.Errorf("output = %v", done["output"])
+	}
+}
+
+// waitStateJournal は t.block が始まるまで待つ。
+func (e *env) waitStateJournal(id string) {
+	e.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var run struct{ Journal map[string]any }
+		e.do("GET", "/api/runs/"+id, "", &run)
+		for k := range run.Journal {
+			if strings.HasPrefix(k, "held:") && strings.HasSuffix(k, "!") {
+				return
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	e.t.Fatal("t.block did not start")
+}
+
+func TestSettings(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	var body errorsBody
+	if code := e.do("PUT", "/api/settings", `{"test":{"n":"x"},"other":{}}`, &body); code != 400 || len(body.Errors) != 2 {
+		t.Errorf("invalid: %d %+v", code, body)
+	}
+	if code := e.do("PUT", "/api/settings", `{"test":{"n":1}}`, nil); code != 204 {
+		t.Errorf("valid: %d", code)
+	}
+	var got map[string]any
+	e.do("GET", "/api/settings", "", &got)
+	if got["test"].(map[string]any)["n"] != 1.0 {
+		t.Errorf("settings = %v", got)
+	}
+}
+
+func TestGuard(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	req, _ := http.NewRequest("GET", e.url+"/api/schema", nil)
+	req.Host = "evil.example"
+	if res, _ := http.DefaultClient.Do(req); res.StatusCode != 403 {
+		t.Errorf("foreign host: %d", res.StatusCode)
+	}
+	req, _ = http.NewRequest("POST", e.url+"/api/runs/x/cancel", nil)
+	if res, _ := http.DefaultClient.Do(req); res.StatusCode != 415 {
+		t.Errorf("no content type: %d", res.StatusCode)
+	}
+	if code := e.do("GET", "/api/nothing", "", nil); code != 404 {
+		t.Errorf("unknown: %d", code)
+	}
+}
