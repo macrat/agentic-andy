@@ -7,6 +7,19 @@ export type Journal = {
   put(key: string, output: unknown): Promise<void>;
 };
 
+export function memoryJournal(entries = new Map<string, unknown>()): Journal {
+  return {
+    get: (key) =>
+      Promise.resolve(
+        entries.has(key) ? { output: entries.get(key) } : undefined,
+      ),
+    put: (key, output) => {
+      entries.set(key, output);
+      return Promise.resolve();
+    },
+  };
+}
+
 /** 1 行に 1 ステップの JSON Lines ファイルに記録する。 */
 export async function openJournal(path: string): Promise<Journal> {
   const entries = new Map<string, unknown>();
@@ -19,15 +32,13 @@ export async function openJournal(path: string): Promise<Journal> {
   } catch (error) {
     if (!(error instanceof Deno.errors.NotFound)) throw error;
   }
+  const memory = memoryJournal(entries);
   return {
-    get: (key) =>
-      Promise.resolve(
-        entries.has(key) ? { output: entries.get(key) } : undefined,
-      ),
+    get: memory.get,
     async put(key, output) {
-      entries.set(key, output);
       const line = JSON.stringify({ key, output }) + "\n";
       await Deno.writeTextFile(path, line, { append: true });
+      await memory.put(key, output);
     },
   };
 }

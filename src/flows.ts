@@ -1,4 +1,5 @@
-import { isRef, isSecret, type Step, type Value } from "./scenario.ts";
+import type { Step } from "./scenario.ts";
+import { refsIn } from "./value.ts";
 
 /** 承認画面に出す、どの操作にどの参照のデータを渡すかの一覧。 */
 export type Flow = { step: string; op: string; reads: string[] };
@@ -11,12 +12,4 @@ export function flows(steps: Step[]): Flow[] {
     if ("if" in step) return [...flows(step.then), ...flows(step.else ?? [])];
     return flows(step.steps);
   });
-}
-
-function refsIn(value: Value): string[] {
-  if (Array.isArray(value)) return value.flatMap(refsIn);
-  if (value === null || typeof value !== "object") return [];
-  if (isRef(value)) return [value.$ref];
-  if (isSecret(value)) return [`$secret:${value.$secret}`];
-  return Object.values(value).flatMap(refsIn);
 }

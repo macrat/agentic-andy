@@ -1,5 +1,5 @@
 import { assertEquals } from "@std/assert";
-import type { Journal } from "./journal.ts";
+import { type Journal, memoryJournal } from "./journal.ts";
 import type { Op } from "./ops/op.ts";
 import { run } from "./runner.ts";
 import type { Scenario } from "./scenario.ts";
@@ -51,18 +51,4 @@ function options(sent: unknown[], journal: Journal) {
   };
   const secrets = (name: string) => Promise.resolve(`${name}-value`);
   return { ops, journal, secrets, workdir: "." };
-}
-
-function memoryJournal(): Journal {
-  const entries = new Map<string, unknown>();
-  return {
-    get: (key) =>
-      Promise.resolve(
-        entries.has(key) ? { output: entries.get(key) } : undefined,
-      ),
-    put: (key, output) => {
-      entries.set(key, output);
-      return Promise.resolve();
-    },
-  };
 }
