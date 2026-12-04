@@ -14,5 +14,6 @@ jobs:
         with:
           deno-version: v2.x
       - run: deno fmt --check
-      - run: deno lint --permit-no-files
-      - run: deno test --permit-no-files
+      - run: deno lint
+      - run: deno check main.ts
+      - run: deno task test

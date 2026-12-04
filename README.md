@@ -7,7 +7,7 @@
 [Deno](https://deno.com/) と TypeScript、Playwright を使います。
 
 ```sh
-deno fmt    # 整形
-deno lint   # 静的解析
-deno test   # テスト
+deno fmt        # 整形
+deno lint       # 静的解析
+deno task test  # テスト
 ```
