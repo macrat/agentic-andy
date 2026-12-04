@@ -40,7 +40,10 @@ function site(request: Request): Response {
   });
 }
 
-type Call = (op: string, args: Record<string, unknown>) => Promise<unknown>;
+type Call = (
+  op: keyof typeof browserOps,
+  args: Record<string, unknown>,
+) => Promise<unknown>;
 
 /**
  * テスト用サイトを立てて、ブラウザ操作を呼ぶ関数を渡す。call は 1 つのブラウザを使い続け、
@@ -56,7 +59,7 @@ async function withSite(
   const workdir = await Deno.makeTempDir();
   const path = join(await Deno.makeTempDir(), "browser.json");
   const using = (browser: BrowserSession): Call => (op, args) =>
-    browserOps[op](args, { workdir, browser });
+    browserOps[op].run(args, { workdir, browser });
   const shared = browserSession(path, [base]);
   const restart: Call = async (op, args) => {
     const browser = browserSession(path, [base]);

@@ -14,6 +14,7 @@
     "@std/cli": "jsr:@std/cli@^1",
     "@std/csv": "jsr:@std/csv@^1",
     "@std/encoding": "jsr:@std/encoding@^1",
+    "@std/fs": "jsr:@std/fs@^1",
     "@std/path": "jsr:@std/path@^1",
     "@std/streams": "jsr:@std/streams@^1",
     "ai": "npm:ai@^7",

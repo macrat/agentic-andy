@@ -1,14 +1,12 @@
 import { createMCPClient, type MCPClient } from "@ai-sdk/mcp";
 import { StdioMCPTransport } from "@ai-sdk/mcp/mcp-stdio";
 import { z } from "zod";
+import { ExprObject, Secret } from "../expr.ts";
 import type { Secrets } from "../secrets.ts";
 import type { Op } from "./op.ts";
 
 /** 秘密情報は保管庫の名前で書き、つなぐときにサーバーのオリジンで引く。 */
-const Values = z.record(
-  z.string(),
-  z.union([z.string(), z.strictObject({ $secret: z.string() })]),
-);
+const Values = z.record(z.string(), z.union([z.string(), Secret]));
 
 /** シナリオが名前で指す MCP サーバーの、起動するコマンドか URL。 */
 const McpServers = z.record(
@@ -103,16 +101,25 @@ async function resolve(
   );
 }
 
-export const mcpOps = (
-  session: ReturnType<typeof mcpSession>,
-): Record<string, Op> => ({
-  mcp: async ({ server, tool, args }) => {
-    const client = await session.client(String(server));
-    const result = await client.callTool({
-      name: String(tool),
-      arguments: args as Record<string, unknown> | undefined,
-    });
-    if (result.isError) throw new Error(JSON.stringify(result.content));
-    return result.structuredContent ?? result.content;
+export type McpSession = ReturnType<typeof mcpSession>;
+
+export const mcpOps = {
+  mcp: {
+    args: {
+      server: z.string(),
+      tool: z.string(),
+      args: ExprObject.optional(),
+    },
+    output: "ツールの structuredContent。なければ content の配列",
+    effect: true,
+    async run({ server, tool, args }, { mcp }) {
+      const client = await mcp.client(String(server));
+      const result = await client.callTool({
+        name: String(tool),
+        arguments: args as Record<string, unknown> | undefined,
+      });
+      if (result.isError) throw new Error(JSON.stringify(result.content));
+      return result.structuredContent ?? result.content;
+    },
   },
-});
+} satisfies Record<string, Op<{ mcp: McpSession }>>;

@@ -1,6 +1,6 @@
 import { basename, join } from "@std/path";
 import { type Journal, openJournal } from "./journal.ts";
-import { pathSegment } from "./path_segment.ts";
+import { pathSegment } from "./paths.ts";
 import { Scenario } from "./scenario.ts";
 
 /**

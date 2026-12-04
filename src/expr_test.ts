@@ -1,5 +1,5 @@
 import { assertEquals, assertThrows } from "@std/assert";
-import { evaluate, refsIn, secretsIn } from "./value.ts";
+import { evaluate, refsIn, secretsIn } from "./expr.ts";
 
 Deno.test("参照と演算を入れ子の中まで評価する", () => {
   const scope = { row: { name: "a", n: 2 }, list: [1] };

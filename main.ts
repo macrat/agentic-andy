@@ -4,9 +4,10 @@ import { z } from "zod";
 import { parse } from "./src/check.ts";
 import { flows } from "./src/flows.ts";
 import { browserSession } from "./src/ops/browser.ts";
-import { mcpOps, mcpServersFromFile, mcpSession } from "./src/ops/mcp.ts";
+import { mcpServersFromFile, mcpSession } from "./src/ops/mcp.ts";
 import { ops } from "./src/ops/mod.ts";
-import { pathSegment } from "./src/path_segment.ts";
+import { envModels } from "./src/ops/models.ts";
+import { pathSegment } from "./src/paths.ts";
 import { run } from "./src/runner.ts";
 import { runs } from "./src/runs.ts";
 import { Scenario } from "./src/scenario.ts";
@@ -32,10 +33,10 @@ const store = runs("data/runs", async (scenario, journal, id) => {
   );
   try {
     await run(scenario, {
-      ops: { ...ops, ...mcpOps(mcp) },
+      ops,
       journal,
       secrets: keyring,
-      context: { workdir, browser },
+      context: { workdir, browser, mcp, models: envModels() },
     });
   } finally {
     await Promise.all([mcp.close(), browser.close()]);

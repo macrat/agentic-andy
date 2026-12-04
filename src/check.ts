@@ -1,6 +1,12 @@
 import { z } from "zod";
-import { blocks, type Procedure, Scenario, type Step } from "./scenario.ts";
-import { refsIn } from "./value.ts";
+import { refsIn } from "./expr.ts";
+import {
+  blocks,
+  type Procedure,
+  Scenario,
+  type Step,
+  walkSteps,
+} from "./scenario.ts";
 
 /** JSON をシナリオとして読む。誤りは、LLM が直せるように場所付きの文で返す。 */
 export function parse(
@@ -199,9 +205,4 @@ function checkOrigins(
     }
   }
   return errors;
-}
-
-/** ブロックの中も含めたすべてのステップ。 */
-export function walkSteps(steps: Step[]): Step[] {
-  return steps.flatMap((s) => [s, ...blocks(s).flatMap(walkSteps)]);
 }

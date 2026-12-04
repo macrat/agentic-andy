@@ -1,5 +1,5 @@
+import { refsIn, secretsIn } from "./expr.ts";
 import { blocks, type OpStep, type Scenario, type Step } from "./scenario.ts";
-import { refsIn, secretsIn } from "./value.ts";
 
 /**
  * 承認画面に出す、どの操作がどこへ、どこから来たデータを渡すかの一覧。
