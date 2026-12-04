@@ -3,7 +3,7 @@
   "steps": [
     { "id": "files", "op": "file.list", "args": { "pattern": "inbox/*.pdf" } },
     {
-      "id": "each",
+      "id": "bills",
       "foreach": { "$ref": "files" },
       "as": "file",
       "concurrency": 4,
@@ -42,22 +42,14 @@
               "due_date": { "$ref": "invoice.due" }
             }
           }
-        },
-        {
-          "id": "log",
-          "op": "file.write",
-          "args": {
-            "path": "processed.jsonl",
-            "content": {
-              "$concat": [
-                { "file": { "$ref": "file" }, "bill": { "$ref": "record" } },
-                "\n"
-              ]
-            },
-            "append": true
-          }
         }
-      ]
+      ],
+      "output": { "file": { "$ref": "file" }, "bill": { "$ref": "record" } }
+    },
+    {
+      "id": "log",
+      "op": "file.write",
+      "args": { "path": "processed.json", "content": { "$ref": "bills" } }
     }
   ]
 }

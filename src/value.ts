@@ -1,3 +1,4 @@
+import { equal } from "@std/assert";
 import type { Expr } from "./scenario.ts";
 
 /** 名前から値を引く表。引数・変数・要素名・ステップの出力が入る。 */
@@ -5,22 +6,20 @@ export type Scope = Record<string, unknown>;
 
 /** 引数が配列の演算子は、その要素を引数に受け取る。 */
 const operators: Record<string, (...args: unknown[]) => unknown> = {
-  $eq: (a, b) => a === b,
-  $ne: (a, b) => a !== b,
+  $eq: (a, b) => equal(a, b),
+  $ne: (a, b) => !equal(a, b),
   $lt: (a, b) => comparable(a, b) < comparable(b, a),
   $lte: (a, b) => comparable(a, b) <= comparable(b, a),
   $gt: (a, b) => comparable(a, b) > comparable(b, a),
   $gte: (a, b) => comparable(a, b) >= comparable(b, a),
-  $and: (...xs) => xs.every(boolean),
-  $or: (...xs) => xs.some(boolean),
   $not: (x) => !boolean(x),
   $add: (...xs) => xs.reduce<number>((a, x) => a + number(x), 0),
-  $concat: (first, ...rest) => {
-    if (Array.isArray(first)) return first.concat(...rest);
-    return [first, ...rest]
-      .map((x) => typeof x === "string" ? x : JSON.stringify(x))
-      .join("");
-  },
+  $concat: (...xs) =>
+    xs.map((x) => typeof x === "string" ? x : JSON.stringify(x)).join(""),
+  $join: (xs, separator) => array(xs).join(String(separator)),
+  $flatten: (...xs) => xs.flatMap(array),
+  $at: (xs, i) => array(xs)[number(i)] ?? null,
+  $urlencode: (x) => encodeURIComponent(String(x)),
   $len: (x) => {
     if (typeof x === "string" || Array.isArray(x)) return x.length;
     throw new Error(`文字列か配列ではありません: ${JSON.stringify(x)}`);
@@ -32,9 +31,20 @@ export function evaluate(expr: Expr, scope: Scope): unknown {
   if (expr === null || typeof expr !== "object") return expr;
   const [key] = Object.keys(expr);
   if (key === "$ref") return lookup(scope, expr.$ref as string);
+  if (key === "$secret") return expr;
+  if (key === "$and") {
+    return (expr.$and as Expr[]).every((e) => boolean(evaluate(e, scope)));
+  }
+  if (key === "$or") {
+    return (expr.$or as Expr[]).some((e) => boolean(evaluate(e, scope)));
+  }
+  if (key === "$if") {
+    const [cond, then, otherwise] = expr.$if as Expr[];
+    return evaluate(boolean(evaluate(cond, scope)) ? then : otherwise, scope);
+  }
   if (key?.startsWith("$")) {
     const arg = evaluate(expr[key], scope);
-    const unary = key === "$not" || key === "$len";
+    const unary = ["$not", "$len", "$urlencode"].includes(key);
     return operators[key](...(unary ? [arg] : arg as unknown[]));
   }
   return Object.fromEntries(
@@ -54,6 +64,11 @@ export function refsIn(value: unknown): string[] {
 export function boolean(value: unknown): boolean {
   if (typeof value === "boolean") return value;
   throw new Error(`true か false ではありません: ${JSON.stringify(value)}`);
+}
+
+function array(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  throw new Error(`配列ではありません: ${JSON.stringify(value)}`);
 }
 
 function number(value: unknown): number {
@@ -76,8 +91,13 @@ function lookup(scope: Scope, path: string): unknown {
   if (!Object.hasOwn(scope, head)) {
     throw new Error(`未定義の参照です: ${path}`);
   }
-  return rest.reduce<unknown>(
-    (value, key) => (value as Record<string, unknown> | undefined)?.[key],
-    scope[head],
-  );
+  return rest.reduce<unknown>((value, key, i) => {
+    if (
+      value === null || typeof value !== "object" || !Object.hasOwn(value, key)
+    ) {
+      const at = [head, ...rest.slice(0, i)].join(".");
+      throw new Error(`${at} に ${key} がありません: ${path}`);
+    }
+    return (value as Record<string, unknown>)[key];
+  }, scope[head]);
 }

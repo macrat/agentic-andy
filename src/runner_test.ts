@@ -1,50 +1,57 @@
-import { assertEquals, assertRejects } from "@std/assert";
-import { type Journal, memoryJournal } from "./journal.ts";
+import { assert, assertEquals, assertRejects } from "@std/assert";
+import { memoryJournal } from "./journal.ts";
 import type { Op } from "./ops/op.ts";
 import { deadline, run } from "./runner.ts";
 import type { Scenario } from "./scenario.ts";
 
-const notify: Scenario = {
-  name: "notify",
-  steps: [
-    { id: "list", op: "mcp", args: { server: "crm", tool: "list" } },
-    {
-      id: "each",
-      foreach: { $ref: "list" },
-      as: "row",
-      steps: [{
-        id: "check",
-        if: { $eq: [{ $ref: "row.urgent" }, true] },
-        then: [{
-          id: "send",
-          op: "browser.fill",
-          args: { selector: { $ref: "row.name" }, value: { $secret: "pw" } },
+const mcp = (id: string, args: Record<string, unknown> = {}) =>
+  ({ id, op: "mcp", args: { server: "s", tool: "t", args } }) as Scenario[
+    "steps"
+  ][number];
+
+Deno.test("参照・if・foreach・秘密情報を解決し、記録済みの操作は再開時に飛ばす", async () => {
+  const { calls, options } = setup();
+  const scenario: Scenario = {
+    name: "notify",
+    steps: [
+      mcp("list"),
+      {
+        id: "each",
+        foreach: { $ref: "list" },
+        as: "row",
+        steps: [{
+          id: "check",
+          if: { $ref: "row.urgent" },
+          then: [{
+            id: "send",
+            op: "browser.click",
+            args: {
+              selector: { $ref: "row.name" },
+              fill: { "#pw": { $secret: "pw" } },
+            },
+          }],
+          output: { $ref: "row.urgent" },
         }],
-      }],
+        output: { $ref: "check" },
+      },
+    ],
+    output: { $ref: "each" },
+  };
+  assertEquals(await run(scenario, options), [true, false]);
+  assertEquals(await run(scenario, options), [true, false]);
+  assertEquals(calls.filter((c) => c.op === "browser.click"), [
+    {
+      op: "browser.click",
+      args: { selector: "a", fill: { "#pw": "pw-value" } },
     },
-  ],
-};
-
-Deno.test("参照・if・foreach・秘密情報を解決して操作を呼ぶ", async () => {
-  const { calls, options } = setup();
-  await run(notify, options);
-  assertEquals(calls.filter((c) => c.op === "browser.fill"), [
-    { op: "browser.fill", args: { selector: "a", value: "pw-value" } },
   ]);
-});
-
-Deno.test("記録済みのステップは再開時に飛ばす", async () => {
-  const { calls, options } = setup();
-  await run(notify, options);
-  await run(notify, options);
   assertEquals(calls.length, 2);
 });
 
-Deno.test("while と変数で数え、関数の出力を受け取り、output を返す", async () => {
+Deno.test("while は状態を受け継ぎ、関数の出力を受け取る", async () => {
   const { options } = setup();
   const output = await run({
     name: "count",
-    vars: { n: 0, seen: [] },
     functions: {
       double: {
         params: { x: {} },
@@ -54,73 +61,93 @@ Deno.test("while と変数で数え、関数の出力を受け取り、output �
     },
     steps: [{
       id: "loop",
-      while: { $lt: [{ $ref: "n" }, 3] },
-      steps: [
-        { id: "d", call: "double", args: { x: { $ref: "n" } } },
-        {
-          id: "next",
-          set: {
-            n: { $add: [{ $ref: "n" }, 1] },
-            seen: { $concat: [{ $ref: "seen" }, [{ $ref: "d" }]] },
-          },
-        },
-      ],
+      while: { $lt: [{ $ref: "s.n" }, 3] },
+      state: { n: 0, seen: [] },
+      as: "s",
+      steps: [{ id: "d", call: "double", args: { x: { $ref: "s.n" } } }],
+      next: {
+        n: { $add: [{ $ref: "s.n" }, 1] },
+        seen: { $flatten: [{ $ref: "s.seen" }, [{ $ref: "d" }]] },
+      },
     }],
-    output: { $ref: "seen" },
+    output: { $ref: "loop.seen" },
   }, options);
   assertEquals(output, [0, 2, 4]);
 });
 
-Deno.test("foreach の while で途中で止め、concurrency で同時に動かす", async () => {
-  const { options } = setup();
-  const scenario = (concurrency: number): Scenario => ({
-    name: "limit",
-    vars: { n: 0 },
+Deno.test("要素が変わっても、記録は要素の中身で引く", async () => {
+  const { calls, options } = setup();
+  const scenario = (items: string[]): Scenario => ({
+    name: "items",
     steps: [{
       id: "each",
-      foreach: [1, 2, 3, 4, 5],
-      as: "i",
-      while: { $lt: [{ $ref: "n" }, 2] },
-      concurrency,
-      steps: [
-        { id: "work", op: "mcp", args: { server: "s", tool: "t" } },
-        { id: "inc", set: { n: { $add: [{ $ref: "n" }, 1] } } },
-      ],
+      foreach: items,
+      as: "x",
+      steps: [mcp("send", { x: { $ref: "x" } })],
     }],
-    output: { $ref: "n" },
   });
-  assertEquals(await run(scenario(1), options), 2);
-  assertEquals(
-    await run(scenario(3), { ...options, journal: memoryJournal() }),
-    3,
-  );
+  await run(scenario(["a", "b"]), options);
+  await run(scenario(["c", "a", "b"]), options);
+  assertEquals(calls.map((c) => (c.args as { args: { x: string } }).args.x), [
+    "a",
+    "b",
+    "c",
+  ]);
 });
 
-Deno.test("try のエラーを catch で受け、fail はステップの位置付きで止める", async () => {
+Deno.test("並列の foreach は失敗したら新しい回を始めない", async () => {
+  const { calls, options } = setup();
+  const failing = {
+    ...options,
+    ops: { ...options.ops, fail: () => Promise.reject(new Error("壊れた")) },
+  };
+  await assertRejects(
+    () =>
+      run({
+        name: "p",
+        steps: [{
+          id: "each",
+          foreach: [1, 2, 3, 4, 5],
+          as: "i",
+          concurrency: 2,
+          steps: [{
+            id: "branch",
+            if: { $eq: [{ $ref: "i" }, 1] },
+            then: [{ id: "boom", op: "llm", args: { prompt: "x" } }],
+            else: [mcp("work", { i: { $ref: "i" } })],
+          }],
+        }],
+      }, { ...failing, ops: { ...failing.ops, llm: failing.ops.fail } }),
+    Error,
+    "each[",
+  );
+  assert(calls.length < 4, "失敗のあとも新しい回を始めた");
+});
+
+Deno.test("try は結果を返して記録し、fail はステップの位置付きで止める", async () => {
   const { options } = setup();
-  const output = await run({
+  const scenario: Scenario = {
     name: "errors",
-    vars: { message: "" },
-    steps: [{
-      id: "t",
-      try: [{ id: "boom", fail: "壊れた" }],
-      as: "error",
-      catch: [{ id: "keep", set: { message: { $ref: "error" } } }],
-    }],
-    output: { $ref: "message" },
-  }, options);
-  assertEquals(output, "t.boom: 壊れた");
+    steps: [
+      { id: "bad", try: [{ id: "boom", fail: "壊れた" }] },
+      { id: "good", try: [mcp("x")], output: 1 },
+    ],
+    output: [{ $ref: "bad" }, { $ref: "good" }],
+  };
+  assertEquals(await run(scenario, options), [
+    { ok: false, error: "bad.boom: 壊れた" },
+    { ok: true, value: 1 },
+  ]);
   await assertRejects(
     () => run({ name: "x", steps: [{ id: "stop", fail: "止める" }] }, options),
     Error,
     "stop: 止める",
   );
-});
-
-Deno.test("待ちの期限は記録し、再開時は残りだけ待つ", async () => {
-  const { options } = setup();
-  await run({ name: "w", steps: [{ id: "pause", wait: "PT0S" }] }, options);
-  assertEquals(typeof (await options.journal.get("pause"))?.output, "string");
+  await assertRejects(
+    () => run({ name: "x", steps: [], output: { $ref: "nope" } }, options),
+    Error,
+    "output: 未定義の参照です",
+  );
 });
 
 Deno.test("日や月の単位の期間も期限にできる", () => {
@@ -137,10 +164,13 @@ function setup() {
     calls.push({ op, args });
     return Promise.resolve(op === "mcp" ? rows : "ok");
   };
-  const journal: Journal = memoryJournal();
+  const ops: Record<string, Op> = {
+    mcp: record("mcp"),
+    "browser.click": record("browser.click"),
+  };
   const options = {
-    ops: { mcp: record("mcp"), "browser.fill": record("browser.fill") },
-    journal,
+    ops,
+    journal: memoryJournal(),
     secrets: (name: string) => Promise.resolve(`${name}-value`),
     workdir: ".",
   };

@@ -4,16 +4,17 @@
     "to": { "type": "string", "format": "email" },
     "thread": { "type": "string" }
   },
-  "vars": { "attempts": 0, "replied": false },
   "steps": [
     {
       "id": "remind",
       "while": {
         "$and": [
-          { "$not": { "$ref": "replied" } },
-          { "$lt": [{ "$ref": "attempts" }, 3] }
+          { "$not": { "$ref": "s.replied" } },
+          { "$lt": [{ "$ref": "s.attempts" }, 3] }
         ]
       },
+      "state": { "attempts": 0, "replied": false },
+      "as": "s",
       "steps": [
         { "id": "pause", "wait": "P3D" },
         {
@@ -39,16 +40,10 @@
           }
         },
         {
-          "id": "update",
-          "set": {
-            "replied": {
-              "$gte": [{ "$ref": "judge.answers.replied.probability" }, 0.5]
-            }
-          }
-        },
-        {
           "id": "no_reply",
-          "if": { "$not": { "$ref": "replied" } },
+          "if": {
+            "$lt": [{ "$ref": "judge.answers.replied.probability" }, 0.5]
+          },
           "then": [
             {
               "id": "draft",
@@ -70,18 +65,17 @@
                   "body": { "$ref": "draft" }
                 }
               }
-            },
-            {
-              "id": "count",
-              "set": { "attempts": { "$add": [{ "$ref": "attempts" }, 1] } }
             }
           ]
         }
-      ]
+      ],
+      "next": {
+        "attempts": { "$add": [{ "$ref": "s.attempts" }, 1] },
+        "replied": {
+          "$gte": [{ "$ref": "judge.answers.replied.probability" }, 0.5]
+        }
+      }
     }
   ],
-  "output": {
-    "replied": { "$ref": "replied" },
-    "reminders": { "$ref": "attempts" }
-  }
+  "output": { "$ref": "remind" }
 }

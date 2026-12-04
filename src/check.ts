@@ -61,15 +61,20 @@ function valueAt(value: unknown, path: PropertyKey[]): unknown {
 
 /**
  * スキーマでは表せない決まりを確かめ、違反を返す。名前の重複、見えない名前の参照、
- * 宣言していない変数への代入、関数の呼び方の誤り。
+ * 関数の呼び方の誤りと再帰、ブラウザで開けるオリジン、並列の中のブラウザ操作。
  */
 export function check(scenario: Scenario): string[] {
   const functions = scenario.functions ?? {};
+  const procedures: [string, Procedure][] = [
+    ["", scenario],
+    ...Object.entries(functions).map((
+      [n, f],
+    ): [string, Procedure] => [`${n}: `, f]),
+  ];
   return [
-    ...checkProcedure(scenario, "", functions),
-    ...Object.entries(functions).flatMap(([name, fn]) =>
-      checkProcedure(fn, `${name}: `, functions)
-    ),
+    ...procedures.flatMap(([label, p]) => checkProcedure(p, label, functions)),
+    ...checkRecursion(functions),
+    ...checkOrigins(scenario, procedures),
   ];
 }
 
@@ -79,63 +84,123 @@ function checkProcedure(
   functions: Record<string, Procedure>,
 ): string[] {
   const errors: string[] = [];
+  const error = (at: string, message: string) =>
+    errors.push(`${label}${at}: ${message}`);
+  const all = new Set(walkSteps(procedure.steps).map((s) => s.id));
   const declared = new Set<string>();
   const declare = (name: string) => {
-    if (declared.has(name)) {
-      errors.push(`${label}${name}: 名前が重複しています`);
-    }
+    if (declared.has(name)) error(name, "名前が重複しています");
     declared.add(name);
   };
   const reads = (value: unknown, visible: Set<string>, at: string) => {
     for (const ref of refsIn(value)) {
-      if (ref.startsWith("$secret:") || visible.has(ref.split(".")[0])) {
-        continue;
-      }
-      errors.push(`${label}${at}: 見えない名前を参照しています: ${ref}`);
+      const head = ref.split(".")[0];
+      if (ref.startsWith("$secret:") || visible.has(head)) continue;
+      error(
+        at,
+        all.has(head)
+          ? `${head} はここから見えない。内側のブロックの値は foreach の output・while の next・関数の output で外へ渡す`
+          : `未定義の名前です: ${head}`,
+      );
     }
   };
-  const vars = Object.keys(procedure.vars ?? {});
-  const top = [...Object.keys(procedure.params ?? {}), ...vars];
-  top.forEach(declare);
+  Object.keys(procedure.params ?? {}).forEach(declare);
 
   const walk = (steps: Step[], visible: Set<string>) => {
     for (const step of steps) {
       declare(step.id);
-      const { then: _t, else: _e, steps: _s, try: _y, catch: _c, ...own } =
-        step as Record<string, unknown>;
-      reads(own, visible, step.id);
-      if ("set" in step) {
-        for (const name of Object.keys(step.set)) {
-          if (!vars.includes(name)) {
-            errors.push(`${label}${step.id}: 変数ではありません: ${name}`);
-          }
-        }
+      const inner = new Set(visible);
+      if ("foreach" in step || "while" in step) {
+        declare(step.as);
+        inner.add(step.as);
       }
+      if ("op" in step) reads(step.args, visible, step.id);
+      if ("if" in step) reads(step.if, visible, step.id);
+      if ("foreach" in step) reads(step.foreach, visible, step.id);
+      if ("while" in step) {
+        reads(step.state, visible, step.id);
+        reads(step.while, inner, step.id);
+      }
+      if ("fail" in step) reads(step.fail, visible, step.id);
       if ("call" in step) {
+        reads(step.args ?? {}, visible, step.id);
         const fn = functions[step.call];
         const want = Object.keys(fn?.params ?? {}).sort().join();
         const got = Object.keys(step.args ?? {}).sort().join();
-        if (!fn) {
-          errors.push(`${label}${step.id}: 未定義の関数です: ${step.call}`);
-        } else if (want !== got) {
-          errors.push(`${label}${step.id}: 引数は ${want || "なし"} です`);
-        }
+        if (!fn) error(step.id, `未定義の関数です: ${step.call}`);
+        else if (want !== got) error(step.id, `引数は ${want || "なし"} です`);
       }
-      blocks(step).forEach((block, i) => {
-        const inner = new Set(visible);
-        if ("as" in step && step.as && !("try" in step && i === 0)) {
-          declare(step.as);
-          inner.add(step.as);
-        }
-        walk(block, inner);
-      });
-      if ("op" in step || "call" in step) visible.add(step.id);
+      const after = new Set(inner);
+      for (const block of blocks(step)) {
+        const scope = new Set(inner);
+        walk(block, scope);
+        scope.forEach((name) => after.add(name));
+      }
+      if ("next" in step) reads(step.next, after, step.id);
+      if ("output" in step) reads(step.output, after, step.id);
+      if (!("wait" in step || "fail" in step)) visible.add(step.id);
     }
   };
-  const visible = new Set(top);
+  const visible = new Set(declared);
   walk(procedure.steps, visible);
-  if (procedure.output !== undefined) {
-    reads(procedure.output, visible, "output");
+  reads(procedure.output, visible, "output");
+  return errors;
+}
+
+function checkRecursion(functions: Record<string, Procedure>): string[] {
+  const calls = (name: string) =>
+    walkSteps(functions[name]?.steps ?? []).flatMap((s) =>
+      "call" in s ? [s.call] : []
+    );
+  const reaches = (
+    from: string,
+    to: string,
+    seen = new Set<string>(),
+  ): boolean =>
+    calls(from).some((c) =>
+      c === to || (!seen.has(c) && (seen.add(c), reaches(c, to, seen)))
+    );
+  return Object.keys(functions).filter((name) => reaches(name, name))
+    .map((name) => `${name}: 関数は自分を呼べない`);
+}
+
+function checkOrigins(
+  scenario: Scenario,
+  procedures: [string, Procedure][],
+): string[] {
+  const errors: string[] = [];
+  const origins = (scenario.origins ?? []).map((o) => new URL(o).origin);
+  const functions = scenario.functions ?? {};
+  const browses = (steps: Step[]): boolean =>
+    walkSteps(steps).some((s) =>
+      ("op" in s && s.op.startsWith("browser.")) ||
+      ("call" in s && browses(functions[s.call]?.steps ?? []))
+    );
+  for (const [label, p] of procedures) {
+    for (const step of walkSteps(p.steps)) {
+      if ("op" in step && step.op.startsWith("browser.") && !origins.length) {
+        errors.push(`${label}${step.id}: ブラウザ操作には origins が要る`);
+      }
+      const url = "op" in step && step.op === "browser.open" && step.args.url;
+      if (
+        typeof url === "string" && origins.length &&
+        !origins.includes(new URL(url).origin)
+      ) {
+        errors.push(`${label}${step.id}: ${url} は origins の外です`);
+      }
+      if (
+        "foreach" in step && (step.concurrency ?? 1) > 1 && browses(step.steps)
+      ) {
+        errors.push(
+          `${label}${step.id}: concurrency が 2 以上の foreach の中ではブラウザを使えない`,
+        );
+      }
+    }
   }
   return errors;
+}
+
+/** ブロックの中も含めたすべてのステップ。 */
+export function walkSteps(steps: Step[]): Step[] {
+  return steps.flatMap((s) => [s, ...blocks(s).flatMap(walkSteps)]);
 }

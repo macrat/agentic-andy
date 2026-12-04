@@ -2,34 +2,39 @@ import { assertEquals } from "@std/assert";
 import { check, parse } from "./check.ts";
 import type { Scenario } from "./scenario.ts";
 
-Deno.test("名前の重複・見えない参照・変数でない代入・関数の誤りを挙げる", () => {
+const read = (id: string, path: unknown = "a") =>
+  ({ id, op: "file.read", args: { path } }) as Scenario["steps"][number];
+
+Deno.test("名前の重複・見えない参照・関数の誤りと再帰を挙げる", () => {
   const scenario: Scenario = {
     name: "x",
-    vars: { n: 0 },
-    functions: { f: { params: { a: {} }, steps: [] } },
+    params: { n: {} },
+    functions: {
+      f: { params: { a: {} }, steps: [] },
+      g: { steps: [{ id: "back", call: "h" }] },
+      h: { steps: [{ id: "again", call: "g" }] },
+    },
     steps: [
-      { id: "n", op: "file.read", args: { path: "a" } },
-      {
-        id: "branch",
-        if: true,
-        then: [{ id: "inner", op: "file.read", args: { path: "b" } }],
-      },
-      { id: "late", op: "file.read", args: { path: { $ref: "inner" } } },
-      { id: "assign", set: { late: 1 } },
+      read("n"),
+      { id: "branch", if: true, then: [read("inner")] },
+      read("late", { $ref: "inner" }),
+      read("typo", { $ref: "nothing" }),
       { id: "c1", call: "f" },
-      { id: "c2", call: "g" },
+      { id: "c2", call: "nope" },
     ],
   };
   assertEquals(check(scenario), [
     "n: 名前が重複しています",
-    "late: 見えない名前を参照しています: inner",
-    "assign: 変数ではありません: late",
+    "late: inner はここから見えない。内側のブロックの値は foreach の output・while の next・関数の output で外へ渡す",
+    "typo: 未定義の名前です: nothing",
     "c1: 引数は a です",
-    "c2: 未定義の関数です: g",
+    "c2: 未定義の関数です: nope",
+    "g: 関数は自分を呼べない",
+    "h: 関数は自分を呼べない",
   ]);
 });
 
-Deno.test("要素名とエラー名は内側のブロックでだけ見える", () => {
+Deno.test("要素名と状態名は内側でだけ、ブロックの output からは中の出力が見える", () => {
   const scenario: Scenario = {
     name: "x",
     steps: [
@@ -37,17 +42,54 @@ Deno.test("要素名とエラー名は内側のブロックでだけ見える", 
         id: "each",
         foreach: [1],
         as: "item",
-        steps: [{
-          id: "t",
-          try: [{ id: "a", fail: { $ref: "item" } }],
-          as: "error",
-          catch: [{ id: "b", fail: { $ref: "error" } }],
-        }],
+        steps: [read("r", { $ref: "item" })],
+        output: { $ref: "r" },
+      },
+      {
+        id: "loop",
+        while: { $lt: [{ $ref: "s" }, 3] },
+        state: 0,
+        as: "s",
+        steps: [read("t", { $ref: "each" })],
+        next: { $add: [{ $ref: "s" }, { $len: { $ref: "t" } }] },
       },
       { id: "c", fail: { $ref: "item" } },
     ],
   };
-  assertEquals(check(scenario), ["c: 見えない名前を参照しています: item"]);
+  assertEquals(check(scenario), ["c: 未定義の名前です: item"]);
+});
+
+Deno.test("ブラウザは origins の中だけ、並列の foreach の中では使えない", () => {
+  const open = (id: string, url: unknown) =>
+    ({ id, op: "browser.open", args: { url } }) as Scenario["steps"][number];
+  const base = {
+    name: "x",
+    functions: { f: { steps: [open("o", "https://a.example/x")] } },
+  };
+  assertEquals(check({ ...base, steps: [open("a", "https://a.example/")] }), [
+    "a: ブラウザ操作には origins が要る",
+    "f: o: ブラウザ操作には origins が要る",
+  ]);
+  assertEquals(
+    check({
+      ...base,
+      origins: ["https://a.example"],
+      steps: [
+        open("a", "https://b.example/"),
+        {
+          id: "p",
+          foreach: [1, 2],
+          as: "i",
+          concurrency: 2,
+          steps: [{ id: "c", call: "f" }],
+        },
+      ],
+    }),
+    [
+      "a: https://b.example/ は origins の外です",
+      "p: concurrency が 2 以上の foreach の中ではブラウザを使えない",
+    ],
+  );
 });
 
 Deno.test("形の誤りは、意図したらしい形の誤りだけを場所付きで返す", () => {
@@ -62,7 +104,7 @@ Deno.test("形の誤りは、意図したらしい形の誤りだけを場所付
   assertEquals(
     errors({ id: "a", op: "llm", args: { prompt: { $secret: "pw" } } }),
     [
-      "steps[0].args.prompt.$secret: `$` で始まるキーは演算子だけ。$secret は browser.fill の value にだけ書ける",
+      "steps[0].args.prompt.$secret: `$` で始まるキーは演算子だけ。JSON Schema の $ref・$defs も使えないので展開して書く。$secret は browser.click の fill の値にだけ書ける",
     ],
   );
   assertEquals(errors({ id: "a", op: "shell", args: {} }).length, 1);

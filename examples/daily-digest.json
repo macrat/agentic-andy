@@ -1,5 +1,6 @@
 {
   "name": "daily-digest",
+  "origins": ["https://news.example.com"],
   "steps": [
     {
       "id": "open",
