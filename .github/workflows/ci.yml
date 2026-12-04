@@ -9,7 +9,7 @@ jobs:
   test:
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
@@ -18,36 +18,40 @@ jobs:
           go-version-file: go.mod
       - if: runner.os == 'Linux'
         run: test -z "$(gofmt -l .)"
+      - if: runner.os == 'Linux'
+        run: go generate ./cmd/andy && git diff --exit-code
       - run: go vet ./...
       - if: runner.os == 'Linux'
         run: go test -race ./...
       - if: runner.os != 'Linux'
         run: go test ./...
 
+  # Windows は cgo なしでクロスビルドする。macOS の画面は cgo が要るので macOS で作る。Linux は画面なし(andy serve)。
   build:
     strategy:
       matrix:
         target:
-          - { goos: windows, goarch: amd64, ext: .exe }
-          - { goos: darwin, goarch: arm64 }
-          - { goos: linux, goarch: amd64 }
-    runs-on: ubuntu-latest
+          - { goos: windows, goarch: amd64, os: ubuntu-latest, cgo: "0", ldflags: -H windowsgui, ext: .exe }
+          - { goos: darwin, goarch: arm64, os: macos-latest, cgo: "1" }
+          - { goos: linux, goarch: amd64, os: ubuntu-latest, cgo: "0" }
+    runs-on: ${{ matrix.target.os }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: go build -trimpath -ldflags "-s -w" -o dist/andy${{ matrix.target.ext }} ./cmd/andy
+      - run: go build -trimpath -ldflags "-s -w ${{ matrix.target.ldflags }}" -o dist/andy${{ matrix.target.ext }} ./cmd/andy
         env:
           GOOS: ${{ matrix.target.goos }}
           GOARCH: ${{ matrix.target.goarch }}
-          CGO_ENABLED: "0"
+          CGO_ENABLED: ${{ matrix.target.cgo }}
       - uses: actions/upload-artifact@v5
         with:
           name: andy-${{ matrix.target.goos }}-${{ matrix.target.goarch }}
           path: dist/
 
-  # 実行ファイルだけを各 OS に置き、常駐サーバーの API でシナリオを登録して動かし、OS のキーチェーンに書けるかまで確かめる。
+  # 実行ファイルだけを各 OS に置いてトレイに常駐させ、2 つ目の起動がすぐ終わること、
+  # API でシナリオを登録して動かせること、OS のキーチェーンに書けることまで確かめる。
   smoke:
     needs: build
     strategy:
@@ -61,9 +65,11 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
       - shell: bash
+        timeout-minutes: 5
         run: |
+          trap 'cat andy.log' ERR
           chmod +x andy*
-          (./andy serve -data ./data > andy.log 2>&1 &)
+          (./andy -data ./data > andy.log 2>&1 &)
           api() { curl -sf --retry 30 --retry-delay 1 --retry-connrefused -H 'content-type: application/json' "http://localhost:7391/api$@"; }
           version=$(api /tasks/smoke/draft -X PUT -d '{"scenario":{"steps":[
             {"id":"w","op":"file.write","args":{"path":"a.txt","content":"ok"}},
@@ -71,6 +77,7 @@ jobs:
           ],"output":{"$ref":"r"}}}' | jq -r .version)
           api /tasks/smoke/approve -d "{\"version\":\"$version\"}"
           id=$(api /tasks/smoke/runs -d '{}' | jq -r .id)
+          ./andy -data ./data
           api /secrets -X PUT -d '{"origin":"https://example.com","name":"smoke","value":"x"}'
           for _ in $(seq 30); do
             api "/runs/$id" | jq -e '.state == "done" and .output == "ok"' && exit
