@@ -10,7 +10,7 @@ import { Scenario } from "./src/scenario.ts";
 import { keyring, saveSecret } from "./src/secrets.ts";
 
 const usage =
-  "usage: main.ts schema | secret <name> | (run|flows) <scenario.json> [run-id]";
+  "usage: main.ts schema | secret <origin> <name> | (run|flows) <scenario.json> [run-id]";
 const [command, arg, runId = crypto.randomUUID()] = Deno.args;
 if (command === "schema") {
   console.log(JSON.stringify(z.toJSONSchema(Scenario), null, 2));
@@ -18,9 +18,11 @@ if (command === "schema") {
 }
 if (!arg) throw new Error(usage);
 if (command === "secret") {
-  const value = promptSecret(`${arg}: `);
+  const name = Deno.args[2];
+  if (!name) throw new Error(usage);
+  const value = promptSecret(`${arg} の ${name}: `);
   if (!value) throw new Error("値が入力されませんでした");
-  await saveSecret(arg, value);
+  await saveSecret(arg, name, value);
   Deno.exit();
 }
 const parsed = parse(JSON.parse(await Deno.readTextFile(arg)));

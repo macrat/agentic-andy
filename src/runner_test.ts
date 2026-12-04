@@ -42,7 +42,7 @@ Deno.test("参照・if・foreach・秘密情報を解決し、記録済みの操
   assertEquals(calls.filter((c) => c.op === "browser.click"), [
     {
       op: "browser.click",
-      args: { selector: "a", fill: { "#pw": "pw-value" } },
+      args: { selector: "a", fill: { "#pw": "pw@https://a.example" } },
     },
   ]);
   assertEquals(calls.length, 2);
@@ -180,9 +180,15 @@ Deno.test("日や月の単位の期間も期限にできる", () => {
 function setup() {
   const calls: { op: string; args: unknown }[] = [];
   const rows = [{ name: "a", urgent: true }, { name: "b", urgent: false }];
-  const record = (op: string): Op => (args) => {
+  const record = (op: string): Op => async (args) => {
+    const fill = args.fill as Record<string, unknown> | undefined;
+    for (const [field, value] of Object.entries(fill ?? {})) {
+      if (typeof value === "function") {
+        fill![field] = await value("https://a.example");
+      }
+    }
     calls.push({ op, args });
-    return Promise.resolve(op === "mcp" ? rows : "ok");
+    return op === "mcp" ? rows : "ok";
   };
   const ops: Record<string, Op> = {
     mcp: record("mcp"),
@@ -191,7 +197,8 @@ function setup() {
   const options = {
     ops,
     journal: memoryJournal(),
-    secrets: (name: string) => Promise.resolve(`${name}-value`),
+    secrets: (origin: string, name: string) =>
+      Promise.resolve(`${name}@${origin}`),
     workdir: ".",
   };
   return { calls, options };
