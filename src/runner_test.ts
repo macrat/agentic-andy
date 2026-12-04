@@ -18,8 +18,11 @@ const notify: Scenario = {
         if: { $eq: [{ $ref: "row.urgent" }, true] },
         then: [{
           id: "send",
-          op: "browser.fill",
-          args: { selector: { $ref: "row.name" }, value: { $secret: "pw" } },
+          op: "browser.click",
+          args: {
+            selector: { $ref: "row.name" },
+            fill: { "#pw": { $secret: "pw" } },
+          },
         }],
       }],
     },
@@ -29,8 +32,11 @@ const notify: Scenario = {
 Deno.test("参照・if・foreach・秘密情報を解決して操作を呼ぶ", async () => {
   const { calls, options } = setup();
   await run(notify, options);
-  assertEquals(calls.filter((c) => c.op === "browser.fill"), [
-    { op: "browser.fill", args: { selector: "a", value: "pw-value" } },
+  assertEquals(calls.filter((c) => c.op === "browser.click"), [
+    {
+      op: "browser.click",
+      args: { selector: "a", fill: { "#pw": "pw-value" } },
+    },
   ]);
 });
 
@@ -140,7 +146,7 @@ function setup() {
   };
   const journal: Journal = memoryJournal();
   const options = {
-    ops: { mcp: record("mcp"), "browser.fill": record("browser.fill") },
+    ops: { mcp: record("mcp"), "browser.click": record("browser.click") },
     journal,
     secrets: (name: string) => Promise.resolve(`${name}-value`),
     context: { workdir: ".", browser: browserSession("") },

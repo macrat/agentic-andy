@@ -13,7 +13,7 @@ const Name = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
 const PlainKey = z.string().regex(/^[^$]/);
 const plainKeyError = {
   error:
-    "`$` で始まるキーは演算子だけ。$secret は browser.fill の value にだけ書ける",
+    "`$` で始まるキーは演算子だけ。$secret は browser.click の fill の値にだけ書ける",
 };
 
 /** そのまま使う値。`$` で始まるキーを持たない JSON。 */
@@ -86,7 +86,7 @@ export const Expr: z.ZodType<Expr> = z.lazy(() =>
   ])
 ).meta({ id: "Expr" });
 
-/** 保管庫の秘密情報の名前。browser.fill の value にだけ書ける。 */
+/** 保管庫の秘密情報の名前。browser.click の fill の値にだけ書ける。 */
 export const Secret = z.strictObject({ $secret: z.string() });
 export type Secret = z.infer<typeof Secret>;
 
@@ -123,8 +123,12 @@ export const opArgs = {
   "file.exists": { path: Expr },
   "pdf.text": { path: Expr },
   "browser.open": { url: Expr },
-  "browser.click": { selector: Expr },
-  "browser.fill": { selector: Expr, value: z.union([Secret, Expr]) },
+  "browser.click": {
+    selector: Expr,
+    fill: z.record(z.string(), z.union([Secret, Expr])).optional().describe(
+      "クリックの前に入力する。キーはセレクタ。再開時は入力からやり直す",
+    ),
+  },
   "browser.read": {
     selector: Expr,
     attribute: z.string().optional().describe("省くとテキストを読む"),

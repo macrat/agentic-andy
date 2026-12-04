@@ -62,7 +62,7 @@ Deno.test("形の誤りは、意図したらしい形の誤りだけを場所付
   assertEquals(
     errors({ id: "a", op: "llm", args: { prompt: { $secret: "pw" } } }),
     [
-      "steps[0].args.prompt.$secret: `$` で始まるキーは演算子だけ。$secret は browser.fill の value にだけ書ける",
+      "steps[0].args.prompt.$secret: `$` で始まるキーは演算子だけ。$secret は browser.click の fill の値にだけ書ける",
     ],
   );
   assertEquals(errors({ id: "a", op: "shell", args: {} }).length, 1);

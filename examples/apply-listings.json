@@ -24,30 +24,18 @@
           }
         },
         {
-          "id": "user",
-          "op": "browser.fill",
-          "args": {
-            "selector": "#user",
-            "value": {
-              "$secret": "example_user"
-            }
-          }
-        },
-        {
-          "id": "password",
-          "op": "browser.fill",
-          "args": {
-            "selector": "#password",
-            "value": {
-              "$secret": "example_password"
-            }
-          }
-        },
-        {
           "id": "submit",
           "op": "browser.click",
           "args": {
-            "selector": "button[type=submit]"
+            "selector": "button[type=submit]",
+            "fill": {
+              "#user": {
+                "$secret": "example_user"
+              },
+              "#password": {
+                "$secret": "example_password"
+              }
+            }
           }
         }
       ]
@@ -220,20 +208,15 @@
                       }
                     },
                     {
-                      "id": "body",
-                      "op": "browser.fill",
-                      "args": {
-                        "selector": "textarea[name=message]",
-                        "value": {
-                          "$ref": "message"
-                        }
-                      }
-                    },
-                    {
                       "id": "send",
                       "op": "browser.click",
                       "args": {
-                        "selector": "button.send"
+                        "selector": "button.send",
+                        "fill": {
+                          "textarea[name=message]": {
+                            "$ref": "message"
+                          }
+                        }
                       }
                     },
                     {

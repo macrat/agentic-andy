@@ -70,13 +70,12 @@ async function runStep(step: Step, scope: Scope, key: string, frame: Frame) {
     scope[step.id] = await once(key, frame, async () => {
       const op = frame.options.ops[step.op];
       if (!op) throw new Error(`未実装の操作です: ${step.op}`);
-      const args: Scope = {};
-      for (const [name, arg] of Object.entries(step.args)) {
-        args[name] = typeof arg === "object" && arg && "$secret" in arg
-          ? await frame.options.secrets(arg.$secret as string)
-          : value(arg, scope, frame);
-      }
-      return await op(args, frame.options.context);
+      const args = value(
+        await withSecrets(step.args, frame.options.secrets) as Expr,
+        scope,
+        frame,
+      );
+      return await op(args as Scope, frame.options.context);
     });
   } else if ("if" in step) {
     const branch = is(step.if) ? step.then : step.else ?? [];
@@ -158,6 +157,19 @@ async function once(
   const output = await act();
   await frame.options.journal.put(key, output);
   return output;
+}
+
+/** 秘密情報を保管庫の値に置き換える。置き換えた値は式の中で文字列のリテラルになる。 */
+async function withSecrets(arg: unknown, secrets: Secrets): Promise<unknown> {
+  if (typeof arg !== "object" || arg === null) return arg;
+  if (Array.isArray(arg)) {
+    return await Promise.all(arg.map((a) => withSecrets(a, secrets)));
+  }
+  if ("$secret" in arg) return await secrets(String(arg.$secret));
+  const entries = Object.entries(arg).map(async ([k, v]) =>
+    [k, await withSecrets(v, secrets)] as const
+  );
+  return Object.fromEntries(await Promise.all(entries));
 }
 
 function value(expr: Expr, scope: Scope, frame: Frame): unknown {

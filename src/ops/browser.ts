@@ -13,19 +13,21 @@ export const browserOps: Record<string, Op> = {
     await page.goto(new URL(String(url), page.url()).href);
     await browser.save();
   },
-  "browser.click": async ({ selector }, { browser }) => {
+  /**
+   * 入力からクリックまでを 1 つの操作にして、途中で止まっても再開時に入力からやり直す。
+   * 入力値は秘密情報のことがあるので、記録に残るエラーメッセージから伏せる。
+   */
+  "browser.click": async ({ selector, fill = {} }, { browser }) => {
     const page = await browser.resume();
+    for (const [field, value] of Object.entries(fill as object)) {
+      const text = String(value);
+      await page.locator(field).fill(text).catch((error) => {
+        throw new Error(String(error.message).replaceAll(text, "***"));
+      });
+    }
     await page.locator(String(selector)).click();
     await page.waitForLoadState();
     await browser.save();
-  },
-  /** value は秘密情報のことがあるので、記録に残るエラーメッセージから伏せる。 */
-  "browser.fill": async ({ selector, value }, { browser }) => {
-    const page = await browser.resume();
-    const text = String(value);
-    await page.locator(String(selector)).fill(text).catch((error) => {
-      throw new Error(String(error.message).replaceAll(text, "***"));
-    });
   },
   "browser.read": async ({ selector, attribute, all }, { browser }) => {
     const found = (await browser.resume()).locator(String(selector));

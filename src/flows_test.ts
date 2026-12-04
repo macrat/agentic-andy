@@ -9,8 +9,8 @@ Deno.test("関数の中も含め、操作ごとに渡すデータの参照を一
         login: {
           steps: [{
             id: "pw",
-            op: "browser.fill",
-            args: { selector: "#pw", value: { $secret: "site" } },
+            op: "browser.click",
+            args: { selector: "button", fill: { "#pw": { $secret: "site" } } },
           }],
         },
       },
@@ -30,7 +30,7 @@ Deno.test("関数の中も含め、操作ごとに渡すデータの参照を一
     }),
     [
       { step: "save", op: "file.write", reads: ["n"] },
-      { step: "pw", op: "browser.fill", reads: ["$secret:site"] },
+      { step: "pw", op: "browser.click", reads: ["$secret:site"] },
     ],
   );
 });

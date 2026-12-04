@@ -61,9 +61,10 @@ Deno.test("ログインして一覧から詳細を開き、PDF を作業フォ�
       browserOps[op](args, context);
     try {
       await call("browser.open", { url: `${base}/login` });
-      await call("browser.fill", { selector: "[name=id]", value: "me" });
-      await call("browser.fill", { selector: "[name=pw]", value: "pw" });
-      await call("browser.click", { selector: "button" });
+      await call("browser.click", {
+        selector: "button",
+        fill: { "[name=id]": "me", "[name=pw]": "pw" },
+      });
       const links = await call("browser.read", {
         selector: "a.r",
         attribute: "href",
@@ -94,28 +95,27 @@ Deno.test("ログインして一覧から詳細を開き、PDF を作業フォ�
     }
   }));
 
-Deno.test("開き直したセッションは、保存した URL と Cookie から続ける", () =>
+Deno.test("止まった後は、保存した URL と Cookie から入力をやり直して続ける", () =>
   withSite(async (base, workdir) => {
     const session = join(await Deno.makeTempDir(), "browser.json");
-    const first = browserSession(session);
-    try {
-      const context = { workdir, browser: first };
-      await browserOps["browser.open"]({ url: `${base}/login` }, context);
-      await browserOps["browser.click"]({ selector: "button" }, context);
-    } finally {
-      await first.close();
-    }
-
-    const resumed = browserSession(session);
-    try {
-      const text = await browserOps["browser.read"](
-        { selector: "a.r", all: true },
-        { workdir, browser: resumed },
-      );
-      assertEquals(text, ["one", "two"]);
-    } finally {
-      await resumed.close();
-    }
+    /** 実行を止めて再開するたびに、ブラウザを起動し直す。 */
+    const restart = async (op: string, args: Record<string, unknown>) => {
+      const browser = browserSession(session);
+      try {
+        return await browserOps[op](args, { workdir, browser });
+      } finally {
+        await browser.close();
+      }
+    };
+    await restart("browser.open", { url: `${base}/login` });
+    await restart("browser.click", {
+      selector: "button",
+      fill: { "[name=id]": "me" },
+    });
+    assertEquals(
+      await restart("browser.read", { selector: "a.r", all: true }),
+      ["one", "two"],
+    );
   }));
 
 Deno.test("入力に失敗しても、エラーメッセージに値を出さない", () =>
@@ -127,8 +127,8 @@ Deno.test("入力に失敗しても、エラーメッセージに値を出さな
     try {
       await browserOps["browser.open"]({ url: `${base}/login` }, context);
       const error = await assertRejects(() =>
-        browserOps["browser.fill"](
-          { selector: "button", value: "button-secret" },
+        browserOps["browser.click"](
+          { selector: "button", fill: { button: "button-secret" } },
           context,
         )
       );
