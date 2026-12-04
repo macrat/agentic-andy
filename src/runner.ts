@@ -1,5 +1,5 @@
 import type { Journal } from "./journal.ts";
-import type { Op } from "./ops/op.ts";
+import type { Op, OpContext } from "./ops/op.ts";
 import type { Expr, Procedure, Scenario, Step } from "./scenario.ts";
 import type { Secrets } from "./secrets.ts";
 import { boolean, evaluate, type Scope } from "./value.ts";
@@ -8,7 +8,7 @@ export type RunOptions = {
   ops: Record<string, Op>;
   journal: Journal;
   secrets: Secrets;
-  workdir: string;
+  context: OpContext;
 };
 
 /** シナリオか関数の 1 回の実行。変数はブロックをまたいで共有する。 */
@@ -76,7 +76,7 @@ async function runStep(step: Step, scope: Scope, key: string, frame: Frame) {
           ? await frame.options.secrets(arg.$secret as string)
           : value(arg, scope, frame);
       }
-      return await op(args, { workdir: frame.options.workdir });
+      return await op(args, frame.options.context);
     });
   } else if ("if" in step) {
     const branch = is(step.if) ? step.then : step.else ?? [];

@@ -1,5 +1,6 @@
 import { assertEquals, assertRejects } from "@std/assert";
 import { type Journal, memoryJournal } from "./journal.ts";
+import { browserSession } from "./ops/browser.ts";
 import type { Op } from "./ops/op.ts";
 import { run } from "./runner.ts";
 import type { Scenario } from "./scenario.ts";
@@ -135,7 +136,7 @@ function setup() {
     ops: { mcp: record("mcp"), "browser.fill": record("browser.fill") },
     journal,
     secrets: (name: string) => Promise.resolve(`${name}-value`),
-    workdir: ".",
+    context: { workdir: ".", browser: browserSession("") },
   };
   return { calls, options };
 }
