@@ -7,7 +7,7 @@
 // どちらの常駐でも、手元からだけ使える HTTP で画面と API(/api)を出す。
 package main
 
-//go:generate go run ./winres
+//go:generate go tool go-winres make --in winres/winres.json --arch amd64,arm64
 
 import (
 	"context"
@@ -32,7 +32,6 @@ import (
 	"github.com/macrat/agentic-andy/internal/scenario"
 	"github.com/macrat/agentic-andy/internal/secrets"
 	"github.com/macrat/agentic-andy/internal/service"
-	"github.com/macrat/agentic-andy/internal/web"
 )
 
 func main() {
@@ -43,12 +42,13 @@ func main() {
 }
 
 func run(args []string) error {
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return desktop(args)
+		return desktop(args, log)
 	}
 	switch args[0] {
 	case "serve":
-		return serve(args[1:])
+		return serve(args[1:], log)
 	case "schema":
 		e := json.NewEncoder(os.Stdout)
 		e.SetIndent("", "  ")
@@ -57,16 +57,17 @@ func run(args []string) error {
 	return errors.New("使い方: andy [-addr 127.0.0.1:7391] [-data フォルダ] | andy serve [-addr 127.0.0.1:7391] [-data フォルダ] | andy schema")
 }
 
-// server は常駐中のサービスと、それを出す HTTP サーバー。
+// server は常駐中のサービスと、画面と API を出す HTTP サーバー。
 type server struct {
-	svc     *service.Service
-	srv     *http.Server
-	handler http.Handler
-	addr    string
-	errc    chan error
+	svc *service.Service
+	srv *http.Server
+	// url は画面を開く URL。
+	url string
+	// errc は HTTP サーバーが止まった理由を受け取る。
+	errc chan error
 }
 
-// start はフラグを読み、サービスを開いて HTTP で待ち受け始める。待ち受けられなければエラーを返す。
+// start はフラグを読み、HTTP で待ち受けてサービスを開く。
 func start(name string, args []string, log *slog.Logger) (*server, error) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	addr := fs.String("addr", "127.0.0.1:7391", "待ち受けるアドレス。手元のアドレスだけ")
@@ -81,19 +82,26 @@ func start(name string, args []string, log *slog.Logger) (*server, error) {
 	if !api.IsLocalHost(host) {
 		return nil, fmt.Errorf("手元のアドレスでだけ待ち受けます: %s", *addr)
 	}
-	svc, err := service.Open(service.Options{Dir: *dir, Secrets: secrets.Keyring{}, Catalog: ops.Catalog, Logger: log})
-	if err != nil {
-		return nil, err
-	}
 	l, err := net.Listen("tcp", *addr)
 	if err != nil {
-		svc.Close()
 		return nil, err
 	}
-	s := &server{svc: svc, handler: web.Handler(api.New(svc, log), frontend.Files), addr: l.Addr().String(), errc: make(chan error, 1)}
-	s.srv = &http.Server{Handler: s.handler, ReadHeaderTimeout: 10 * time.Second}
+	svc, err := service.Open(service.Options{Dir: *dir, Secrets: secrets.Keyring{}, Catalog: ops.Catalog, Logger: log})
+	if err != nil {
+		l.Close()
+		return nil, err
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/api/", api.New(svc, log))
+	mux.Handle("/", http.FileServerFS(frontend.Files))
+	s := &server{
+		svc:  svc,
+		srv:  &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second},
+		url:  "http://" + l.Addr().String() + "/",
+		errc: make(chan error, 1),
+	}
 	go func() { s.errc <- s.srv.Serve(l) }()
-	log.Info("待ち受けています", "addr", "http://"+s.addr, "data", *dir)
+	log.Info("待ち受けています", "url", s.url, "data", *dir)
 	return s, nil
 }
 
@@ -103,8 +111,7 @@ func (s *server) close() error {
 	return errors.Join(s.srv.Shutdown(ctx), s.svc.Close())
 }
 
-func serve(args []string) error {
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+func serve(args []string, log *slog.Logger) error {
 	s, err := start("serve", args, log)
 	if err != nil {
 		return err
@@ -119,19 +126,28 @@ func serve(args []string) error {
 	}
 }
 
-func desktop(args []string) error {
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	var s *server
-	err := gui.Run(log, func() (http.Handler, error) {
-		var err error
-		s, err = start("andy", args, log)
-		if err != nil {
-			return nil, err
+func desktop(args []string, log *slog.Logger) error {
+	app, err := gui.New(log)
+	if err != nil {
+		return err
+	}
+	s, err := start("andy", args, log)
+	if err != nil {
+		return err
+	}
+	// HTTP サーバーが止まったら、窓だけ残さずアプリも止める
+	stopped := make(chan error, 1)
+	go func() {
+		err := <-s.errc
+		if !errors.Is(err, http.ErrServerClosed) {
+			app.Quit()
 		}
-		return s.handler, nil
-	})
-	if s != nil {
-		err = errors.Join(err, s.close())
+		stopped <- err
+	}()
+	err = app.Run(s.url)
+	err = errors.Join(err, s.close())
+	if serveErr := <-stopped; !errors.Is(serveErr, http.ErrServerClosed) {
+		err = errors.Join(err, serveErr)
 	}
 	return err
 }

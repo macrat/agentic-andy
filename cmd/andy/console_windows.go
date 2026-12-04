@@ -13,19 +13,19 @@ var hasConsole = attachConsole()
 // 画面のアプリとしてビルドする(-H windowsgui)ので、コンソールから起動しても標準出力がつながっていない。
 // 起動したコンソールがあれば、つながっていない出力をそこにつなぐ。
 func attachConsole() bool {
-	if valid(windows.STD_ERROR_HANDLE) && valid(windows.STD_OUTPUT_HANDLE) {
+	out, errOut := valid(windows.STD_OUTPUT_HANDLE), valid(windows.STD_ERROR_HANDLE)
+	if out && errOut {
 		return true
 	}
 	const attachParentProcess = ^uintptr(0)
 	if r, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("AttachConsole").Call(attachParentProcess); r == 0 {
-		return valid(windows.STD_ERROR_HANDLE)
+		return errOut
 	}
-	for _, f := range []**os.File{&os.Stdout, &os.Stderr} {
-		if (*f).Fd() == 0 || windows.Handle((*f).Fd()) == windows.InvalidHandle {
-			if c, err := os.OpenFile("CONOUT$", os.O_WRONLY, 0); err == nil {
-				*f = c
-			}
-		}
+	if !out {
+		os.Stdout = openConsole(os.Stdout)
+	}
+	if !errOut {
+		os.Stderr = openConsole(os.Stderr)
 	}
 	return true
 }
@@ -33,6 +33,14 @@ func attachConsole() bool {
 func valid(std uint32) bool {
 	h, err := windows.GetStdHandle(std)
 	return err == nil && h != 0 && h != windows.InvalidHandle
+}
+
+func openConsole(fallback *os.File) *os.File {
+	f, err := os.OpenFile("CONOUT$", os.O_WRONLY, 0)
+	if err != nil {
+		return fallback
+	}
+	return f
 }
 
 // reportError は、コンソールがなければ(エクスプローラーから起動したとき)メッセージボックスで知らせる。

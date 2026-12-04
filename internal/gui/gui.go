@@ -6,7 +6,6 @@ package gui
 import (
 	_ "embed"
 	"log/slog"
-	"net/http"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -15,52 +14,54 @@ import (
 //go:embed icon.png
 var icon []byte
 
-// Run はトレイと窓を出し、終了を選ぶまで戻らない。
-// すでに動いていれば、そちらの窓を前に出してこのプロセスを終える。
-// open はそれを確かめた後に呼ぶ。open が返す http.Handler が窓の中のページと API を出す。
-func Run(log *slog.Logger, open func() (http.Handler, error)) error {
-	var handler http.Handler
-	var window *application.WebviewWindow
-	show := func() { window.Show().Focus() }
-	app := application.New(application.Options{
+// App はトレイに常駐するアプリ。
+type App struct {
+	app    *application.App
+	window *application.WebviewWindow
+}
+
+// New はアプリを作る。すでに動いていれば、そちらの窓を前に出してこのプロセスを終える。
+func New(log *slog.Logger) (*App, error) {
+	a := &App{}
+	a.app = application.New(application.Options{
 		Name:   "Agentic Andy",
 		Logger: log,
-		// 要求が来るのは app.Run の後なので、handler はその前に決まっている
-		Assets: application.AssetOptions{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			handler.ServeHTTP(w, r)
-		})},
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID:               "com.github.macrat.agentic-andy",
-			OnSecondInstanceLaunch: func(application.SecondInstanceData) { show() },
+			OnSecondInstanceLaunch: func(application.SecondInstanceData) { a.show() },
 		},
 		Mac: application.MacOptions{ActivationPolicy: application.ActivationPolicyAccessory},
 	})
-	h, err := open()
-	if err != nil {
-		return err
-	}
-	handler = h
+	return a, nil
+}
 
-	window = app.Window.NewWithOptions(application.WebviewWindowOptions{
+func (a *App) show() { a.window.Show().Focus() }
+
+// Run は url を開く窓とトレイを出し、終了を選ぶか Quit を呼ぶまで戻らない。
+func (a *App) Run(url string) error {
+	a.window = a.app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:  "Agentic Andy",
 		Width:  1280,
 		Height: 800,
-		URL:    "/",
+		URL:    url,
 	})
-	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-		window.Hide()
+	a.window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		a.window.Hide()
 		e.Cancel()
 	})
 
-	menu := app.NewMenu()
-	menu.Add("開く").OnClick(func(*application.Context) { show() })
+	menu := a.app.NewMenu()
+	menu.Add("開く").OnClick(func(*application.Context) { a.show() })
 	menu.AddSeparator()
-	menu.Add("終了").OnClick(func(*application.Context) { app.Quit() })
-	tray := app.SystemTray.New()
+	menu.Add("終了").OnClick(func(*application.Context) { a.Quit() })
+	tray := a.app.SystemTray.New()
 	tray.SetIcon(icon)
 	tray.SetTooltip("Agentic Andy")
 	tray.SetMenu(menu)
-	tray.OnClick(show)
+	tray.OnClick(a.show)
 
-	return app.Run()
+	return a.app.Run()
 }
+
+// Quit はアプリを止める。
+func (a *App) Quit() { a.app.Quit() }

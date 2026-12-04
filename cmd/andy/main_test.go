@@ -23,12 +23,18 @@ func TestStart(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	res, err := http.Get("http://" + s.addr + "/api/tasks")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
-	if body, _ := io.ReadAll(res.Body); res.StatusCode != http.StatusOK || strings.TrimSpace(string(body)) != "[]" {
-		t.Errorf("got %d %s", res.StatusCode, body)
+	for path, want := range map[string]string{
+		"api/tasks": "[]",
+		"":          "", // 画面(frontend/dist)
+	} {
+		res, err := http.Get(s.url + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != http.StatusOK || want != "" && strings.TrimSpace(string(body)) != want {
+			t.Errorf("%s: got %d %q", path, res.StatusCode, body)
+		}
 	}
 }
