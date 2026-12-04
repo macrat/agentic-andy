@@ -68,6 +68,49 @@ Deno.test("データに紛れた $secret は保管庫の値に置き換えない
   }]);
 });
 
+Deno.test("外に影響が残る操作は、記録の前に止まったら再開時に動かさない", async () => {
+  const { calls, options } = setup();
+  const entries = new Map<string, unknown>();
+  const journal = memoryJournal(entries);
+  const scenario: Scenario = { name: "crash", steps: [mcp("send")] };
+  const crashing = {
+    get: journal.get,
+    put: (key: string, output: unknown) =>
+      key.endsWith("!")
+        ? journal.put(key, output)
+        : Promise.reject(new Error("落ちた")),
+  };
+  await assertRejects(
+    () => run(scenario, { ...options, journal: crashing }),
+    Error,
+    "落ちた",
+  );
+  await assertRejects(
+    () => run(scenario, { ...options, journal }),
+    Error,
+    "send: 前回は動いたかどうか分からないまま止まりました",
+  );
+  assertEquals(calls.length, 1);
+
+  const started = [...entries.keys()].find((k) => k.endsWith("!"))!;
+  await journal.put(started, false);
+  await run(scenario, { ...options, journal });
+  assertEquals(calls.length, 2);
+});
+
+Deno.test("外に影響が残る操作は、エラーで終わったら再開時に動かし直す", async () => {
+  const { calls, options } = setup();
+  const journal = memoryJournal(new Map());
+  const scenario: Scenario = { name: "retry", steps: [mcp("send")] };
+  await assertRejects(
+    () => run(scenario, { ...options, journal, ops: {} }),
+    Error,
+    "未実装の操作です",
+  );
+  await run(scenario, { ...options, journal });
+  assertEquals(calls.length, 1);
+});
+
 Deno.test("while は状態を受け継ぎ、関数の出力を受け取る", async () => {
   const { options } = setup();
   const output = await run({
