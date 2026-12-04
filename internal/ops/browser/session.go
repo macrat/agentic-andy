@@ -34,6 +34,9 @@ import (
 // loadTimeout は、ページを読み込み終えるまで待つ長さ。
 var waitTimeout, loadTimeout = 30 * time.Second, 30 * time.Second
 
+// ErrLaunch は、ブラウザを起動できないこと。
+var ErrLaunch = errors.New("ブラウザを起動できません")
+
 // poll は、操作できるかを確かめ直す間隔。
 const poll = 50 * time.Millisecond
 
@@ -119,7 +122,7 @@ func launch(ctx context.Context, env *op.Env) (*session, error) {
 	}
 	if err != nil {
 		s.Close()
-		return nil, fmt.Errorf("ブラウザを起動できません: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrLaunch, err)
 	}
 	return s, nil
 }
