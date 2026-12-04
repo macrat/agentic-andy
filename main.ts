@@ -1,3 +1,4 @@
+import { promptSecret } from "@std/cli/prompt-secret";
 import { join } from "@std/path";
 import { z } from "zod";
 import { parse } from "./src/check.ts";
@@ -7,9 +8,10 @@ import { pathSegment } from "./src/path_segment.ts";
 import { run } from "./src/runner.ts";
 import { runs } from "./src/runs.ts";
 import { Scenario } from "./src/scenario.ts";
-import { secretsFromFile } from "./src/secrets.ts";
+import { keyring, saveSecret } from "./src/secrets.ts";
 
-const usage = "usage: main.ts schema | serve | (run|flows) <scenario.json>";
+const usage =
+  "usage: main.ts schema | serve | secret <origin> <name> | (run|flows) <scenario.json>";
 const [command, path] = Deno.args;
 
 async function read(path: string): Promise<Scenario> {
@@ -24,7 +26,7 @@ const store = runs("data/runs", async (scenario, journal) => {
   await run(scenario, {
     ops,
     journal,
-    secrets: secretsFromFile("data/secrets.json"),
+    secrets: keyring,
     workdir,
   });
 });
@@ -50,6 +52,11 @@ if (command === "schema") {
       background(id, store.start(id, scenario));
     });
   }
+} else if (command === "secret" && Deno.args.length === 3) {
+  const [, origin, name] = Deno.args;
+  const value = promptSecret(`${origin} の ${name}: `);
+  if (!value) throw new Error("値が入力されませんでした");
+  await saveSecret(origin, name, value);
 } else if (command === "flows" && path) {
   console.log(JSON.stringify(flows(await read(path)), null, 2));
 } else if (command === "run" && path) {

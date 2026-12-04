@@ -1,6 +1,6 @@
 import { encodeHex } from "@std/encoding/hex";
 import type { Journal } from "./journal.ts";
-import type { Op } from "./ops/op.ts";
+import type { Op, SecretInput } from "./ops/op.ts";
 import {
   type Expr,
   type OpName,
@@ -76,7 +76,7 @@ async function runStep(
     return await once(journal, `${key}:${hash}`, async () => {
       const op = context.options.ops[step.op];
       if (!op) throw new Error(`未実装の操作です: ${step.op}`);
-      const resolved = await withSecrets(step.args, args, secrets) as Scope;
+      const resolved = withSecrets(step.args, args, secrets) as Scope;
       return await op(resolved, { workdir: context.options.workdir });
     }, "effect" in ops[step.op]);
   }
@@ -160,26 +160,29 @@ function result(expr: Expr | undefined, scope: Scope): unknown {
 }
 
 /**
- * 評価済みの引数のうち、シナリオに `{ "$secret": 名前 }` と書いた場所だけを保管庫の値に
+ * 評価済みの引数のうち、シナリオに `{ "$secret": 名前 }` と書いた場所だけを SecretInput に
  * 置き換える。データの中に紛れた `$secret` は置き換えない。
  */
-async function withSecrets(
+function withSecrets(
   written: unknown,
   value: unknown,
   secrets: Secrets,
-): Promise<unknown> {
+): unknown {
   if (written === null || typeof written !== "object") return value;
-  if ("$secret" in written) return await secrets(String(written.$secret));
+  if ("$secret" in written) {
+    const name = String(written.$secret);
+    return ((origin) => secrets(origin, name)) satisfies SecretInput;
+  }
   const keys = Object.keys(written);
   if (keys[0]?.startsWith("$")) return value;
-  const entries = await Promise.all(keys.map(async (k) => [
+  const entries = keys.map((k) => [
     k,
-    await withSecrets(
+    withSecrets(
       (written as Record<string, unknown>)[k],
       (value as Record<string, unknown>)[k],
       secrets,
     ),
-  ]));
+  ]);
   return Array.isArray(written)
     ? entries.map(([, v]) => v)
     : Object.fromEntries(entries);
