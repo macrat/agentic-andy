@@ -11,6 +11,8 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -299,6 +301,14 @@ func (env *Env) Close() error {
 	}
 	env.sessions = nil
 	return errors.Join(errs...)
+}
+
+// MkdirParent は、作業フォルダの中のパス p を置くフォルダがなければ作る。
+func MkdirParent(root *os.Root, p string) error {
+	if dir := path.Dir(filepath.ToSlash(p)); dir != "." {
+		return root.MkdirAll(dir, 0o755)
+	}
+	return nil
 }
 
 // Settings は設定の節を読む。節がなければ T のゼロ値を返す。
