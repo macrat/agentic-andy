@@ -1,8 +1,13 @@
 // andy は Agentic Andy の実行ファイル。
 //
-//	andy serve [-addr 127.0.0.1:7391] [-data フォルダ]   常駐して、手元からだけ使える HTTP API を開く
+//	andy [-addr 127.0.0.1:7391] [-data フォルダ]         システムトレイに常駐して、画面の窓を出す
+//	andy serve [-addr 127.0.0.1:7391] [-data フォルダ]   画面なしで常駐する。画面はブラウザで開く
 //	andy schema                                         タスクを書くための JSON Schema を出す
+//
+// どちらの常駐でも、手元からだけ使える HTTP で画面と API(/api)を出す。
 package main
+
+//go:generate go run ./winres
 
 import (
 	"context"
@@ -17,25 +22,29 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
+	"github.com/macrat/agentic-andy/frontend"
 	"github.com/macrat/agentic-andy/internal/api"
+	"github.com/macrat/agentic-andy/internal/gui"
 	"github.com/macrat/agentic-andy/internal/ops"
 	"github.com/macrat/agentic-andy/internal/scenario"
 	"github.com/macrat/agentic-andy/internal/secrets"
 	"github.com/macrat/agentic-andy/internal/service"
+	"github.com/macrat/agentic-andy/internal/web"
 )
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "andy:", err)
+		reportError("andy: " + err.Error())
 		os.Exit(1)
 	}
 }
 
 func run(args []string) error {
-	if len(args) == 0 {
-		return usage()
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return desktop(args)
 	}
 	switch args[0] {
 	case "serve":
@@ -45,48 +54,86 @@ func run(args []string) error {
 		e.SetIndent("", "  ")
 		return e.Encode(scenario.Schema(ops.Catalog))
 	}
-	return usage()
+	return errors.New("使い方: andy [-addr 127.0.0.1:7391] [-data フォルダ] | andy serve [-addr 127.0.0.1:7391] [-data フォルダ] | andy schema")
 }
 
-func usage() error {
-	return errors.New("使い方: andy serve [-addr 127.0.0.1:7391] [-data フォルダ] | andy schema")
+// server は常駐中のサービスと、それを出す HTTP サーバー。
+type server struct {
+	svc     *service.Service
+	srv     *http.Server
+	handler http.Handler
+	addr    string
+	errc    chan error
 }
 
-func serve(args []string) error {
-	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+// start はフラグを読み、サービスを開いて HTTP で待ち受け始める。待ち受けられなければエラーを返す。
+func start(name string, args []string, log *slog.Logger) (*server, error) {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	addr := fs.String("addr", "127.0.0.1:7391", "待ち受けるアドレス。手元のアドレスだけ")
 	dir := fs.String("data", defaultDataDir(), "データを置くフォルダ")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return nil, err
 	}
 	host, _, err := net.SplitHostPort(*addr)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !api.IsLocalHost(host) {
-		return fmt.Errorf("手元のアドレスでだけ待ち受けます: %s", *addr)
+		return nil, fmt.Errorf("手元のアドレスでだけ待ち受けます: %s", *addr)
 	}
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	svc, err := service.Open(service.Options{Dir: *dir, Secrets: secrets.Keyring{}, Catalog: ops.Catalog, Logger: log})
+	if err != nil {
+		return nil, err
+	}
+	l, err := net.Listen("tcp", *addr)
+	if err != nil {
+		svc.Close()
+		return nil, err
+	}
+	s := &server{svc: svc, handler: web.Handler(api.New(svc, log), frontend.Files), addr: l.Addr().String(), errc: make(chan error, 1)}
+	s.srv = &http.Server{Handler: s.handler, ReadHeaderTimeout: 10 * time.Second}
+	go func() { s.errc <- s.srv.Serve(l) }()
+	log.Info("待ち受けています", "addr", "http://"+s.addr, "data", *dir)
+	return s, nil
+}
+
+func (s *server) close() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return errors.Join(s.srv.Shutdown(ctx), s.svc.Close())
+}
+
+func serve(args []string) error {
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	s, err := start("serve", args, log)
 	if err != nil {
 		return err
 	}
-	defer svc.Close()
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	srv := &http.Server{Addr: *addr, Handler: api.New(svc, log), ReadHeaderTimeout: 10 * time.Second}
-	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
-	log.Info("待ち受けています", "addr", *addr, "data", *dir)
 	select {
-	case err := <-errc:
-		return err
+	case err := <-s.errc:
+		return errors.Join(err, s.close())
 	case <-ctx.Done():
+		return s.close()
 	}
-	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return srv.Shutdown(shutdown)
+}
+
+func desktop(args []string) error {
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	var s *server
+	err := gui.Run(log, func() (http.Handler, error) {
+		var err error
+		s, err = start("andy", args, log)
+		if err != nil {
+			return nil, err
+		}
+		return s.handler, nil
+	})
+	if s != nil {
+		err = errors.Join(err, s.close())
+	}
+	return err
 }
 
 // defaultDataDir は OS ごとのアプリのデータの置き場所。
