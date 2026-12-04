@@ -26,8 +26,8 @@ const invalid: [string, unknown][] = [
   }],
   ["秘密情報を式の中で使う", {
     id: "a",
-    op: "browser.fill",
-    args: { selector: "#a", value: { $concat: [{ $secret: "pw" }] } },
+    op: "browser.click",
+    args: { selector: "#a", fill: { "#b": { $concat: [{ $secret: "pw" }] } } },
   }],
   ["MCP の送り先を式にする", {
     id: "a",

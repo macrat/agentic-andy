@@ -1,17 +1,17 @@
 {
   "name": "paginate",
-  "params": { "start": { "type": "string", "format": "uri" } },
-  "vars": { "url": null, "rows": [] },
+  "origins": ["https://directory.example.com"],
   "steps": [
-    { "id": "init", "set": { "url": { "$ref": "start" } } },
     {
       "id": "pages",
-      "while": { "$ne": [{ "$ref": "url" }, null] },
+      "while": { "$ne": [{ "$ref": "s.url" }, null] },
+      "state": { "url": "https://directory.example.com/list", "rows": [] },
+      "as": "s",
       "steps": [
         {
           "id": "open",
           "op": "browser.open",
-          "args": { "url": { "$ref": "url" } }
+          "args": { "url": { "$ref": "s.url" } }
         },
         {
           "id": "names",
@@ -19,33 +19,21 @@
           "args": { "selector": "table td.name", "all": true }
         },
         {
-          "id": "next",
+          "id": "next_page",
           "op": "browser.read",
-          "args": {
-            "selector": "a[rel=next]",
-            "attribute": "href",
-            "all": true
-          }
-        },
-        {
-          "id": "advance",
-          "set": {
-            "rows": { "$concat": [{ "$ref": "rows" }, { "$ref": "names" }] },
-            "url": null
-          }
-        },
-        {
-          "id": "has_next",
-          "if": { "$gt": [{ "$len": { "$ref": "next" } }, 0] },
-          "then": [{ "id": "follow", "set": { "url": { "$ref": "next.0" } } }]
+          "args": { "selector": "a[rel=next]", "attribute": "href" }
         }
-      ]
+      ],
+      "next": {
+        "url": { "$ref": "next_page" },
+        "rows": { "$flatten": [{ "$ref": "s.rows" }, { "$ref": "names" }] }
+      }
     },
     {
       "id": "save",
       "op": "file.write",
-      "args": { "path": "names.json", "content": { "$ref": "rows" } }
+      "args": { "path": "names.json", "content": { "$ref": "pages.rows" } }
     }
   ],
-  "output": { "$len": { "$ref": "rows" } }
+  "output": { "$len": { "$ref": "pages.rows" } }
 }
