@@ -18,7 +18,7 @@ const operators: Record<string, (...args: unknown[]) => unknown> = {
   $concat: (first, ...rest) => {
     if (Array.isArray(first)) return first.concat(...rest);
     return [first, ...rest]
-      .map((x) => typeof x === "string" ? x : JSON.stringify(x))
+      .map(text)
       .join("");
   },
   $len: (x) => {
@@ -80,4 +80,9 @@ function lookup(scope: Scope, path: string): unknown {
     (value, key) => (value as Record<string, unknown> | undefined)?.[key],
     scope[head],
   );
+}
+
+/** 文字列はそのまま、それ以外は JSON にする。 */
+export function text(value: unknown): string {
+  return typeof value === "string" ? value : JSON.stringify(value);
 }

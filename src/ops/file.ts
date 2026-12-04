@@ -7,6 +7,7 @@ import {
   resolve,
   SEPARATOR,
 } from "@std/path";
+import { text } from "../value.ts";
 import type { Op } from "./op.ts";
 
 export const fileOps: Record<string, Op> = {
@@ -14,10 +15,9 @@ export const fileOps: Record<string, Op> = {
     await Deno.readTextFile(await inside(workdir, String(path))),
   "file.write": async ({ path, content, append }, { workdir }) => {
     const target = await inside(workdir, String(path));
-    const text = typeof content === "string"
-      ? content
-      : JSON.stringify(content);
-    await Deno.writeTextFile(target, text, { append: append === true });
+    await Deno.writeTextFile(target, text(content), {
+      append: append === true,
+    });
   },
 };
 
