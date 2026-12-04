@@ -1,16 +1,15 @@
-import { AsyncEntry } from "@napi-rs/keyring";
-
 /** 秘密情報を名前で引く。 */
 export type Secrets = (name: string) => Promise<string>;
 
-const service = "agentic-andy";
+/** OS のキーチェーン(macOS のキーチェーン、Windows の資格情報マネージャー、Linux の Secret Service)の項目。ネイティブモジュールは使うときだけ読み込む。 */
+const entry = async (name: string) =>
+  new (await import("@napi-rs/keyring")).AsyncEntry("agentic-andy", name);
 
-/** OS のキーチェーン(macOS のキーチェーン、Windows の資格情報マネージャー、Linux の Secret Service)に置く。 */
 export const keyring: Secrets = async (name) => {
-  const value = await new AsyncEntry(service, name).getPassword();
+  const value = await (await entry(name)).getPassword();
   if (value === null) throw new Error(`秘密情報がありません: ${name}`);
   return value;
 };
 
-export const saveSecret = (name: string, value: string): Promise<void> =>
-  new AsyncEntry(service, name).setPassword(value);
+export const saveSecret = async (name: string, value: string) =>
+  await (await entry(name)).setPassword(value);
