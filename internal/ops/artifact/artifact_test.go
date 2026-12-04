@@ -5,6 +5,10 @@ import (
 	"context"
 	"io"
 	"os"
+	"path"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/macrat/agentic-andy/internal/op"
@@ -20,6 +24,21 @@ func (s saved) Save(_ context.Context, name string, content io.Reader) error {
 	}
 	s[name] = b.String()
 	return nil
+}
+
+func (s saved) Find(_ context.Context, pattern string) ([]string, error) {
+	var out []string
+	for name := range s {
+		if ok, _ := path.Match(pattern, name); ok {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func (s saved) Open(_ context.Context, name string) (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader(s[name])), nil
 }
 
 func TestSave(t *testing.T) {
@@ -48,6 +67,17 @@ func TestSave(t *testing.T) {
 	}
 	if _, err := Family.Specs[0].Run(context.Background(), &op.Call{Args: map[string]any{"path": "../x"}, Env: env}); err == nil {
 		t.Error("作業フォルダの外を読めました")
+	}
+
+	got, err := Family.Specs[1].Run(context.Background(), &op.Call{Args: map[string]any{"pattern": "*.txt", "dir": "in"}, Env: env})
+	if err != nil || !reflect.DeepEqual(got, []any{"in/a.txt", "in/b.txt"}) {
+		t.Fatalf("load = %v, %v", got, err)
+	}
+	if b, err := root.ReadFile("in/b.txt"); err != nil || string(b) != "x" {
+		t.Errorf("in/b.txt = %q, %v", b, err)
+	}
+	if got, err := Family.Specs[1].Run(context.Background(), &op.Call{Args: map[string]any{"pattern": "none"}, Env: env}); err != nil || !reflect.DeepEqual(got, []any{}) {
+		t.Errorf("load none = %v, %v", got, err)
 	}
 }
 

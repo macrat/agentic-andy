@@ -11,6 +11,8 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -64,7 +66,8 @@ const (
 	// Literal は書いたままの JSON。式は使えず、読み込むときに Schema で確かめる。
 	// 承認画面に出す送り先のように、実行せずに決まる必要があるものに使う。
 	Literal
-	// Fill は、値が式か `{"$secret": 名前}` のオブジェクト。秘密情報を渡せるのはここだけ。
+	// Fill は、`{"selector": 入力先, "value": 式か {"$secret": 名前}}` を入力する順に並べた配列。秘密情報を渡せるのはここだけ。
+	// 評価した値は FillFields で読む。
 	Fill
 )
 
@@ -134,10 +137,9 @@ func (s *Spec) CheckArgs(args map[string]any) error {
 			continue
 		}
 		if a.Kind == Fill {
-			fields, _ := v.(map[string]any)
-			for k, f := range fields {
-				if _, secret := f.(expr.Secret); !secret {
-					errs = append(errs, sch.Validate(f, diag.Pointer("", a.Name, k))...)
+			for i, f := range FillFields(v) {
+				if _, secret := f.Value.(expr.Secret); !secret {
+					errs = append(errs, sch.Validate(f.Value, diag.Pointer("", a.Name, i, "value"))...)
 				}
 			}
 			continue
@@ -226,6 +228,25 @@ func (c *Catalog) CheckSettings(settings map[string]json.RawMessage) diag.List {
 	return errs
 }
 
+// FillField は Fill の 1 つの組。
+type FillField struct {
+	Selector string
+	// Value は評価した値。秘密情報は expr.Secret のまま。
+	Value any
+}
+
+// FillFields は評価した Fill の引数を、書いた順に読む。
+func FillFields(v any) []FillField {
+	items, _ := v.([]any)
+	fields := make([]FillField, 0, len(items))
+	for _, item := range items {
+		m, _ := item.(map[string]any)
+		sel, _ := m["selector"].(string)
+		fields = append(fields, FillField{Selector: sel, Value: m["value"]})
+	}
+	return fields
+}
+
 // Call は 1 回の操作の呼び出し。
 type Call struct {
 	// Args は評価済みの引数。Fill の秘密情報は expr.Secret のまま届く。
@@ -238,10 +259,23 @@ func (c *Call) String(name string) string {
 	return expr.Text(c.Args[name])
 }
 
-// Artifacts は実行のアーティファクトの保存先。
+// Artifacts は実行のアーティファクトの保存先と、同じタスクのアーティファクトの読み出し元。
 type Artifacts interface {
 	// Save は content を name のアーティファクトとして置く。同じ実行の同じ名前は置き換える。
 	Save(ctx context.Context, name string, content io.Reader) error
+	// Find は、同じタスクのアーティファクトのうち、名前が pattern(path.Match)に合うものの名前を返す。
+	Find(ctx context.Context, pattern string) ([]string, error)
+	// Open は、同じタスクの name のアーティファクトのうち、いちばん新しいものを開く。
+	Open(ctx context.Context, name string) (io.ReadCloser, error)
+}
+
+// Values は、タスクや実行をまたいで共有する値の置き場。store は置き場の名前。
+type Values interface {
+	// Get は値を返す。なければ ok が false。
+	Get(ctx context.Context, store, key string) (value any, ok bool, err error)
+	Set(ctx context.Context, store, key string, value any) error
+	// Delete は値を消す。なくてもよい。
+	Delete(ctx context.Context, store, key string) error
 }
 
 // Env は 1 回の実行の中で操作が共有するもの。
@@ -258,6 +292,8 @@ type Env struct {
 	StateDir string
 	// Artifacts は、この実行のアーティファクトの保存先。作業フォルダは実行が終わると消えるので、残すものはここに置く。
 	Artifacts Artifacts
+	// Values は、タスクや実行をまたいで共有する値の置き場。
+	Values Values
 
 	mu       sync.Mutex
 	sessions map[string]*session
@@ -344,6 +380,14 @@ func (env *Env) Close() error {
 	}
 	env.sessions = nil
 	return errors.Join(errs...)
+}
+
+// MkdirParent は、作業フォルダの中のパス p を置くフォルダがなければ作る。
+func MkdirParent(root *os.Root, p string) error {
+	if dir := path.Dir(filepath.ToSlash(p)); dir != "." {
+		return root.MkdirAll(dir, 0o755)
+	}
+	return nil
 }
 
 // Settings は設定の節を読む。節がなければ T のゼロ値を返す。

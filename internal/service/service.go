@@ -48,6 +48,8 @@ type Options struct {
 	// Families はシナリオで使える操作の種類。
 	Families []op.Family
 	Logger   *slog.Logger
+	// Sleep は待つステップの待ち方。nil なら実時間で待つ。テストで差し替える。
+	Sleep func(ctx context.Context, until time.Time) error
 }
 
 // retention は保持期間の設定の節。
@@ -97,6 +99,7 @@ type Service struct {
 	catalog *op.Catalog
 	schema  map[string]any
 	log     *slog.Logger
+	sleep   func(ctx context.Context, until time.Time) error
 	cron    *cron.Cron
 
 	ctx  context.Context
@@ -151,6 +154,7 @@ func Open(opts Options) (*Service, error) {
 		catalog:     catalog,
 		schema:      scenario.Schema(catalog),
 		log:         logger,
+		sleep:       opts.Sleep,
 		cron:        cron.New(cron.WithParser(scenario.CronParser)),
 		ctx:         ctx,
 		stop:        stop,
@@ -679,15 +683,17 @@ func (s *Service) launch(r store.Run) {
 		}
 		// 終了の処理は実行の文脈が切れても最後まで行う
 		bg := context.WithoutCancel(ctx)
-		if err := s.store.Transition(bg, r.ID, []store.State{store.Running}, store.State(event.State), rawOutput, rawErr); err != nil {
+		err = s.store.Transition(bg, r.ID, []store.State{store.Running}, store.State(event.State), rawOutput, rawErr)
+		if err != nil {
 			s.log.Error("実行の結果を保存できません", "run", r.ID, "error", err)
-		} else if !resumable(store.State(event.State)) {
+		}
+		s.publish(bg, r.ID, event)
+		s.log.Info("実行が終わりました", "run", r.ID, "task", r.Task, "state", event.State)
+		if err == nil && !resumable(store.State(event.State)) {
 			if err := s.removeFiles(r.ID); err != nil {
 				s.log.Warn("作業フォルダを消せません", "run", r.ID, "error", err)
 			}
 		}
-		s.publish(bg, r.ID, event)
-		s.log.Info("実行が終わりました", "run", r.ID, "task", r.Task, "state", event.State)
 	}()
 }
 
@@ -718,7 +724,7 @@ func (s *Service) execute(ctx context.Context, r store.Run) (any, error) {
 		return nil, err
 	}
 	env := &op.Env{RunID: r.ID, Workdir: root, Origins: sc.Origins, Secrets: s.secrets, Settings: settings, StateDir: s.stateDir(r.ID),
-		Artifacts: runArtifacts{s: s, run: r.ID, task: r.Task}}
+		Artifacts: runArtifacts{s: s, run: r.ID, task: r.Task}, Values: values{s}}
 	defer func() {
 		if err := env.Close(); err != nil {
 			s.log.Warn("操作の後片付けに失敗しました", "run", r.ID, "error", err)
@@ -729,6 +735,7 @@ func (s *Service) execute(ctx context.Context, r store.Run) (any, error) {
 		Journal:  journal,
 		Env:      env,
 		Event:    func(e runner.Event) { s.publish(context.WithoutCancel(ctx), r.ID, e) },
+		Sleep:    s.sleep,
 	}
 	return run.Run(ctx, params)
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/macrat/agentic-andy/internal/op"
 	"github.com/macrat/agentic-andy/internal/ops/artifact"
 	"github.com/macrat/agentic-andy/internal/ops/file"
+	"github.com/macrat/agentic-andy/internal/ops/kv"
 	"github.com/macrat/agentic-andy/internal/secrets"
 	"github.com/macrat/agentic-andy/internal/service"
 )
@@ -49,7 +50,7 @@ func setup(t *testing.T) *env {
 		Dir:      t.TempDir(),
 		TempDir:  t.TempDir(),
 		Secrets:  &secrets.Memory{},
-		Families: []op.Family{file.Family, artifact.Family, test},
+		Families: []op.Family{file.Family, artifact.Family, kv.Family, test},
 		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
@@ -443,6 +444,14 @@ func TestArtifacts(t *testing.T) {
 	if res := get("/api/runs/" + started.ID + "/artifacts/page.html"); res.StatusCode != 404 {
 		t.Errorf("deleted: %d", res.StatusCode)
 	}
+	// 外から渡すファイルは、タスクのアーティファクトとして置く
+	var put map[string]any
+	if code := e.do("PUT", "/api/tasks/demo/artifacts/in.csv", `{"content":"YSxi"}`, &put); code != 200 || put["task"] != "demo" || put["size"] != 3.0 {
+		t.Errorf("put: %d %v", code, put)
+	}
+	if code := e.do("PUT", "/api/tasks/demo/artifacts/a%5Cb", `{"content":"YSxi"}`, nil); code != 400 {
+		t.Errorf("put a\\b: %d", code)
+	}
 	// 実行を消してもアーティファクトは残る
 	if code := e.do("DELETE", "/api/runs/"+started.ID, "", nil); code != 204 {
 		t.Errorf("delete run: %d", code)
@@ -452,5 +461,35 @@ func TestArtifacts(t *testing.T) {
 	}
 	if res := get(pdf); res.StatusCode != 200 {
 		t.Errorf("artifact after the run is deleted: %d", res.StatusCode)
+	}
+}
+
+// 共有する値は、実行やタスクをまたいで引き継げる。
+func TestValues(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	e.approve(`{"scenario": {"steps": [
+		{"id": "prev", "op": "kv.get", "args": {"store": "counter", "key": "n"}},
+		{"id": "next", "op": "kv.set", "args": {"store": "counter", "key": "n", "value": {"$add": [{"$if": [{"$eq": [{"$ref": "prev"}, null]}, 0, {"$ref": "prev"}]}, 1]}}}
+	], "output": {"$ref": "prev"}}}`)
+	for _, want := range []any{nil, 1.0} {
+		var started struct{ ID string }
+		e.do("POST", "/api/tasks/demo/runs", "", &started)
+		if run := e.waitState(started.ID, "done"); run["output"] != want {
+			t.Errorf("output = %v, want %v", run["output"], want)
+		}
+	}
+	if code := e.do("PUT", "/api/kv/counter/m", `{"value":{"a":1}}`, nil); code != 204 {
+		t.Errorf("put: %d", code)
+	}
+	var list []map[string]any
+	if e.do("GET", "/api/kv?store=counter", "", &list); len(list) != 2 || list[1]["key"] != "n" || list[1]["value"] != 2.0 {
+		t.Errorf("list = %v", list)
+	}
+	if code := e.do("DELETE", "/api/kv/counter/n", "", nil); code != 204 {
+		t.Errorf("delete: %d", code)
+	}
+	if e.do("GET", "/api/kv", "", &list); len(list) != 1 {
+		t.Errorf("after delete = %v", list)
 	}
 }

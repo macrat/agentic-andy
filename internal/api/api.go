@@ -7,6 +7,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -124,7 +125,34 @@ func New(s *service.Service, log *slog.Logger) http.Handler {
 		v, err := s.Artifacts(r.Context(), service.ArtifactFilter{Run: q.Get("run"), Task: q.Get("task")})
 		return ok(w, v, err)
 	})
+	route("PUT /api/tasks/{name}/artifacts/{artifact}", func(w http.ResponseWriter, r *http.Request) error {
+		var body struct {
+			// Content はファイルの中身の Base64。
+			Content []byte `json:"content"`
+		}
+		if err := read(r, &body); err != nil {
+			return err
+		}
+		v, err := s.PutArtifact(r.Context(), r.PathValue("name"), r.PathValue("artifact"), bytes.NewReader(body.Content))
+		return ok(w, v, err)
+	})
 	route("GET /api/runs/{id}/artifacts/{name}", h.artifact)
+	route("GET /api/kv", func(w http.ResponseWriter, r *http.Request) error {
+		v, err := s.Values(r.Context(), r.URL.Query().Get("store"))
+		return ok(w, v, err)
+	})
+	route("PUT /api/kv/{store}/{key}", func(w http.ResponseWriter, r *http.Request) error {
+		var body struct {
+			Value any `json:"value"`
+		}
+		if err := read(r, &body); err != nil {
+			return err
+		}
+		return noContent(w, s.SetValue(r.Context(), r.PathValue("store"), r.PathValue("key"), body.Value))
+	})
+	route("DELETE /api/kv/{store}/{key}", func(w http.ResponseWriter, r *http.Request) error {
+		return noContent(w, s.DeleteValue(r.Context(), r.PathValue("store"), r.PathValue("key")))
+	})
 	route("DELETE /api/runs/{id}/artifacts/{name}", func(w http.ResponseWriter, r *http.Request) error {
 		return noContent(w, s.DeleteArtifact(r.Context(), r.PathValue("id"), r.PathValue("name")))
 	})

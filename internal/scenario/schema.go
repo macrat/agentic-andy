@@ -180,7 +180,10 @@ func opStepSchema(spec *op.Spec, id obj) obj {
 				s = ref("Json")
 			}
 		case op.Fill:
-			s = obj{"type": "object", "additionalProperties": obj{"anyOf": []any{ref("Secret"), ref("Expr")}}}
+			s = obj{"type": "array", "items": strict(obj{
+				"selector": obj{"type": "string", "minLength": 1},
+				"value":    obj{"anyOf": []any{ref("Secret"), ref("Expr")}},
+			}, "selector", "value")}
 		}
 		d := a.Description
 		if a.Kind == op.Expr && a.Schema != nil {

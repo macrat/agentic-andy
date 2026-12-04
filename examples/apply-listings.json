@@ -27,14 +27,20 @@
             "op": "browser.click",
             "args": {
               "selector": "button[type=submit]",
-              "fill": {
-                "#user": {
-                  "$secret": "example_user"
+              "fill": [
+                {
+                  "selector": "#user",
+                  "value": {
+                    "$secret": "example_user"
+                  }
                 },
-                "#password": {
-                  "$secret": "example_password"
+                {
+                  "selector": "#password",
+                  "value": {
+                    "$secret": "example_password"
+                  }
                 }
-              }
+              ]
             }
           }
         ]
@@ -67,24 +73,23 @@
           },
           {
             "id": "done",
-            "op": "file.exists",
+            "op": "kv.get",
             "args": {
-              "path": {
-                "$concat": [
-                  "sent-",
-                  {
-                    "$ref": "listing"
-                  }
-                ]
+              "store": "applied-listings",
+              "key": {
+                "$ref": "listing"
               }
             }
           },
           {
             "id": "new",
             "if": {
-              "$not": {
-                "$ref": "done"
-              }
+              "$eq": [
+                {
+                  "$ref": "done"
+                },
+                null
+              ]
             },
             "then": {
               "steps": [
@@ -167,26 +172,25 @@
                         "op": "browser.click",
                         "args": {
                           "selector": "button.send",
-                          "fill": {
-                            "textarea[name=message]": {
-                              "$ref": "message"
+                          "fill": [
+                            {
+                              "selector": "textarea[name=message]",
+                              "value": {
+                                "$ref": "message"
+                              }
                             }
-                          }
+                          ]
                         }
                       },
                       {
                         "id": "mark",
-                        "op": "file.write",
+                        "op": "kv.set",
                         "args": {
-                          "path": {
-                            "$concat": [
-                              "sent-",
-                              {
-                                "$ref": "listing"
-                              }
-                            ]
+                          "store": "applied-listings",
+                          "key": {
+                            "$ref": "listing"
                           },
-                          "content": {
+                          "value": {
                             "$ref": "message"
                           }
                         }
@@ -243,6 +247,13 @@
           "selector": ".result a",
           "attribute": "href",
           "all": true
+        }
+      },
+      {
+        "id": "input",
+        "op": "artifact.load",
+        "args": {
+          "pattern": "template.txt"
         }
       },
       {

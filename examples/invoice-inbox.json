@@ -2,6 +2,14 @@
   "scenario": {
     "steps": [
       {
+        "id": "inbox",
+        "op": "artifact.load",
+        "args": {
+          "pattern": "*.pdf",
+          "dir": "inbox"
+        }
+      },
+      {
         "id": "files",
         "op": "file.list",
         "args": {

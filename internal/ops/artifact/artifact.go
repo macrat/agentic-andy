@@ -1,11 +1,16 @@
-// Package artifact は、作業フォルダのファイルをアーティファクトとして残す操作。
-// 作業フォルダは実行が終わると消えるので、シナリオの後にも残したいファイルはこれで保存する。
+// Package artifact は、作業フォルダのファイルをアーティファクトとして残す操作と、残したものを作業フォルダに出す操作。
+// 作業フォルダは実行が終わると消えるので、実行の後にも残したいファイル(結果や、次の実行に引き継ぐ状態)はこれで保存する。
+// 外から渡す入力のファイルも、API でタスクのアーティファクトとして置き、これで読み出す。
 package artifact
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/macrat/agentic-andy/internal/op"
 )
@@ -36,7 +41,33 @@ var Family = op.Family{
 			},
 			Run: save,
 		},
+		{
+			Name:   "artifact.load",
+			Output: "作業フォルダに出したファイルのパスの配列。合うものがなければ空",
+			Args: []*op.Arg{
+				{Name: "pattern", Kind: op.Literal, Schema: op.NonEmptyString, Check: checkPattern,
+					Description: "出すアーティファクトの名前。* などのワイルドカード(path.Match)が使える。承認画面に出すので書いたままの文字列。" +
+						"同じタスクの前の実行や API で置いたもののうち、名前ごとにいちばん新しいものを出す"},
+				{Name: "dir", Optional: true, Schema: op.NonEmptyString, Description: "出す先の、作業フォルダからのフォルダ。省くと作業フォルダの直下"},
+			},
+			Destination: func(written map[string]any) string {
+				p, _ := written["pattern"].(string)
+				return "artifact.load:" + p
+			},
+			Run: load,
+		},
 	},
+}
+
+func checkPattern(v any) error {
+	p, _ := v.(string)
+	if _, err := path.Match(p, ""); err != nil {
+		return fmt.Errorf("名前のパターンが読めません: %w", err)
+	}
+	if strings.ContainsAny(p, `/\`) {
+		return errors.New("アーティファクトの名前にフォルダは含められません")
+	}
+	return nil
 }
 
 // artifactName は引数のアーティファクトの名前。name を省くとファイル名。決まらなければ false。
@@ -59,4 +90,39 @@ func save(ctx context.Context, c *op.Call) (any, error) {
 		return nil, err
 	}
 	return name, nil
+}
+
+func load(ctx context.Context, c *op.Call) (any, error) {
+	names, err := c.Env.Artifacts.Find(ctx, c.String("pattern"))
+	if err != nil {
+		return nil, err
+	}
+	dir, _ := c.Args["dir"].(string)
+	paths := []any{}
+	for _, name := range names {
+		p := path.Join(dir, name)
+		if err := copyOut(ctx, c, name, p); err != nil {
+			return nil, err
+		}
+		paths = append(paths, p)
+	}
+	return paths, nil
+}
+
+// copyOut は name のアーティファクトを作業フォルダの p に書く。
+func copyOut(ctx context.Context, c *op.Call, name, p string) error {
+	src, err := c.Env.Artifacts.Open(ctx, name)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	if err := op.MkdirParent(c.Env.Workdir, p); err != nil {
+		return err
+	}
+	dst, err := c.Env.Workdir.Create(p)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(dst, src)
+	return errors.Join(err, dst.Close())
 }
