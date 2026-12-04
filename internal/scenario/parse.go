@@ -342,8 +342,15 @@ func (p *parser) opStep(o *object, b Base) Step {
 			p.errs = append(p.errs, errs...)
 			st.Args[a.Name] = e
 		case op.Literal:
+			var errs diag.List
 			if sch := a.Compiled(); sch != nil {
-				p.errs = append(p.errs, sch.Validate(v, path)...)
+				errs = sch.Validate(v, path)
+				p.errs = append(p.errs, errs...)
+			}
+			if len(errs) == 0 && a.Check != nil {
+				if err := a.Check(v); err != nil {
+					p.errs.Add(path, "%v", err)
+				}
 			}
 			p.errs = append(p.errs, expr.CheckPlain(v, path)...)
 			st.Args[a.Name] = expr.Literal{Value: v}

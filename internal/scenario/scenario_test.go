@@ -60,6 +60,7 @@ func TestLoadErrors(t *testing.T) {
 		{"missing arg", `{"steps":[{"id":"s","op":"file.read","args":{}}]}`, "/steps/0/args", "path がありません", true},
 		{"unknown arg", `{"steps":[{"id":"s","op":"file.exists","args":{"path":"a","x":1}}]}`, "/steps/0/args/x", "知らないキー", true},
 		{"literal arg", `{"steps":[{"id":"s","op":"file.read","args":{"path":"a","format":"xml"}}]}`, "/steps/0/args/format", "", true},
+		{"literal check", `{"steps":[{"id":"s","op":"llm","args":{"prompt":"p","schema":{"type":1}}}]}`, "/steps/0/args/schema", "JSON Schema として読めません", false},
 		{"literal is not expr", `{"steps":[{"id":"s","op":"file.read","args":{"path":"a","format":{"$ref":"x"}}}]}`, "/steps/0/args/format", "", true},
 		{"secret outside fill", `{"steps":[{"id":"s","op":"file.write","args":{"path":"a","content":{"$secret":"pw"}}}]}`, "/steps/0/args/content/$secret", "$secret", true},
 		{"bad expr", `{"steps":[{"id":"s","fail":{"$eq":[1]}}]}`, "/steps/0/fail/$eq", "2 個", true},
