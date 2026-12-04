@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/macrat/agentic-andy/internal/expr"
 	"github.com/macrat/agentic-andy/internal/fakeai"
 	"github.com/macrat/agentic-andy/internal/op"
 	"github.com/macrat/agentic-andy/internal/secrets"
@@ -48,12 +50,15 @@ type target struct {
 	header   string
 }
 
-// providers は API の種類ごとの target。
+// key は、保管庫の api-key を API キーにする設定。
+var key = op.Value{V: expr.Secret{Name: "api-key"}}
+
+// providers は API の種類ごとの target。API キーは key。
 func providers(s *server) map[string]target {
 	return map[string]target{
-		"anthropic": {Provider{Type: "anthropic", BaseURL: s.URL}, "X-Api-Key"},
-		"openai":    {Provider{Type: "openai", BaseURL: s.URL + "/v1"}, "Authorization"},
-		"google":    {Provider{Type: "google", BaseURL: s.URL}, "X-Goog-Api-Key"},
+		"anthropic": {Provider{Type: "anthropic", BaseURL: s.URL, APIKey: key}, "X-Api-Key"},
+		"openai":    {Provider{Type: "openai", BaseURL: s.URL + "/v1", APIKey: key}, "Authorization"},
+		"google":    {Provider{Type: "google", BaseURL: s.URL, APIKey: key}, "X-Goog-Api-Key"},
 	}
 }
 
@@ -86,7 +91,7 @@ func run(e *op.Env, name string, args map[string]any) (any, error) {
 	c := &op.Call{Args: args, Env: e}
 	v, err := spec.Run(context.Background(), c)
 	if err != nil {
-		err = c.Redact(err)
+		err = e.Redact(err)
 	}
 	return v, err
 }
@@ -149,13 +154,22 @@ func TestGenerateFailsWhenTruncated(t *testing.T) {
 	}
 }
 
-func TestGenerateSendsNoKeyWithoutSecret(t *testing.T) {
+func TestGenerateKeyIsBoundToOrigin(t *testing.T) {
+	t.Parallel()
+	s := serve(t, fakeai.AI{})
+	e := env(t, with(providers(s)["openai"].provider), map[string]string{"https://other.example": "test-key"})
+	if _, err := run(e, "llm", map[string]any{"prompt": "p"}); !errors.Is(err, secrets.ErrNotFound) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestGenerateSendsNoKeyWithoutSetting(t *testing.T) {
 	t.Parallel()
 	s := serve(t, fakeai.AI{})
 	for name, p := range providers(s) {
 		t.Run(name, func(t *testing.T) {
-			// 別のオリジンに登録したキーは使わない。
-			e := env(t, with(p.provider), map[string]string{"https://other.example": "test-key"})
+			p.provider.APIKey = op.Value{}
+			e := env(t, with(p.provider), nil)
 			_, err := run(e, "llm", map[string]any{"prompt": "p"})
 			if name == "google" {
 				if err == nil || !strings.Contains(err.Error(), "API キーが要ります") {
@@ -181,11 +195,10 @@ func TestGenerateIgnoresEnvironment(t *testing.T) {
 	}
 	s := serve(t, fakeai.AI{})
 	for name, p := range providers(s) {
-		keys := map[string]string{}
-		if name == "google" {
-			keys[s.URL] = "test-key"
+		if name != "google" {
+			p.provider.APIKey = op.Value{}
 		}
-		e := env(t, with(p.provider), keys)
+		e := env(t, with(p.provider), map[string]string{s.URL: "test-key"})
 		if _, err := run(e, "llm", map[string]any{"prompt": "p"}); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -223,7 +236,7 @@ func TestGenerateRedactsKeyInErrors(t *testing.T) {
 		http.Error(w, `{"error":{"message":"bad key `+r.Header.Get("X-Api-Key")+`"}}`, http.StatusBadRequest)
 	}))
 	t.Cleanup(echo.Close)
-	e := env(t, with(Provider{Type: "anthropic", BaseURL: echo.URL}), map[string]string{echo.URL: "secret-key"})
+	e := env(t, with(Provider{Type: "anthropic", BaseURL: echo.URL, APIKey: key}), map[string]string{echo.URL: "secret-key"})
 	_, err := run(e, "llm", map[string]any{"prompt": "p"})
 	if err == nil || strings.Contains(err.Error(), "secret-key") || !strings.Contains(err.Error(), "***") {
 		t.Errorf("err = %v", err)
@@ -248,7 +261,7 @@ func TestJev(t *testing.T) {
 		}
 		return 1
 	}})
-	e := env(t, Settings{Jev: Jev{BaseURL: s.URL + "/v1"}}, map[string]string{s.URL: "jev-key"})
+	e := env(t, Settings{Jev: Jev{BaseURL: s.URL + "/v1", APIKey: key}}, map[string]string{s.URL: "jev-key"})
 	got, err := run(e, "jev", map[string]any{"state": 42.0, "questions": map[string]any{
 		"is_bug": map[string]any{"type": "boolean", "instructions": "不具合か"},
 		"team":   map[string]any{"type": "choice", "instructions": "担当", "criteria": map[string]any{"payments": "決済", "account": "アカウント"}},
@@ -314,7 +327,9 @@ func TestSettingsSchema(t *testing.T) {
 	t.Parallel()
 	for raw, ok := range map[string]bool{
 		`{"model":"local/qwen3:8b","providers":{"local":{"type":"openai","baseURL":"http://localhost:11434/v1","maxTokens":4096}},` +
-			`"jev":{"baseURL":"https://openrouter.ai/api/v1","model":"typesafe/jev-1.13"}}`: true,
+			`"jev":{"baseURL":"https://openrouter.ai/api/v1","model":"typesafe/jev-1.13","apiKey":{"$secret":"openrouter"}}}`: true,
+		`{"providers":{"anthropic":{"type":"anthropic","apiKey":{"$secret":"anthropic"}}}}`: true,
+		`{"providers":{"anthropic":{"type":"anthropic","apiKey":"sk-plain"}}}`:              false,
 		`{}`: true,
 		`{"providers":{"local":{"baseURL":"http://localhost:11434/v1"}}}`:       false,
 		`{"providers":{"local":{"type":"ollama"}}}`:                             false,

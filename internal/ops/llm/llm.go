@@ -13,7 +13,6 @@ import (
 	"github.com/macrat/agentic-andy/internal/expr"
 	"github.com/macrat/agentic-andy/internal/op"
 	"github.com/macrat/agentic-andy/internal/schema"
-	"github.com/macrat/agentic-andy/internal/secrets"
 )
 
 var modelID = map[string]any{"type": "string", "pattern": "^[a-z0-9-]+/.+$"}
@@ -21,12 +20,10 @@ var modelID = map[string]any{"type": "string", "pattern": "^[a-z0-9-]+/.+$"}
 var baseURL = map[string]any{"type": "string", "pattern": "^https?://"}
 
 // Settings は設定の節 llm。
-//
-// API キーは、接続先のオリジンに api-key という名前で登録した秘密情報を使う。なければ送らない。
 type Settings struct {
 	// Model は、シナリオで model を省いたときに使うモデル。
 	Model string `json:"model"`
-	// Providers は `プロバイダ/モデル名` のプロバイダ。anthropic・openai・google は書かなくても公式の接続先で使える。
+	// Providers は `プロバイダ/モデル名` のプロバイダ。
 	Providers map[string]Provider `json:"providers"`
 	Jev       Jev                 `json:"jev"`
 }
@@ -39,12 +36,16 @@ type Provider struct {
 	BaseURL string `json:"baseURL"`
 	// MaxTokens は出力の上限。省くと Anthropic は 16384、ほかは API の既定値。
 	MaxTokens int64 `json:"maxTokens"`
+	// APIKey は API キーの秘密情報。BaseURL のオリジンで引く。省くと送らない。
+	APIKey op.Value `json:"apiKey,omitzero"`
 }
 
 // Jev は TypeSafe AI の System One の接続先。
 type Jev struct {
 	BaseURL string `json:"baseURL"`
 	Model   string `json:"model"`
+	// APIKey は API キーの秘密情報。BaseURL のオリジンで引く。省くと送らない。
+	APIKey op.Value `json:"apiKey,omitzero"`
 }
 
 var question = map[string]any{
@@ -95,12 +96,13 @@ var Family = op.Family{
 						"type":      map[string]any{"enum": slices.Sorted(maps.Keys(apis))},
 						"baseURL":   baseURL,
 						"maxTokens": map[string]any{"type": "integer", "minimum": 1},
+						"apiKey":    op.SecretSchema,
 					},
 				},
 			},
 			"jev": map[string]any{
 				"type": "object", "additionalProperties": false,
-				"properties": map[string]any{"baseURL": baseURL, "model": op.NonEmptyString},
+				"properties": map[string]any{"baseURL": baseURL, "model": op.NonEmptyString, "apiKey": op.SecretSchema},
 			},
 		},
 	},
@@ -142,18 +144,12 @@ func load(env *op.Env) (Settings, error) {
 	if err != nil {
 		return settings, err
 	}
-	providers := map[string]Provider{}
-	for name := range apis {
-		providers[name] = Provider{Type: name}
-	}
-	maps.Copy(providers, settings.Providers)
-	for name, p := range providers {
+	for name, p := range settings.Providers {
 		if p.BaseURL == "" {
 			p.BaseURL = apis[p.Type].baseURL
-			providers[name] = p
+			settings.Providers[name] = p
 		}
 	}
-	settings.Providers = providers
 	if settings.Jev.BaseURL == "" {
 		settings.Jev.BaseURL = "https://api.typesafe.ai/v1"
 	}
@@ -187,7 +183,7 @@ func generate(ctx context.Context, c *op.Call) (any, error) {
 			return nil, err
 		}
 	}
-	key, err := apiKey(ctx, c, p.BaseURL)
+	key, err := apiKey(ctx, c.Env, p.APIKey, p.BaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -230,7 +226,7 @@ func judge(ctx context.Context, c *op.Call) (any, error) {
 		return nil, err
 	}
 	jev := settings.Jev
-	key, err := apiKey(ctx, c, jev.BaseURL)
+	key, err := apiKey(ctx, c.Env, jev.APIKey, jev.BaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -248,11 +244,10 @@ func judge(ctx context.Context, c *op.Call) (any, error) {
 	return map[string]any{"answers": answers}, nil
 }
 
-// apiKey は接続先のオリジンに登録した API キー。なければ空。
-func apiKey(ctx context.Context, c *op.Call, baseURL string) (string, error) {
-	key, err := c.Secret(ctx, baseURL, "api-key")
-	if errors.Is(err, secrets.ErrNotFound) {
+// apiKey は、設定の API キーを接続先のオリジンで引く。書いていなければ空。
+func apiKey(ctx context.Context, env *op.Env, key op.Value, baseURL string) (string, error) {
+	if key.V == nil {
 		return "", nil
 	}
-	return key, err
+	return env.Reveal(ctx, key.V, baseURL)
 }

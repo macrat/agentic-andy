@@ -228,10 +228,9 @@ func (r *Runner) op(ctx context.Context, s *scenario.OpStep, scope expr.Scope, k
 			return nil, err
 		}
 		r.emit(Event{Type: "start", Key: key, Path: s.Path})
-		call := &op.Call{Args: args, Env: r.Env}
-		out, err := s.Spec.Run(ctx, call)
+		out, err := s.Spec.Run(ctx, &op.Call{Args: args, Env: r.Env})
 		if err != nil {
-			return nil, call.Redact(err)
+			return nil, r.Env.Redact(err)
 		}
 		return out, nil
 	})

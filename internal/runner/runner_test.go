@@ -58,7 +58,7 @@ func newFixture() *fixture {
 			return c.Args["value"], nil
 		}},
 		{Name: "t.login", Args: []*op.Arg{{Name: "fill", Kind: op.Fill}}, Run: func(ctx context.Context, c *op.Call) (any, error) {
-			pw, err := c.Reveal(ctx, c.Args["fill"].(map[string]any)["pw"], "https://a.example")
+			pw, err := c.Env.Reveal(ctx, c.Args["fill"].(map[string]any)["pw"], "https://a.example")
 			if err != nil {
 				return nil, err
 			}
