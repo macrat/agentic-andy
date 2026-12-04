@@ -162,7 +162,7 @@ export const ops = {
     output: "一致したパスの配列",
   },
   "file.exists": { args: { path: Expr }, output: "true か false" },
-  "pdf.text": { args: { path: Expr }, output: "PDF のテキスト" },
+  "pdf.text": { args: { path: Expr }, output: "ページごとの文字列の配列" },
   "browser.open": { args: { url: Expr }, output: "null" },
   "browser.click": {
     args: {

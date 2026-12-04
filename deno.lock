@@ -9,6 +9,7 @@
     "jsr:@std/internal@^1.0.14": "1.0.14",
     "jsr:@std/path@1": "1.1.6",
     "jsr:@std/streams@^1.0.9": "1.2.0",
+    "npm:unpdf@^2.2.3": "2.2.3",
     "npm:zod@4": "4.6.7"
   },
   "jsr": {
@@ -47,6 +48,9 @@
     }
   },
   "npm": {
+    "unpdf@2.2.3": {
+      "integrity": "sha512-fDdQW4Wh+fYow4W0/Cid+Hh4ql1hw3RxhpwXCVHrDzwOpcptqww5QejjssClz7l/srO1S8ObdYswXQbtg+bjbg=="
+    },
     "zod@4.6.7": {
       "integrity": "sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg=="
     }
@@ -57,6 +61,7 @@
       "jsr:@std/csv@1",
       "jsr:@std/encoding@1",
       "jsr:@std/path@1",
+      "npm:unpdf@^2.2.3",
       "npm:zod@4"
     ]
   }
