@@ -335,6 +335,9 @@ export const Scenario = z.strictObject({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/).describe(
     "小文字・数字・ハイフン",
   ),
+  schedule: z.string().optional().describe(
+    "起動する日時。cron 式(UTC)",
+  ),
   origins: z.array(z.url()).optional().describe(
     "ブラウザで開けるオリジン(例: https://example.com)。ブラウザ操作を使うなら必須",
   ),
