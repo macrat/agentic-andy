@@ -37,6 +37,8 @@ var ValueSchema = map[string]any{"anyOf": []any{map[string]any{"type": "string"}
 // Value は設定に書く値。文字列か、`{"$secret": 名前}` を読んだ expr.Secret。Env.Reveal で文字列にする。
 type Value struct{ V any }
 
+func (v Value) MarshalJSON() ([]byte, error) { return json.Marshal(v.V) }
+
 func (v *Value) UnmarshalJSON(data []byte) error {
 	var text string
 	if err := json.Unmarshal(data, &text); err == nil {
@@ -74,6 +76,8 @@ type Arg struct {
 	Description string
 	// Schema は値の JSON Schema。Fill では各値(秘密情報を除く)の JSON Schema。
 	Schema map[string]any
+	// Check は Literal の値を、Schema では書けない決まりで読み込むときに確かめる。
+	Check func(v any) error
 
 	once     sync.Once
 	compiled *schema.Schema
