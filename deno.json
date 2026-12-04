@@ -2,6 +2,9 @@
   "unstable": [
     "cron"
   ],
+  "exclude": [
+    "frontend"
+  ],
   "imports": {
     "@ai-sdk/anthropic": "npm:@ai-sdk/anthropic@^4",
     "@ai-sdk/google": "npm:@ai-sdk/google@^4",
