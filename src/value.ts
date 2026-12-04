@@ -15,8 +15,7 @@ const operators: Record<string, (arg: any) => unknown> = {
   $gte: ([a, b]) => comparable(a, b) >= comparable(b, a),
   $not: (x) => !boolean(x),
   $add: (xs: unknown[]) => xs.reduce<number>((a, x) => a + number(x), 0),
-  $concat: (xs: unknown[]) =>
-    xs.map((x) => typeof x === "string" ? x : JSON.stringify(x)).join(""),
+  $concat: (xs: unknown[]) => xs.map(text).join(""),
   $join: ([xs, separator]) => array(xs).join(String(separator)),
   $flatten: (xs: unknown[]) => xs.flatMap(array),
   $at: ([xs, i]) => array(xs)[number(i)] ?? null,
@@ -105,4 +104,9 @@ function lookup(scope: Scope, path: string): unknown {
     }
     return (value as Record<string, unknown>)[key];
   }, scope[head]);
+}
+
+/** 文字列はそのまま、それ以外は JSON にする。 */
+export function text(value: unknown): string {
+  return typeof value === "string" ? value : JSON.stringify(value);
 }

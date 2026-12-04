@@ -8,21 +8,21 @@ import {
   SEPARATOR,
 } from "@std/path";
 import { parse } from "@std/csv";
+import { text } from "../value.ts";
 import type { Op } from "./op.ts";
 
 export const fileOps: Record<string, Op> = {
   "file.read": async ({ path, format }, { workdir }) => {
-    const text = await Deno.readTextFile(await inside(workdir, String(path)));
-    if (format === "json") return JSON.parse(text);
-    if (format === "csv") return parse(text, { skipFirstRow: true });
-    return text;
+    const raw = await Deno.readTextFile(await inside(workdir, String(path)));
+    if (format === "json") return JSON.parse(raw);
+    if (format === "csv") return parse(raw, { skipFirstRow: true });
+    return raw;
   },
   "file.write": async ({ path, content, append }, { workdir }) => {
     const target = await inside(workdir, String(path));
-    const text = typeof content === "string"
-      ? content
-      : JSON.stringify(content);
-    await Deno.writeTextFile(target, text, { append: append === true });
+    await Deno.writeTextFile(target, text(content), {
+      append: append === true,
+    });
   },
 };
 
