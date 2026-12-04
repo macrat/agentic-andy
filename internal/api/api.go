@@ -134,6 +134,10 @@ func New(s *service.Service, log *slog.Logger) http.Handler {
 		}
 		return noContent(w, s.ResolveEffect(r.Context(), r.PathValue("id"), body.Key, *body.Done))
 	})
+	route("GET /api/secrets", func(w http.ResponseWriter, r *http.Request) error {
+		v, err := s.Secrets(r.Context())
+		return ok(w, v, err)
+	})
 	route("PUT /api/secrets", func(w http.ResponseWriter, r *http.Request) error {
 		var body secretBody
 		if err := read(r, &body); err != nil {

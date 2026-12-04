@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -364,6 +365,30 @@ func TestSettings(t *testing.T) {
 	e.do("GET", "/api/settings", "", &got)
 	if got["test"].(map[string]any)["n"] != 1.0 {
 		t.Errorf("settings = %v", got)
+	}
+}
+
+func TestSecretsListNamesOnly(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	e.do("PUT", "/api/secrets", `{"origin":"https://B.example.com/login","name":"password","value":"x"}`, nil)
+	e.do("PUT", "/api/secrets", `{"origin":"https://a.example.com","name":"user","value":"y"}`, nil)
+	e.do("PUT", "/api/secrets", `{"origin":"https://a.example.com","name":"user","value":"z"}`, nil)
+	var got []map[string]any
+	e.do("GET", "/api/secrets", "", &got)
+	want := []map[string]any{
+		{"origin": "https://a.example.com", "name": "user"},
+		{"origin": "https://b.example.com", "name": "password"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("secrets = %v", got)
+	}
+	if code := e.do("DELETE", "/api/secrets", `{"origin":"https://a.example.com","name":"user"}`, nil); code != 204 {
+		t.Errorf("delete: %d", code)
+	}
+	e.do("GET", "/api/secrets", "", &got)
+	if !reflect.DeepEqual(got, want[1:]) {
+		t.Errorf("after delete = %v", got)
 	}
 }
 

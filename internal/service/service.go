@@ -719,20 +719,33 @@ func (s *Service) ResolveEffect(ctx context.Context, id, key string, done bool) 
 	return err
 }
 
-// SetSecret は秘密情報を、入力先のオリジンと名前で保管庫に置く。
+// SetSecret は秘密情報を、入力先のオリジンと名前で保管庫に置き、登録したことを覚える。
 func (s *Service) SetSecret(ctx context.Context, rawOrigin, name, value string) error {
-	if _, err := origin.Of(rawOrigin); err != nil {
+	o, err := origin.Of(rawOrigin)
+	if err != nil {
 		return diag.List{{Path: "/origin", Message: err.Error()}}
 	}
-	return s.secrets.Set(ctx, rawOrigin, name, value)
+	if err := s.secrets.Set(ctx, o, name, value); err != nil {
+		return err
+	}
+	return s.store.AddSecretName(ctx, store.SecretName{Origin: o, Name: name})
 }
 
-// DeleteSecret は秘密情報を消す。
+// DeleteSecret は秘密情報を消し、登録したことを忘れる。
 func (s *Service) DeleteSecret(ctx context.Context, rawOrigin, name string) error {
-	if _, err := origin.Of(rawOrigin); err != nil {
+	o, err := origin.Of(rawOrigin)
+	if err != nil {
 		return diag.List{{Path: "/origin", Message: err.Error()}}
 	}
-	return s.secrets.Delete(ctx, rawOrigin, name)
+	if err := s.secrets.Delete(ctx, o, name); err != nil {
+		return err
+	}
+	return s.store.DeleteSecretName(ctx, store.SecretName{Origin: o, Name: name})
+}
+
+// Secrets は登録した秘密情報のオリジンと名前を返す。値は返さない。
+func (s *Service) Secrets(ctx context.Context) ([]store.SecretName, error) {
+	return s.store.SecretNames(ctx)
 }
 
 // Settings は設定を返す。
