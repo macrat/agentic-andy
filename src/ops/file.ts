@@ -19,7 +19,7 @@ export const fileOps: Record<string, Op> = {
 };
 
 /** シンボリックリンクを辿った先が作業フォルダの中にあるときだけ、その実パスを返す。 */
-async function inside(workdir: string, path: string): Promise<string> {
+export async function inside(workdir: string, path: string): Promise<string> {
   const root = await Deno.realPath(workdir);
   const real = await realPath(resolve(root, path));
   const rel = relative(root, real);
