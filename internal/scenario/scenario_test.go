@@ -63,6 +63,9 @@ func TestLoadErrors(t *testing.T) {
 		{"literal check", `{"steps":[{"id":"s","op":"llm","args":{"prompt":"p","schema":{"type":1}}}]}`, "/steps/0/args/schema", "JSON Schema として読めません", false},
 		{"literal is not expr", `{"steps":[{"id":"s","op":"file.read","args":{"path":"a","format":{"$ref":"x"}}}]}`, "/steps/0/args/format", "", true},
 		{"secret outside fill", `{"steps":[{"id":"s","op":"file.write","args":{"path":"a","content":{"$secret":"pw"}}}]}`, "/steps/0/args/content/$secret", "$secret", true},
+		{"fill is list", `{"origins":["https://a.example"],"steps":[{"id":"s","op":"browser.click","args":{"selector":"b","fill":{"#a":"x"}}}]}`, "/steps/0/args/fill", "配列ではありません", true},
+		{"fill needs selector", `{"origins":["https://a.example"],"steps":[{"id":"s","op":"browser.click","args":{"selector":"b","fill":[{"value":"x"}]}}]}`, "/steps/0/args/fill/0", "selector がありません", true},
+		{"fill unknown key", `{"origins":["https://a.example"],"steps":[{"id":"s","op":"browser.click","args":{"selector":"b","fill":[{"selector":"#a","value":"x","x":1}]}}]}`, "/steps/0/args/fill/0/x", "知らないキー", true},
 		{"bad expr", `{"steps":[{"id":"s","fail":{"$eq":[1]}}]}`, "/steps/0/fail/$eq", "2 個", true},
 		{"wait", `{"steps":[{"id":"s","wait":"3 days"}]}`, "/steps/0/wait", "ISO 8601", false},
 		{"concurrency", `{"steps":[{"id":"s","foreach":[],"as":"x","concurrency":0,"steps":[]}]}`, "/steps/0/concurrency", "1 以上", true},
@@ -157,7 +160,7 @@ func TestFlows(t *testing.T) {
 		]}},
 		"steps": [
 			{"id": "page", "op": "browser.open", "args": {"url": "https://a.example/"}},
-			{"id": "login", "op": "browser.click", "args": {"selector": "b", "fill": {"#pw": {"$secret": "pw"}}}},
+			{"id": "login", "op": "browser.click", "args": {"selector": "b", "fill": [{"selector": "#pw", "value": {"$secret": "pw"}}]}},
 			{"id": "title", "op": "browser.read", "args": {"selector": "h1"}},
 			{"id": "ok", "if": {"$ne": [{"$ref": "title"}, ""]}, "then": {"steps": [
 				{"id": "c", "call": "send", "args": {"body": {"$ref": "to"}}}
