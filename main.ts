@@ -1,3 +1,4 @@
+import { promptSecret } from "@std/cli/prompt-secret";
 import { z } from "zod";
 import { parse } from "./src/check.ts";
 import { flows } from "./src/flows.ts";
@@ -6,15 +7,22 @@ import { ops } from "./src/ops/mod.ts";
 import { pathSegment } from "./src/path_segment.ts";
 import { run } from "./src/runner.ts";
 import { Scenario } from "./src/scenario.ts";
-import { secretsFromFile } from "./src/secrets.ts";
+import { keyring, saveSecret } from "./src/secrets.ts";
 
-const usage = "usage: main.ts schema | (run|flows) <scenario.json> [run-id]";
+const usage =
+  "usage: main.ts schema | secret <name> | (run|flows) <scenario.json> [run-id]";
 const [command, path, runId = crypto.randomUUID()] = Deno.args;
 if (command === "schema") {
   console.log(JSON.stringify(z.toJSONSchema(Scenario), null, 2));
   Deno.exit();
 }
 if (!path) throw new Error(usage);
+if (command === "secret") {
+  const value = promptSecret(`${path}: `);
+  if (!value) throw new Error("値が入力されませんでした");
+  await saveSecret(path, value);
+  Deno.exit();
+}
 const parsed = parse(JSON.parse(await Deno.readTextFile(path)));
 if (!("scenario" in parsed)) throw new Error(parsed.errors.join("\n"));
 const { scenario } = parsed;
@@ -28,7 +36,7 @@ if (command === "flows") {
   await run(scenario, {
     ops,
     journal: await openJournal(`data/runs/${pathSegment(runId)}.jsonl`),
-    secrets: secretsFromFile("data/secrets.json"),
+    secrets: keyring,
     workdir,
   });
   console.log(runId);

@@ -1,6 +1,8 @@
 {
   "imports": {
+    "@napi-rs/keyring": "npm:@napi-rs/keyring@^2",
     "@std/assert": "jsr:@std/assert@^1",
+    "@std/cli": "jsr:@std/cli@^1",
     "@std/path": "jsr:@std/path@^1",
     "zod": "npm:zod@^4"
   },
