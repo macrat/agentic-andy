@@ -104,6 +104,9 @@ type Saved = {
   storage: Awaited<ReturnType<BrowserContext["storageState"]>>;
 };
 
+/** 単一の実行ファイルでも動くように、Playwright が落とす Chromium ではなく OS に入っているブラウザを使う。 */
+const channel = Deno.build.os === "windows" ? "msedge" : "chrome";
+
 export function browserSession(
   path: string,
   origins: string[],
@@ -115,7 +118,7 @@ export function browserSession(
       Deno.readTextFile(path).then(JSON.parse, () => undefined) as Promise<
         Saved | undefined
       >,
-      chromium.launch(),
+      chromium.launch({ channel }),
     ]);
     const page = await browser.newPage({ storageState: saved?.storage });
     await page.route("**", (route, request) =>

@@ -26,8 +26,7 @@
     "zod": "npm:zod@^4"
   },
   "tasks": {
-    "browser": "deno run -A npm:playwright install --with-deps chromium",
     "test": "deno test -A",
-    "serve": "deno run --allow-read --allow-write --allow-net --allow-env --allow-run --allow-sys main.ts"
+    "serve": "deno run -A main.ts"
   }
 }
