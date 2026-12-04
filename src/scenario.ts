@@ -267,6 +267,9 @@ export const Scenario = z.strictObject({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/).describe(
     "小文字・数字・ハイフン",
   ),
+  schedule: z.string().optional().describe(
+    "起動する日時。cron 式(UTC)",
+  ),
   ...procedure,
   functions: z.record(Name, Procedure).optional().describe(
     "関数。外の名前は見えず、引数で受け取る",

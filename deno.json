@@ -1,10 +1,14 @@
 {
+  "unstable": [
+    "cron"
+  ],
   "imports": {
     "@std/assert": "jsr:@std/assert@^1",
     "@std/path": "jsr:@std/path@^1",
     "zod": "npm:zod@^4"
   },
   "tasks": {
-    "test": "deno test --allow-read --allow-write"
+    "test": "deno test --allow-read --allow-write",
+    "serve": "deno run --allow-read --allow-write main.ts serve"
   }
 }
