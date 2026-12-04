@@ -4,6 +4,7 @@ import { z } from "zod";
 import { parse } from "./src/check.ts";
 import { flows } from "./src/flows.ts";
 import { browserSession } from "./src/ops/browser.ts";
+import { mcpOps, mcpServersFromFile, mcpSession } from "./src/ops/mcp.ts";
 import { ops } from "./src/ops/mod.ts";
 import { pathSegment } from "./src/path_segment.ts";
 import { run } from "./src/runner.ts";
@@ -24,19 +25,20 @@ async function read(path: string): Promise<Scenario> {
 const store = runs("data/runs", async (scenario, journal, id) => {
   const workdir = `data/work/${pathSegment(scenario.name)}`;
   await Deno.mkdir(workdir, { recursive: true });
+  const mcp = mcpSession(await mcpServersFromFile("data/mcp.json"), keyring);
   const browser = browserSession(
     `data/runs/${pathSegment(id)}.browser.json`,
     scenario.origins ?? [],
   );
   try {
     await run(scenario, {
-      ops,
+      ops: { ...ops, ...mcpOps(mcp) },
       journal,
       secrets: keyring,
       context: { workdir, browser },
     });
   } finally {
-    await browser.close();
+    await Promise.all([mcp.close(), browser.close()]);
   }
 });
 

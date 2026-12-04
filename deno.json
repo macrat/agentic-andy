@@ -5,6 +5,7 @@
   "imports": {
     "@ai-sdk/anthropic": "npm:@ai-sdk/anthropic@^4",
     "@ai-sdk/google": "npm:@ai-sdk/google@^4",
+    "@ai-sdk/mcp": "npm:@ai-sdk/mcp@^2",
     "@ai-sdk/openai": "npm:@ai-sdk/openai@^4",
     "@ai-sdk/openai-compatible": "npm:@ai-sdk/openai-compatible@^3",
     "@ai-sdk/typesafe-ai": "npm:@ai-sdk/typesafe-ai@^3",
@@ -14,6 +15,7 @@
     "@std/csv": "jsr:@std/csv@^1",
     "@std/encoding": "jsr:@std/encoding@^1",
     "@std/path": "jsr:@std/path@^1",
+    "@std/streams": "jsr:@std/streams@^1",
     "ai": "npm:ai@^7",
     "playwright": "npm:playwright@1.63.0",
     "unpdf": "npm:unpdf@^2.2.3",
