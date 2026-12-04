@@ -1,6 +1,5 @@
-import type { Expr, Procedure, Scenario, Step } from "./scenario.ts";
-import { blocks } from "./scenario.ts";
-import { refsIn } from "./value.ts";
+import { blocks, type OpStep, type Scenario, type Step } from "./scenario.ts";
+import { refsIn, secretsIn } from "./value.ts";
 
 /**
  * 承認画面に出す、どの操作がどこへ、どこから来たデータを渡すかの一覧。
@@ -12,96 +11,88 @@ export type Flow = { step: string; to: string; from: string[] };
 type Env = Map<string, Set<string>>;
 
 export function flows(scenario: Scenario): Flow[] {
-  const found = new Map<string, Set<string>>();
+  const found = new Map<
+    string,
+    { step: string; to: string; from: Set<string> }
+  >();
+
+  const walk = (
+    steps: Step[],
+    env: Env,
+    context: Set<string>,
+    prefix: string,
+  ) => {
+    const from = (value: unknown, e = env) => {
+      const sources = new Set(context);
+      for (const name of refsIn(value)) {
+        e.get(name)?.forEach((s) => sources.add(s));
+      }
+      for (const name of secretsIn(value)) sources.add(`secret:${name}`);
+      return sources;
+    };
+    for (const step of steps) {
+      const id = prefix + step.id;
+      if ("op" in step) {
+        const sources = from(step.args);
+        const to = destination(step);
+        const flow = found.get(id + to) ??
+          found.set(id + to, { step: id, to, from: new Set() }).get(id + to)!;
+        sources.forEach((s) => flow.from.add(s));
+        env.set(step.id, sources.add(`${step.op}:${id}`));
+      } else if ("if" in step) {
+        const c = from(step.if);
+        const e = new Map(env);
+        for (const block of blocks(step)) {
+          const branch = new Map(env);
+          walk(block, branch, c, prefix);
+          branch.forEach((sources, name) => e.set(name, sources));
+        }
+        env.set(step.id, from(step.output, e).union(c));
+      } else if ("foreach" in step) {
+        const items = from(step.foreach);
+        const e = new Map(env).set(step.as, items);
+        walk(step.steps, e, items, prefix);
+        env.set(step.id, from(step.output, e).union(items));
+      } else if ("while" in step) {
+        // 状態の出どころが増えなくなるまで繰り返す
+        let state = from(step.state);
+        for (let size = -1; size !== state.size;) {
+          size = state.size;
+          const e = new Map(env).set(step.as, state);
+          const c = from(step.while, e).union(state);
+          walk(step.steps, e, c, prefix);
+          state = from(step.next, e).union(c);
+        }
+        env.set(step.id, state);
+      } else if ("call" in step) {
+        const fn = scenario.functions?.[step.call];
+        if (!fn) continue;
+        const e: Env = new Map(
+          Object.entries(step.args ?? {}).map(([k, v]) => [k, from(v)]),
+        );
+        walk(fn.steps, e, context, `${id}.`);
+        env.set(step.id, from(fn.output, e));
+      } else if ("try" in step) {
+        const e = new Map(env);
+        walk(step.try, e, context, prefix);
+        // エラーメッセージには try の中で読んだどの値も入りうる
+        env.set(step.id, from([step.try, step.output], e));
+      }
+    }
+  };
+
   const env: Env = new Map(
     Object.keys(scenario.params ?? {}).map((p) => [p, new Set([`param:${p}`])]),
   );
-  walk(scenario.steps, env, new Set(), "", scenario, found);
-  return [...found].map(([key, from]) => {
-    const [step, to] = JSON.parse(key);
-    return { step, to, from: [...from].sort() };
-  });
-}
-
-function walk(
-  steps: Step[],
-  env: Env,
-  context: Set<string>,
-  prefix: string,
-  scenario: Scenario,
-  found: Map<string, Set<string>>,
-): void {
-  const from = (expr: Expr | undefined, e = env) =>
-    union(
-      context,
-      ...refsIn(expr).map((ref) =>
-        ref.startsWith("$secret:")
-          ? new Set([`secret:${ref.slice(8)}`])
-          : e.get(ref.split(".")[0]) ?? new Set<string>()
-      ),
-    );
-  const inner = (block: Step[], e: Env, c: Set<string>) =>
-    walk(block, e, c, prefix, scenario, found);
-
-  for (const step of steps) {
-    const id = prefix + step.id;
-    if ("op" in step) {
-      const sources = from(step.args);
-      const key = JSON.stringify([id, destination(step)]);
-      found.set(key, union(found.get(key) ?? new Set(), sources));
-      env.set(step.id, union(sources, new Set([`${step.op}:${id}`])));
-    } else if ("if" in step) {
-      const c = from(step.if);
-      const e = new Map(env);
-      for (const block of blocks(step)) {
-        const branch = new Map(env);
-        inner(block, branch, c);
-        branch.forEach((sources, name) => e.set(name, sources));
-      }
-      env.set(step.id, union(c, from(step.output, e)));
-    } else if ("foreach" in step) {
-      const items = from(step.foreach);
-      const e = new Map(env).set(step.as, items);
-      inner(step.steps, e, items);
-      env.set(step.id, union(items, from(step.output, e)));
-    } else if ("while" in step) {
-      let state = from(step.state);
-      for (let size = -1; size !== state.size;) {
-        size = state.size;
-        const e = new Map(env).set(step.as, state);
-        const c = union(state, from(step.while, e));
-        inner(step.steps, e, c);
-        state = union(c, from(step.next, e));
-      }
-      env.set(step.id, state);
-    } else if ("call" in step) {
-      const fn: Procedure | undefined = scenario.functions?.[step.call];
-      if (!fn) continue;
-      const e: Env = new Map(
-        Object.entries(step.args ?? {}).map(([k, v]) => [k, from(v)]),
-      );
-      walk(fn.steps, e, context, `${id}.`, scenario, found);
-      env.set(step.id, union(context, from(fn.output, e)));
-    } else if ("try" in step) {
-      const e = new Map(env);
-      inner(step.try, e, context);
-      // エラーメッセージには try の中で読んだどの値も入りうる
-      const error = from(step.try as unknown as Expr, e);
-      env.set(step.id, union(error, from(step.output, e)));
-    }
-  }
+  walk(scenario.steps, env, new Set(), "");
+  return [...found.values()].map((f) => ({ ...f, from: [...f.from].sort() }));
 }
 
 /** 操作の送り先。静的に決まる部分を添える。 */
-function destination(step: Step & { op: string }): string {
-  const { args } = step as { args: Record<string, unknown> };
-  if (step.op === "mcp") return `mcp:${args.server}/${args.tool}`;
-  if (step.op === "browser.open" && typeof args.url === "string") {
+function destination({ op, args }: OpStep): string {
+  if (op === "mcp") return `mcp:${args.server}/${args.tool}`;
+  if (op === "browser.open" && typeof args.url === "string") {
     return `browser.open:${args.url}`;
   }
-  return step.op;
-}
-
-function union(...sets: Set<string>[]): Set<string> {
-  return new Set(sets.flatMap((s) => [...s]));
+  return op;
 }

@@ -6,7 +6,8 @@
     "@std/encoding": "jsr:@std/encoding@^1",
     "@std/csv": "jsr:@std/csv@^1",
     "@std/streams": "jsr:@std/streams@^1",
-    "@ai-sdk/mcp": "npm:@ai-sdk/mcp@^2"
+    "@ai-sdk/mcp": "npm:@ai-sdk/mcp@^2",
+    "unpdf": "npm:unpdf@^2.2.3"
   },
   "tasks": {
     "test": "deno test --allow-read --allow-write --allow-run --allow-env"

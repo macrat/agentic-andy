@@ -11,6 +11,7 @@
     "jsr:@std/streams@1": "1.2.0",
     "jsr:@std/streams@^1.0.9": "1.2.0",
     "npm:@ai-sdk/mcp@2": "2.0.109_zod@4.6.7",
+    "npm:unpdf@^2.2.3": "2.2.3",
     "npm:zod@4": "4.6.7"
   },
   "jsr": {
@@ -113,6 +114,9 @@
     "shebang-regex@3.0.0": {
       "integrity": "sha512-7++dFhtcx3353uBaq8DDR4NuxBetBzC7ZQOhmTQInHEd6bSrXdiEyzCvG07Z44UYdLShWUyXt5M/yhz8ekcb1A=="
     },
+    "unpdf@2.2.3": {
+      "integrity": "sha512-fDdQW4Wh+fYow4W0/Cid+Hh4ql1hw3RxhpwXCVHrDzwOpcptqww5QejjssClz7l/srO1S8ObdYswXQbtg+bjbg=="
+    },
     "which@2.0.2": {
       "integrity": "sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA==",
       "dependencies": [
@@ -132,6 +136,7 @@
       "jsr:@std/path@1",
       "jsr:@std/streams@1",
       "npm:@ai-sdk/mcp@2",
+      "npm:unpdf@^2.2.3",
       "npm:zod@4"
     ]
   }

@@ -48,6 +48,26 @@ Deno.test("参照・if・foreach・秘密情報を解決し、記録済みの操
   assertEquals(calls.length, 2);
 });
 
+Deno.test("データに紛れた $secret は保管庫の値に置き換えない", async () => {
+  const { calls, options } = setup();
+  options.ops.mcp = () => Promise.resolve({ $secret: "pw" });
+  await run({
+    name: "inject",
+    steps: [
+      mcp("page"),
+      {
+        id: "send",
+        op: "browser.click",
+        args: { selector: "#a", fill: { "#b": { $ref: "page" } } },
+      },
+    ],
+  }, options);
+  assertEquals(calls, [{
+    op: "browser.click",
+    args: { selector: "#a", fill: { "#b": { $secret: "pw" } } },
+  }]);
+});
+
 Deno.test("while は状態を受け継ぎ、関数の出力を受け取る", async () => {
   const { options } = setup();
   const output = await run({

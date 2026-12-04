@@ -11,7 +11,8 @@ z.config(z.locales.ja());
  */
 
 /** ステップ ID・引数・要素の名前。同じシナリオ(関数)の中で重ならない。 */
-const Name = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
+const name = "[A-Za-z_][A-Za-z0-9_]*";
+const Name = z.string().regex(new RegExp(`^${name}$`));
 
 const PlainKey = z.string().regex(/^[^$]/);
 const plainKeyError = {
@@ -65,7 +66,7 @@ export const Expr: z.ZodType<Expr> = z.lazy(() =>
     z.array(Expr),
     operator(
       "$ref",
-      z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*(\.[^.$]+)*$/),
+      z.string().regex(new RegExp(`^${name}(\\.[^.$]+)*$`)),
       "名前の値。`名前.プロパティ.0` のように中を辿る。ないプロパティはエラー",
     ),
     operator(
@@ -161,7 +162,7 @@ export const ops = {
     output: "一致したパスの配列",
   },
   "file.exists": { args: { path: Expr }, output: "true か false" },
-  "pdf.text": { args: { path: Expr }, output: "PDF のテキスト" },
+  "pdf.text": { args: { path: Expr }, output: "ページごとの文字列の配列" },
   "browser.open": { args: { url: Expr }, output: "null" },
   "browser.click": {
     args: {

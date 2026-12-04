@@ -1,5 +1,5 @@
 import { assertEquals, assertThrows } from "@std/assert";
-import { evaluate, refsIn } from "./value.ts";
+import { evaluate, refsIn, secretsIn } from "./value.ts";
 
 Deno.test("参照と演算を入れ子の中まで評価する", () => {
   const scope = { row: { name: "a", n: 2 }, list: [1] };
@@ -48,9 +48,8 @@ Deno.test("型の合わない演算と未定義の参照はエラーにする", 
   assertThrows(() => evaluate({ $not: 1 }, {}));
 });
 
-Deno.test("値が読む参照と秘密情報を挙げる", () => {
-  assertEquals(refsIn({ a: { $ref: "x.y" }, b: [{ $secret: "s" }, 1] }), [
-    "x.y",
-    "$secret:s",
-  ]);
+Deno.test("値が読む名前と秘密情報を挙げる", () => {
+  const value = { a: { $ref: "x.y" }, b: [{ $secret: "s" }, 1] };
+  assertEquals(refsIn(value), ["x"]);
+  assertEquals(secretsIn(value), ["s"]);
 });
