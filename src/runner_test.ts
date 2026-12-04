@@ -1,6 +1,6 @@
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { memoryJournal } from "./journal.ts";
-import type { Op, OpContext } from "./ops/op.ts";
+import type { Op, OpContext, SecretInput } from "./ops/op.ts";
 import { deadline, run } from "./runner.ts";
 import type { Scenario } from "./scenario.ts";
 
@@ -42,7 +42,7 @@ Deno.test("参照・if・foreach・秘密情報を解決し、記録済みの操
   assertEquals(calls.filter((c) => c.op === "browser.click"), [
     {
       op: "browser.click",
-      args: { selector: "a", fill: { "#pw": "pw-value" } },
+      args: { selector: "a", fill: { "#pw": "pw@https://a.example" } },
     },
   ]);
   assertEquals(calls.length, 2);
@@ -68,21 +68,47 @@ Deno.test("データに紛れた $secret は保管庫の値に置き換えない
   }]);
 });
 
-Deno.test("操作のエラーメッセージから秘密情報の値を伏せる", async () => {
-  const { options } = setup();
-  options.ops["browser.click"] = ({ fill }) =>
-    Promise.reject(new Error(`failed: ${JSON.stringify(fill)}`));
-  const error = await assertRejects(() =>
-    run({
-      name: "leak",
-      steps: [{
-        id: "send",
-        op: "browser.click",
-        args: { selector: "#a", fill: { "#pw": { $secret: "pw" } } },
-      }],
-    }, options)
+Deno.test("外に影響が残る操作は、記録の前に止まったら再開時に動かさない", async () => {
+  const { calls, options } = setup();
+  const entries = new Map<string, unknown>();
+  const journal = memoryJournal(entries);
+  const scenario: Scenario = { name: "crash", steps: [mcp("send")] };
+  const crashing = {
+    get: journal.get,
+    put: (key: string, output: unknown) =>
+      key.endsWith("!")
+        ? journal.put(key, output)
+        : Promise.reject(new Error("落ちた")),
+  };
+  await assertRejects(
+    () => run(scenario, { ...options, journal: crashing }),
+    Error,
+    "落ちた",
   );
-  assertEquals((error as Error).message, 'send: failed: {"#pw":"***"}');
+  await assertRejects(
+    () => run(scenario, { ...options, journal }),
+    Error,
+    "send: 前回は動いたかどうか分からないまま止まりました",
+  );
+  assertEquals(calls.length, 1);
+
+  const started = [...entries.keys()].find((k) => k.endsWith("!"))!;
+  await journal.put(started, false);
+  await run(scenario, { ...options, journal });
+  assertEquals(calls.length, 2);
+});
+
+Deno.test("外に影響が残る操作は、エラーで終わったら再開時に動かし直す", async () => {
+  const { calls, options } = setup();
+  const journal = memoryJournal(new Map());
+  const scenario: Scenario = { name: "retry", steps: [mcp("send")] };
+  await assertRejects(
+    () => run(scenario, { ...options, journal, ops: {} }),
+    Error,
+    "未実装の操作です",
+  );
+  await run(scenario, { ...options, journal });
+  assertEquals(calls.length, 1);
 });
 
 Deno.test("while は状態を受け継ぎ、関数の出力を受け取る", async () => {
@@ -194,12 +220,38 @@ Deno.test("日や月の単位の期間も期限にできる", () => {
   assertEquals(deadline("PT1H30M", now), "2026-01-31T01:30:00Z");
 });
 
+Deno.test("操作のエラーメッセージから、引いた秘密情報の値を伏せる", async () => {
+  const { options } = setup();
+  options.ops["browser.click"] = async ({ fill }) => {
+    const input = (fill as Record<string, SecretInput>)["#pw"];
+    throw new Error(`failed: ${await input("https://a.example")}`);
+  };
+  const error = await assertRejects(() =>
+    run({
+      name: "leak",
+      origins: ["https://a.example"],
+      steps: [{
+        id: "send",
+        op: "browser.click",
+        args: { selector: "#a", fill: { "#pw": { $secret: "pw" } } },
+      }],
+    }, options)
+  );
+  assertEquals((error as Error).message, "send: failed: ***");
+});
+
 function setup() {
   const calls: { op: string; args: unknown }[] = [];
   const rows = [{ name: "a", urgent: true }, { name: "b", urgent: false }];
-  const record = (op: string): Op => (args) => {
+  const record = (op: string): Op => async (args) => {
+    const fill = args.fill as Record<string, unknown> | undefined;
+    for (const [field, value] of Object.entries(fill ?? {})) {
+      if (typeof value === "function") {
+        fill![field] = await value("https://a.example");
+      }
+    }
     calls.push({ op, args });
-    return Promise.resolve(op === "mcp" ? rows : "ok");
+    return op === "mcp" ? rows : "ok";
   };
   const ops: Record<string, Op> = {
     mcp: record("mcp"),
@@ -208,7 +260,8 @@ function setup() {
   const options = {
     ops,
     journal: memoryJournal(),
-    secrets: (name: string) => Promise.resolve(`${name}-value`),
+    secrets: (origin: string, name: string) =>
+      Promise.resolve(`${name}@${origin}`),
     context: { workdir: "." } as OpContext,
   };
   return { calls, options };

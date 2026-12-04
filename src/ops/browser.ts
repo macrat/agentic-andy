@@ -1,6 +1,6 @@
 import { type BrowserContext, chromium, type Page } from "playwright";
 import { inside } from "./file.ts";
-import type { Op } from "./op.ts";
+import type { Op, SecretInput } from "./op.ts";
 
 export const browserOps: Record<string, Op> = {
   "browser.open": async ({ url }, { browser }) => {
@@ -8,11 +8,17 @@ export const browserOps: Record<string, Op> = {
     await page.goto(new URL(String(url), page.url()).href);
     await browser.save();
   },
-  /** 入力からクリックまでを 1 つの操作にして、途中で止まっても再開時に入力からやり直す。 */
+  /**
+   * 入力からクリックまでを 1 つの操作にして、途中で止まっても再開時に入力からやり直す。
+   * 秘密情報は、入力するページの実際のオリジンで保管庫から引く。
+   */
   "browser.click": async ({ selector, fill = {} }, { browser }) => {
     const page = await browser.page();
     for (const [field, value] of Object.entries(fill as object)) {
-      await page.locator(field).fill(String(value));
+      const text = typeof value === "function"
+        ? await (value as SecretInput)(new URL(page.url()).origin)
+        : String(value);
+      await page.locator(field).fill(text);
     }
     await page.locator(String(selector)).click();
     await page.waitForLoadState();

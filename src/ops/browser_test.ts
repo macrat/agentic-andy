@@ -84,7 +84,13 @@ Deno.test("ログインして一覧から詳細を開き、PDF を作業フォ�
     await call("browser.open", { url: `${base}/login` });
     await call("browser.click", {
       selector: "button",
-      fill: { "[name=id]": "me", "[name=pw]": "pw" },
+      fill: {
+        "[name=id]": "me",
+        "[name=pw]": (origin: string) => {
+          assertEquals(origin, base);
+          return Promise.resolve("pw");
+        },
+      },
     });
     const links = await call("browser.read", {
       selector: "a.r",

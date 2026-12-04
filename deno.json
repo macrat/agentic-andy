@@ -1,15 +1,27 @@
 {
+  "unstable": [
+    "cron"
+  ],
   "imports": {
+    "@ai-sdk/anthropic": "npm:@ai-sdk/anthropic@^4",
+    "@ai-sdk/google": "npm:@ai-sdk/google@^4",
+    "@ai-sdk/openai": "npm:@ai-sdk/openai@^4",
+    "@ai-sdk/openai-compatible": "npm:@ai-sdk/openai-compatible@^3",
+    "@ai-sdk/typesafe-ai": "npm:@ai-sdk/typesafe-ai@^3",
+    "@napi-rs/keyring": "npm:@napi-rs/keyring@^2",
     "@std/assert": "jsr:@std/assert@^1",
-    "@std/path": "jsr:@std/path@^1",
-    "zod": "npm:zod@^4",
-    "@std/encoding": "jsr:@std/encoding@^1",
+    "@std/cli": "jsr:@std/cli@^1",
     "@std/csv": "jsr:@std/csv@^1",
+    "@std/encoding": "jsr:@std/encoding@^1",
+    "@std/path": "jsr:@std/path@^1",
+    "ai": "npm:ai@^7",
+    "playwright": "npm:playwright@1.63.0",
     "unpdf": "npm:unpdf@^2.2.3",
-    "playwright": "npm:playwright@1.63.0"
+    "zod": "npm:zod@^4"
   },
   "tasks": {
     "browser": "deno run -A npm:playwright install --with-deps chromium",
-    "test": "deno test -A"
+    "test": "deno test -A",
+    "serve": "deno run --allow-read --allow-write --allow-net --allow-env --allow-run --allow-sys main.ts serve"
   }
 }

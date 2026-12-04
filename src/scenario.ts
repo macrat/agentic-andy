@@ -138,6 +138,7 @@ const Question = z.discriminatedUnion("type", [
 /**
  * 操作ごとの引数と出力。データの送り先のうち、静的に決められるもの(MCP のサーバーと
  * ツール)は式にできない。ブラウザで開けるのは Scenario.origins の中だけ。
+ * effect は、2 回動かすと外に影響が残りうる操作。
  */
 export const ops = {
   "file.read": {
@@ -156,6 +157,7 @@ export const ops = {
       append: z.boolean().optional(),
     },
     output: "null",
+    effect: true,
   },
   "file.list": {
     args: { pattern: Expr.describe("作業フォルダからの glob") },
@@ -172,6 +174,7 @@ export const ops = {
       ),
     },
     output: "null",
+    effect: true,
   },
   "browser.read": {
     args: {
@@ -204,7 +207,7 @@ export const ops = {
       questions: z.record(Name, Question),
     },
     output:
-      "{ answers: { キー: boolean なら { probability }、choice なら { choice }、score なら { score } } }",
+      '{ answers: { キー: boolean なら { probability }、choice なら { choice, probabilities? }、score なら { score, probabilities? }。答えられないと { type: "refusal" } } }',
   },
   mcp: {
     args: {
@@ -213,6 +216,7 @@ export const ops = {
       args: z.record(PlainKey, Expr, plainKeyError).optional(),
     },
     output: "ツールの結果",
+    effect: true,
   },
 };
 
@@ -334,6 +338,9 @@ export type Procedure = z.infer<typeof Procedure>;
 export const Scenario = z.strictObject({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/).describe(
     "小文字・数字・ハイフン",
+  ),
+  schedule: z.string().optional().describe(
+    "起動する日時。cron 式(UTC)",
   ),
   origins: z.array(z.url()).optional().describe(
     "ブラウザで開けるオリジン(例: https://example.com)。ブラウザ操作を使うなら必須",
