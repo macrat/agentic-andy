@@ -11,24 +11,22 @@ Deno.test("PDF の文字をページごとに取り出す", async () => {
   await assertRejects(() => pdfOps["pdf.text"]({ path: "../a.pdf" }, context));
 });
 
-/** 1 ページに 1 行ずつ文字を置いた PDF。相互参照表のオフセットは省く。 */
+/** 1 ページに 1 行ずつ文字を置いた PDF。相互参照表は省く。 */
 function pdf(pages: string[]): string {
   const kids = pages.map((_, i) => `${3 + i * 2} 0 R`).join(" ");
+  const font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
-    `<< /Type /Pages /Kids [${kids}] /Count ${pages.length} >>`,
+    `<< /Type /Pages /Kids [${kids}] /Count ${pages.length} ` +
+    `/Resources << /Font << /F1 ${font} >> >> >>`,
     ...pages.flatMap((text, i) => {
       const stream = `BT /F1 12 Tf 10 10 Td (${text}) Tj ET`;
       return [
-        `<< /Type /Page /Parent 2 0 R /Contents ${4 + i * 2} 0 R ` +
-        "/Resources << /Font << /F1 << /Type /Font /Subtype /Type1 " +
-        "/BaseFont /Helvetica >> >> >> >>",
+        `<< /Type /Page /Parent 2 0 R /Contents ${4 + i * 2} 0 R >>`,
         `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
       ];
     }),
   ];
   const body = objects.map((o, i) => `${i + 1} 0 obj\n${o}\nendobj`).join("\n");
-  return `%PDF-1.4\n${body}\ntrailer\n<< /Root 1 0 R /Size ${
-    objects.length + 1
-  } >>\n%%EOF\n`;
+  return `%PDF-1.4\n${body}\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n`;
 }
