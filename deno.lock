@@ -10,7 +10,13 @@
     "jsr:@std/path@1": "1.1.6",
     "jsr:@std/streams@1": "1.2.0",
     "jsr:@std/streams@^1.0.9": "1.2.0",
+    "npm:@ai-sdk/anthropic@4": "4.0.113_zod@4.6.7",
+    "npm:@ai-sdk/google@4": "4.0.130_zod@4.6.7",
     "npm:@ai-sdk/mcp@2": "2.0.109_zod@4.6.7",
+    "npm:@ai-sdk/openai-compatible@3": "3.0.98_zod@4.6.7",
+    "npm:@ai-sdk/openai@4": "4.0.128_zod@4.6.7",
+    "npm:@ai-sdk/typesafe-ai@3": "3.0.46_zod@4.6.7",
+    "npm:ai@7": "7.0.188_zod@4.6.7",
     "npm:unpdf@^2.2.3": "2.2.3",
     "npm:zod@4": "4.6.7"
   },
@@ -50,6 +56,31 @@
     }
   },
   "npm": {
+    "@ai-sdk/anthropic@4.0.113_zod@4.6.7": {
+      "integrity": "sha512-suUNIYg845/2cFPp2iHZLZWTwdYyB5poipxIPJVEIEh2Li/Ps1s0DtQkc8QZLoqgOXg7nEltVl7zlmdPryLG0Q==",
+      "dependencies": [
+        "@ai-sdk/provider",
+        "@ai-sdk/provider-utils",
+        "zod"
+      ]
+    },
+    "@ai-sdk/gateway@4.0.161_zod@4.6.7": {
+      "integrity": "sha512-x3UcBMfBemlzrMG7oVca3fKcwlYBNMz8SCdMl8pAkMlj4uXSNn02w+untMNX9F46Cll/Z2mBhRX85Ut5RWbKVw==",
+      "dependencies": [
+        "@ai-sdk/provider",
+        "@ai-sdk/provider-utils",
+        "@vercel/oidc",
+        "zod"
+      ]
+    },
+    "@ai-sdk/google@4.0.130_zod@4.6.7": {
+      "integrity": "sha512-IPj+56euGGY35jnV+mmMwAgo78dPBIF64TjO1nrVryQzAwfNuyeK9Y8XxpfDhG3n+fnXSBDqWUr7Fhfg5sA03w==",
+      "dependencies": [
+        "@ai-sdk/provider",
+        "@ai-sdk/provider-utils",
+        "zod"
+      ]
+    },
     "@ai-sdk/mcp@2.0.109_zod@4.6.7": {
       "integrity": "sha512-bd2MuJ2IiOLSq6MEcCHJuVbES/3iegnZSc4952yCdBBF0qZqU5TwU56bYzP2Rxe1AgaJ7wRTH3NrZrTdzbKgIg==",
       "dependencies": [
@@ -57,6 +88,22 @@
         "@ai-sdk/provider-utils",
         "cross-spawn",
         "pkce-challenge",
+        "zod"
+      ]
+    },
+    "@ai-sdk/openai-compatible@3.0.98_zod@4.6.7": {
+      "integrity": "sha512-u2v3HEoPsDo2Y+m5bHXHe3gZGTIq8D+EG5hVEa2325+ZH6GsER5NjutSejq/ll8VdKYWw9havDAJRj8g7XGMkw==",
+      "dependencies": [
+        "@ai-sdk/provider",
+        "@ai-sdk/provider-utils",
+        "zod"
+      ]
+    },
+    "@ai-sdk/openai@4.0.128_zod@4.6.7": {
+      "integrity": "sha512-Rg7gVstKke+0fh4q7gNYoiYEgdEBzoSpbFVMz//vglltIAyrY105WZqYOTvzgOfkm4+PV8d4KPRx94tDJcmghg==",
+      "dependencies": [
+        "@ai-sdk/provider",
+        "@ai-sdk/provider-utils",
         "zod"
       ]
     },
@@ -76,11 +123,31 @@
         "json-schema"
       ]
     },
+    "@ai-sdk/typesafe-ai@3.0.46_zod@4.6.7": {
+      "integrity": "sha512-Zu8USb+fqo/xQ5802XzeZdjqR0klFfR5GdG8ArbiTZ6FknxVk+J7gAmP9RkZ1gmiC3Deg7YQ1+ZsUWpAMaIdpg==",
+      "dependencies": [
+        "@ai-sdk/provider",
+        "@ai-sdk/provider-utils",
+        "zod"
+      ]
+    },
     "@standard-schema/spec@1.1.0": {
       "integrity": "sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w=="
     },
+    "@vercel/oidc@3.2.0": {
+      "integrity": "sha512-UycprH3T6n3jH0k44NHMa7pnFHGu/N05MjojYr+Mc6I7obkoLIJujSWwin1pCvdy/eOxrI/l3uDLQsmcrOb4ug=="
+    },
     "@workflow/serde@4.1.0": {
       "integrity": "sha512-pav4F2BoirECWR7Nf1TKt+2eETcBj7jj4cBefQ8VXQCA6NPkaKeLfj/zMgi+3zYV5ZIBT4GuUiphsj0/b9hPQQ=="
+    },
+    "ai@7.0.188_zod@4.6.7": {
+      "integrity": "sha512-0JnV6UFtC6TuNn+yQVezEIMOBmf8ZwPeazpDaNOMFiSiMlT3ynQFM+8WID4e+yvqBmHC5wXoRcwNNO2P5qPePw==",
+      "dependencies": [
+        "@ai-sdk/gateway",
+        "@ai-sdk/provider",
+        "@ai-sdk/provider-utils",
+        "zod"
+      ]
     },
     "cross-spawn@7.1.2": {
       "integrity": "sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==",
@@ -135,7 +202,13 @@
       "jsr:@std/encoding@1",
       "jsr:@std/path@1",
       "jsr:@std/streams@1",
+      "npm:@ai-sdk/anthropic@4",
+      "npm:@ai-sdk/google@4",
       "npm:@ai-sdk/mcp@2",
+      "npm:@ai-sdk/openai-compatible@3",
+      "npm:@ai-sdk/openai@4",
+      "npm:@ai-sdk/typesafe-ai@3",
+      "npm:ai@7",
       "npm:unpdf@^2.2.3",
       "npm:zod@4"
     ]
