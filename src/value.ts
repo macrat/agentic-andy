@@ -27,18 +27,25 @@ const operators: Record<string, (...args: unknown[]) => unknown> = {
   },
 };
 
-export function evaluate(expr: Expr, scope: Scope): unknown {
-  if (Array.isArray(expr)) return expr.map((e) => evaluate(e, scope));
+/** 式を評価する。`$secret` は secrets から引く。書式が許す場所にしか現れない。 */
+export function evaluate(
+  expr: Expr,
+  scope: Scope,
+  secrets: Record<string, string> = {},
+): unknown {
+  const inner = (e: Expr) => evaluate(e, scope, secrets);
+  if (Array.isArray(expr)) return expr.map(inner);
   if (expr === null || typeof expr !== "object") return expr;
   const [key] = Object.keys(expr);
   if (key === "$ref") return lookup(scope, expr.$ref as string);
+  if (key === "$secret") return secrets[expr.$secret as string];
   if (key?.startsWith("$")) {
-    const arg = evaluate(expr[key], scope);
+    const arg = inner(expr[key]);
     const unary = key === "$not" || key === "$len";
     return operators[key](...(unary ? [arg] : arg as unknown[]));
   }
   return Object.fromEntries(
-    Object.entries(expr).map(([k, v]) => [k, evaluate(v, scope)]),
+    Object.entries(expr).map(([k, v]) => [k, inner(v)]),
   );
 }
 

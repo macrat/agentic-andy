@@ -1,13 +1,10 @@
 import { assertEquals, assertRejects } from "@std/assert";
 import { join } from "@std/path";
-import { browserSession } from "./browser.ts";
 import { fileOps } from "./file.ts";
+import type { OpContext } from "./op.ts";
 
 Deno.test("作業フォルダの中だけを読み書きする", async () => {
-  const context = {
-    workdir: await Deno.makeTempDir(),
-    browser: browserSession(""),
-  };
+  const context = { workdir: await Deno.makeTempDir() } as OpContext;
   await fileOps["file.write"]({ path: "a.txt", content: "hi" }, context);
   assertEquals(await fileOps["file.read"]({ path: "a.txt" }, context), "hi");
   await assertRejects(() =>
@@ -18,10 +15,7 @@ Deno.test("作業フォルダの中だけを読み書きする", async () => {
 Deno.test("シンボリックリンクで作業フォルダの外へは出られない", async () => {
   const outside = await Deno.makeTempDir();
   await Deno.writeTextFile(join(outside, "secret.txt"), "secret");
-  const context = {
-    workdir: await Deno.makeTempDir(),
-    browser: browserSession(""),
-  };
+  const context = { workdir: await Deno.makeTempDir() } as OpContext;
   await Deno.symlink(outside, join(context.workdir, "out"));
   await Deno.symlink(
     join(outside, "new.txt"),

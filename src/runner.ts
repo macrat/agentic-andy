@@ -2,7 +2,7 @@ import type { Journal } from "./journal.ts";
 import type { Op, OpContext } from "./ops/op.ts";
 import type { Expr, Procedure, Scenario, Step } from "./scenario.ts";
 import type { Secrets } from "./secrets.ts";
-import { boolean, evaluate, type Scope } from "./value.ts";
+import { boolean, evaluate, refsIn, type Scope } from "./value.ts";
 
 export type RunOptions = {
   ops: Record<string, Op>;
@@ -70,12 +70,23 @@ async function runStep(step: Step, scope: Scope, key: string, frame: Frame) {
     scope[step.id] = await once(key, frame, async () => {
       const op = frame.options.ops[step.op];
       if (!op) throw new Error(`未実装の操作です: ${step.op}`);
-      const args = value(
-        await withSecrets(step.args, frame.options.secrets) as Expr,
-        scope,
-        frame,
+      const names = new Set(
+        refsIn(step.args).filter((r) => r.startsWith("$secret:"))
+          .map((r) => r.slice("$secret:".length)),
       );
-      return await op(args as Scope, frame.options.context);
+      const secrets = Object.fromEntries(
+        await Promise.all(
+          [...names].map(async (n) => [n, await frame.options.secrets(n)]),
+        ),
+      );
+      const args = evaluate(
+        step.args as Expr,
+        { ...frame.vars, ...scope },
+        secrets,
+      );
+      return await op(args as Scope, frame.options.context).catch((error) => {
+        throw new Error(redact(String(error?.message ?? error), secrets));
+      });
     });
   } else if ("if" in step) {
     const branch = is(step.if) ? step.then : step.else ?? [];
@@ -159,17 +170,12 @@ async function once(
   return output;
 }
 
-/** 秘密情報を保管庫の値に置き換える。置き換えた値は式の中で文字列のリテラルになる。 */
-async function withSecrets(arg: unknown, secrets: Secrets): Promise<unknown> {
-  if (typeof arg !== "object" || arg === null) return arg;
-  if (Array.isArray(arg)) {
-    return await Promise.all(arg.map((a) => withSecrets(a, secrets)));
-  }
-  if ("$secret" in arg) return await secrets(String(arg.$secret));
-  const entries = Object.entries(arg).map(async ([k, v]) =>
-    [k, await withSecrets(v, secrets)] as const
+/** 記録に残るエラーメッセージから秘密情報の値を伏せる。 */
+function redact(message: string, secrets: Record<string, string>): string {
+  return Object.values(secrets).reduce(
+    (m, s) => m.replaceAll(s, "***"),
+    message,
   );
-  return Object.fromEntries(await Promise.all(entries));
 }
 
 function value(expr: Expr, scope: Scope, frame: Frame): unknown {

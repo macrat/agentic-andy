@@ -1,7 +1,6 @@
 import { assertEquals, assertRejects } from "@std/assert";
 import { type Journal, memoryJournal } from "./journal.ts";
-import { browserSession } from "./ops/browser.ts";
-import type { Op } from "./ops/op.ts";
+import type { Op, OpContext } from "./ops/op.ts";
 import { deadline, run } from "./runner.ts";
 import type { Scenario } from "./scenario.ts";
 
@@ -38,6 +37,17 @@ Deno.test("参照・if・foreach・秘密情報を解決して操作を呼ぶ", 
       args: { selector: "a", fill: { "#pw": "pw-value" } },
     },
   ]);
+});
+
+Deno.test("操作のエラーメッセージから秘密情報の値を伏せる", async () => {
+  const { options } = setup();
+  options.ops["browser.click"] = ({ fill }) =>
+    Promise.reject(new Error(`failed: ${JSON.stringify(fill)}`));
+  const error = await assertRejects(() => run(notify, options));
+  assertEquals(
+    (error as Error).message,
+    'each[0].check.send: failed: {"#pw":"***"}',
+  );
 });
 
 Deno.test("記録済みのステップは再開時に飛ばす", async () => {
@@ -149,7 +159,7 @@ function setup() {
     ops: { mcp: record("mcp"), "browser.click": record("browser.click") },
     journal,
     secrets: (name: string) => Promise.resolve(`${name}-value`),
-    context: { workdir: ".", browser: browserSession("") },
+    context: { workdir: "." } as OpContext,
   };
   return { calls, options };
 }

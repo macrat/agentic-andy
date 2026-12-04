@@ -1,7 +1,6 @@
 import { assertEquals, assertRejects } from "@std/assert";
 import { join } from "@std/path";
-import { browserOps, browserSession } from "./browser.ts";
-import type { OpContext } from "./op.ts";
+import { browserOps, type BrowserSession, browserSession } from "./browser.ts";
 
 /** ログインすると Cookie が付き、Cookie がなければ一覧と PDF を見せないサイト。 */
 function site(request: Request): Response {
@@ -41,99 +40,85 @@ function site(request: Request): Response {
   });
 }
 
-async function withSite(test: (base: string, dir: string) => Promise<void>) {
+type Call = (op: string, args: Record<string, unknown>) => Promise<unknown>;
+
+/**
+ * テスト用サイトを立てて、ブラウザ操作を呼ぶ関数を渡す。call は 1 つのブラウザを使い続け、
+ * restart は呼ぶたびにブラウザを起動し直す。どちらも同じファイルにセッションを保存する。
+ */
+async function withSite(
+  test: (base: string, workdir: string, call: Call, restart: Call) => Promise<
+    void
+  >,
+) {
   const server = Deno.serve({ port: 0, onListen() {} }, site);
+  const workdir = await Deno.makeTempDir();
+  const path = join(await Deno.makeTempDir(), "browser.json");
+  const using = (browser: BrowserSession): Call => (op, args) =>
+    browserOps[op](args, { workdir, browser });
+  const shared = browserSession(path);
+  const restart: Call = async (op, args) => {
+    const browser = browserSession(path);
+    try {
+      return await using(browser)(op, args);
+    } finally {
+      await browser.close();
+    }
+  };
   try {
     await test(
       `http://localhost:${server.addr.port}`,
-      await Deno.makeTempDir(),
+      workdir,
+      using(shared),
+      restart,
     );
   } finally {
+    await shared.close();
     await server.shutdown();
   }
 }
 
 Deno.test("ログインして一覧から詳細を開き、PDF を作業フォルダに保存する", () =>
-  withSite(async (base, workdir) => {
-    const session = join(await Deno.makeTempDir(), "browser.json");
-    const context: OpContext = { workdir, browser: browserSession(session) };
-    const call = (op: string, args: Record<string, unknown>) =>
-      browserOps[op](args, context);
-    try {
-      await call("browser.open", { url: `${base}/login` });
-      await call("browser.click", {
-        selector: "button",
-        fill: { "[name=id]": "me", "[name=pw]": "pw" },
-      });
-      const links = await call("browser.read", {
-        selector: "a.r",
-        attribute: "href",
-        all: true,
-      });
-      assertEquals(links, ["/detail/1", "/detail/2"]);
-      assertEquals(await call("browser.read", { selector: "a.r", all: true }), [
-        "one",
-        "two",
-      ]);
+  withSite(async (base, workdir, call) => {
+    await call("browser.open", { url: `${base}/login` });
+    await call("browser.click", {
+      selector: "button",
+      fill: { "[name=id]": "me", "[name=pw]": "pw" },
+    });
+    const links = await call("browser.read", {
+      selector: "a.r",
+      attribute: "href",
+      all: true,
+    });
+    assertEquals(links, ["/detail/1", "/detail/2"]);
+    assertEquals(await call("browser.read", { selector: "a.r", all: true }), [
+      "one",
+      "two",
+    ]);
 
-      await call("browser.open", { url: "/detail/2" });
-      assertEquals(await call("browser.read", { selector: "h1" }), "/detail/2");
-      const path = await call("browser.download", {
-        selector: "a.pdf",
-        path: "2.pdf",
-      });
-      assertEquals(path, "2.pdf");
-      assertEquals(
-        await Deno.readTextFile(join(workdir, String(path))),
-        "%PDF-1.4",
-      );
-      await assertRejects(() =>
-        call("browser.download", { selector: "a.pdf", path: "../2.pdf" })
-      );
-    } finally {
-      await context.browser.close();
-    }
+    await call("browser.open", { url: "/detail/2" });
+    assertEquals(await call("browser.read", { selector: "h1" }), "/detail/2");
+    const path = await call("browser.download", {
+      selector: "a.pdf",
+      path: "2.pdf",
+    });
+    assertEquals(path, "2.pdf");
+    assertEquals(await Deno.readTextFile(join(workdir, "2.pdf")), "%PDF-1.4");
+    await assertRejects(() =>
+      call("browser.download", { selector: "a.pdf", path: "../2.pdf" })
+    );
   }));
 
 Deno.test("止まった後は、保存した URL と Cookie から入力をやり直して続ける", () =>
-  withSite(async (base, workdir) => {
-    const session = join(await Deno.makeTempDir(), "browser.json");
-    /** 実行を止めて再開するたびに、ブラウザを起動し直す。 */
-    const restart = async (op: string, args: Record<string, unknown>) => {
-      const browser = browserSession(session);
-      try {
-        return await browserOps[op](args, { workdir, browser });
-      } finally {
-        await browser.close();
-      }
-    };
+  withSite(async (base, _, __, restart) => {
     await restart("browser.open", { url: `${base}/login` });
     await restart("browser.click", {
       selector: "button",
       fill: { "[name=id]": "me" },
     });
+    await restart("browser.open", { url: "/detail/1" });
     assertEquals(
-      await restart("browser.read", { selector: "a.r", all: true }),
-      ["one", "two"],
+      await restart("browser.read", { selector: "h1" }),
+      "/detail/1",
     );
-  }));
-
-Deno.test("入力に失敗しても、エラーメッセージに値を出さない", () =>
-  withSite(async (base, workdir) => {
-    const context = {
-      workdir,
-      browser: browserSession(join(await Deno.makeTempDir(), "browser.json")),
-    };
-    try {
-      await browserOps["browser.open"]({ url: `${base}/login` }, context);
-      const error = await assertRejects(() =>
-        browserOps["browser.click"](
-          { selector: "button", fill: { button: "button-secret" } },
-          context,
-        )
-      );
-      assertEquals(String(error).includes("button-secret"), false);
-    } finally {
-      await context.browser.close();
-    }
   }));

@@ -6,7 +6,7 @@
     "playwright": "npm:playwright@1.63.0"
   },
   "tasks": {
-    "browser": "deno run -A npm:playwright@1.63.0 install --with-deps chromium",
+    "browser": "deno run -A npm:playwright install --with-deps chromium",
     "test": "deno test -A"
   }
 }

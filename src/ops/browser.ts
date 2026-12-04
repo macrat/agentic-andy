@@ -1,11 +1,6 @@
-import {
-  type Browser,
-  type BrowserContext,
-  chromium,
-  type Page,
-} from "playwright";
+import { type BrowserContext, chromium, type Page } from "playwright";
 import { inside } from "./file.ts";
-import type { Op, OpContext } from "./op.ts";
+import type { Op } from "./op.ts";
 
 export const browserOps: Record<string, Op> = {
   "browser.open": async ({ url }, { browser }) => {
@@ -13,24 +8,18 @@ export const browserOps: Record<string, Op> = {
     await page.goto(new URL(String(url), page.url()).href);
     await browser.save();
   },
-  /**
-   * 入力からクリックまでを 1 つの操作にして、途中で止まっても再開時に入力からやり直す。
-   * 入力値は秘密情報のことがあるので、記録に残るエラーメッセージから伏せる。
-   */
+  /** 入力からクリックまでを 1 つの操作にして、途中で止まっても再開時に入力からやり直す。 */
   "browser.click": async ({ selector, fill = {} }, { browser }) => {
-    const page = await browser.resume();
+    const page = await browser.page();
     for (const [field, value] of Object.entries(fill as object)) {
-      const text = String(value);
-      await page.locator(field).fill(text).catch((error) => {
-        throw new Error(String(error.message).replaceAll(text, "***"));
-      });
+      await page.locator(field).fill(String(value));
     }
     await page.locator(String(selector)).click();
     await page.waitForLoadState();
     await browser.save();
   },
   "browser.read": async ({ selector, attribute, all }, { browser }) => {
-    const found = (await browser.resume()).locator(String(selector));
+    const found = (await browser.page()).locator(String(selector));
     if (attribute === undefined) {
       return all ? await found.allInnerTexts() : await found.innerText();
     }
@@ -42,13 +31,13 @@ export const browserOps: Record<string, Op> = {
       )
       : await found.getAttribute(name);
   },
-  "browser.download": async ({ selector, path }, context: OpContext) => {
-    const page = await context.browser.resume();
+  "browser.download": async ({ selector, path }, { browser, workdir }) => {
+    const page = await browser.page();
     const [download] = await Promise.all([
       page.waitForEvent("download"),
       page.locator(String(selector)).click(),
     ]);
-    await download.saveAs(await inside(context.workdir, String(path)));
+    await download.saveAs(await inside(workdir, String(path)));
     return path;
   },
 };
@@ -58,10 +47,8 @@ export const browserOps: Record<string, Op> = {
  * 開いている URL と Cookie・ストレージをファイルに保存し、再開時はそこから開き直す。
  */
 export type BrowserSession = {
-  /** ページを返す。最初に呼んだときにブラウザを起動し、保存した Cookie などを読み込む。 */
+  /** ページを返す。最初に呼んだときにブラウザを起動し、保存したところから開き直す。 */
   page(): Promise<Page>;
-  /** ページを返す。再開直後でまだ何も開いていなければ、保存した URL を開き直す。 */
-  resume(): Promise<Page>;
   save(): Promise<void>;
   close(): Promise<void>;
 };
@@ -72,23 +59,20 @@ type Saved = {
 };
 
 export function browserSession(path: string): BrowserSession {
-  let opened: Promise<{ browser: Browser; page: Page; saved?: Saved }>;
+  let opened: Promise<Page> | undefined;
   const open = async () => {
-    const saved: Saved | undefined = await Deno.readTextFile(path).then(
-      JSON.parse,
-      () => undefined,
-    );
-    const browser = await chromium.launch();
+    const [saved, browser] = await Promise.all([
+      Deno.readTextFile(path).then(JSON.parse, () => undefined) as Promise<
+        Saved | undefined
+      >,
+      chromium.launch(),
+    ]);
     const page = await browser.newPage({ storageState: saved?.storage });
-    return { browser, page, saved };
+    if (saved) await page.goto(saved.url);
+    return page;
   };
   const session: BrowserSession = {
-    page: async () => (await (opened ??= open())).page,
-    async resume() {
-      const { page, saved } = await (opened ??= open());
-      if (page.url() === "about:blank" && saved) await page.goto(saved.url);
-      return page;
-    },
+    page: () => opened ??= open(),
     async save() {
       const page = await session.page();
       const storage = await page.context().storageState();
@@ -96,7 +80,7 @@ export function browserSession(path: string): BrowserSession {
       await Deno.writeTextFile(path, JSON.stringify(saved));
     },
     async close() {
-      if (opened) await (await opened).browser.close();
+      if (opened) await (await opened).context().browser()?.close();
     },
   };
   return session;
