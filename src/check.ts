@@ -83,6 +83,9 @@ export function check(scenario: Scenario): string[] {
   if (recursive.length) {
     return [...errors, ...recursive.map((f) => `${f}: 関数は自分を呼べない`)];
   }
+  if (scenario.schedule && Object.keys(scenario.params ?? {}).length) {
+    errors.push("schedule: 定期起動するシナリオは params を持てない");
+  }
   return [...errors, ...checkOrigins(scenario, procedures)];
 }
 

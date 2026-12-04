@@ -188,7 +188,7 @@ async function itemKeys(key: string, items: unknown[]): Promise<string[]> {
   });
 }
 
-async function digest(text: string): Promise<string> {
+export async function digest(text: string): Promise<string> {
   const bytes = new TextEncoder().encode(text);
   const sum = await crypto.subtle.digest("SHA-256", bytes);
   return encodeHex(new Uint8Array(sum)).slice(0, 16);
