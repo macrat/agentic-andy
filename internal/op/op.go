@@ -238,6 +238,12 @@ func (c *Call) String(name string) string {
 	return expr.Text(c.Args[name])
 }
 
+// Artifacts は実行のアーティファクトの保存先。
+type Artifacts interface {
+	// Save は content を name のアーティファクトとして置く。同じ実行の同じ名前は置き換える。
+	Save(ctx context.Context, name string, content io.Reader) error
+}
+
 // Env は 1 回の実行の中で操作が共有するもの。
 type Env struct {
 	RunID string
@@ -250,6 +256,8 @@ type Env struct {
 	Settings map[string]json.RawMessage
 	// StateDir は、この実行が再開のために状態(ブラウザの Cookie など)を置くフォルダ。
 	StateDir string
+	// Artifacts は、この実行のアーティファクトの保存先。作業フォルダは実行が終わると消えるので、残すものはここに置く。
+	Artifacts Artifacts
 
 	mu       sync.Mutex
 	sessions map[string]*session

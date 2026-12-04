@@ -3,10 +3,12 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -43,9 +45,13 @@ func testServer(token func(*sdk.CallToolRequest) string) *sdk.Server {
 		if err := json.Unmarshal(r.Params.Arguments, &args); err != nil {
 			return nil, err
 		}
+		cwd, err := os.Getwd()
+		if err != nil {
+			return nil, err
+		}
 		return &sdk.CallToolResult{
 			Content:           []sdk.Content{&sdk.TextContent{Text: "ok"}},
-			StructuredContent: map[string]any{"args": args, "token": token(r), "pid": os.Getpid()},
+			StructuredContent: map[string]any{"args": args, "token": token(r), "pid": os.Getpid(), "cwd": cwd},
 		}, nil
 	})
 	s.AddTool(&sdk.Tool{Name: "text", InputSchema: object}, func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
@@ -72,9 +78,13 @@ func newHarness(t *testing.T, servers map[string]any) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := &op.Env{Secrets: store, Settings: map[string]json.RawMessage{"mcp": raw}}
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := &op.Env{Workdir: root, Secrets: store, Settings: map[string]json.RawMessage{"mcp": raw}}
 	t.Cleanup(func() {
-		if err := env.Close(); err != nil {
+		if err := errors.Join(env.Close(), root.Close()); err != nil {
 			t.Error(err)
 		}
 	})
@@ -115,6 +125,11 @@ func TestStdio(t *testing.T) {
 	got := first.(map[string]any)
 	if want := map[string]any{"n": 1.0}; !reflect.DeepEqual(got["args"], want) {
 		t.Errorf("args = %v, want %v", got["args"], want)
+	}
+	// macOS の一時フォルダはリンクを通るので、たどった先で比べる
+	cwd, _ := filepath.EvalSymlinks(got["cwd"].(string))
+	if want, _ := filepath.EvalSymlinks(h.env.Workdir.Name()); cwd != want {
+		t.Errorf("cwd = %v, want the workdir %s", got["cwd"], want)
 	}
 	if got["token"] != "s3cret" {
 		t.Errorf("token = %v", got["token"])

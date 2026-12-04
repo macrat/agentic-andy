@@ -93,6 +93,13 @@
             "$ref": "bills"
           }
         }
+      },
+      {
+        "id": "keep",
+        "op": "artifact.save",
+        "args": {
+          "path": "processed.json"
+        }
       }
     ]
   }

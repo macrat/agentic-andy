@@ -8,12 +8,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/macrat/agentic-andy/internal/api"
 	"github.com/macrat/agentic-andy/internal/op"
+	"github.com/macrat/agentic-andy/internal/ops/artifact"
 	"github.com/macrat/agentic-andy/internal/ops/file"
 	"github.com/macrat/agentic-andy/internal/secrets"
 	"github.com/macrat/agentic-andy/internal/service"
@@ -44,10 +46,11 @@ func setup(t *testing.T) *env {
 		},
 	}
 	svc, err := service.Open(service.Options{
-		Dir:     t.TempDir(),
-		Secrets: &secrets.Memory{},
-		Catalog: op.NewCatalog(file.Family, test),
-		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Dir:      t.TempDir(),
+		TempDir:  t.TempDir(),
+		Secrets:  &secrets.Memory{},
+		Families: []op.Family{file.Family, artifact.Family, test},
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -381,5 +384,73 @@ func TestGuard(t *testing.T) {
 	}
 	if code := e.do("GET", "/api/nothing", "", nil); code != 404 {
 		t.Errorf("unknown: %d", code)
+	}
+}
+
+func TestArtifacts(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	e.approve(`{"scenario": {"steps": [
+		{"id": "pdf", "op": "file.write", "args": {"path": "out/a.pdf", "content": "%PDF-1.4"}},
+		{"id": "html", "op": "file.write", "args": {"path": "page.html", "content": "<script>alert(1)</script>"}},
+		{"id": "a", "op": "artifact.save", "args": {"path": "out/a.pdf", "name": "請求書.pdf"}},
+		{"id": "b", "op": "artifact.save", "args": {"path": "page.html"}}
+	]}}`)
+	var started struct{ ID string }
+	e.do("POST", "/api/tasks/demo/runs", "", &started)
+	run := e.waitState(started.ID, "done")
+	if got := run["artifacts"].([]any); len(got) != 2 {
+		t.Fatalf("artifacts = %v", got)
+	}
+
+	var list []map[string]any
+	if code := e.do("GET", "/api/artifacts?task=demo", "", &list); code != 200 || len(list) != 2 {
+		t.Fatalf("list: %d %v", code, list)
+	}
+	for _, a := range list {
+		created, _ := time.Parse(time.RFC3339Nano, a["createdAt"].(string))
+		expires, _ := time.Parse(time.RFC3339Nano, a["expiresAt"].(string))
+		if a["run"] != started.ID || expires.Sub(created) < 364*24*time.Hour {
+			t.Errorf("artifact = %v", a)
+		}
+	}
+
+	get := func(path string) *http.Response {
+		t.Helper()
+		res, err := http.Get(e.url + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res
+	}
+	pdf := "/api/runs/" + started.ID + "/artifacts/" + url.PathEscape("請求書.pdf")
+	if res := get(pdf); res.StatusCode != 200 || res.Header.Get("Content-Type") != "application/pdf" ||
+		!strings.HasPrefix(res.Header.Get("Content-Disposition"), "inline") {
+		t.Errorf("pdf: %d %v", res.StatusCode, res.Header)
+	}
+	if res := get(pdf + "?download=1"); !strings.HasPrefix(res.Header.Get("Content-Disposition"), "attachment") {
+		t.Errorf("download: %v", res.Header)
+	}
+	// 外から来うる HTML は、API と同じオリジンで開かせない
+	if res := get("/api/runs/" + started.ID + "/artifacts/page.html"); !strings.HasPrefix(res.Header.Get("Content-Disposition"), "attachment") {
+		t.Errorf("html: %v", res.Header)
+	}
+
+	if code := e.do("DELETE", "/api/runs/"+started.ID+"/artifacts/page.html", "", nil); code != 204 {
+		t.Errorf("delete: %d", code)
+	}
+	if res := get("/api/runs/" + started.ID + "/artifacts/page.html"); res.StatusCode != 404 {
+		t.Errorf("deleted: %d", res.StatusCode)
+	}
+	// 実行を消してもアーティファクトは残る
+	if code := e.do("DELETE", "/api/runs/"+started.ID, "", nil); code != 204 {
+		t.Errorf("delete run: %d", code)
+	}
+	if code := e.do("GET", "/api/runs/"+started.ID, "", nil); code != 404 {
+		t.Errorf("deleted run: %d", code)
+	}
+	if res := get(pdf); res.StatusCode != 200 {
+		t.Errorf("artifact after the run is deleted: %d", res.StatusCode)
 	}
 }

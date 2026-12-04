@@ -87,6 +87,13 @@
             ]
           }
         }
+      },
+      {
+        "id": "keep",
+        "op": "artifact.save",
+        "args": {
+          "path": "report.md"
+        }
       }
     ]
   }

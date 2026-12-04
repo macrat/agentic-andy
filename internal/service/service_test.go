@@ -2,8 +2,12 @@ package service
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,7 +23,8 @@ func TestUnfinishedRunResumesAfterRestart(t *testing.T) {
 	dir := t.TempDir()
 	release := make(chan struct{})
 	var calls atomic.Int32
-	catalog := op.NewCatalog(op.Family{Specs: []*op.Spec{
+	tmp := t.TempDir()
+	family := op.Family{Specs: []*op.Spec{
 		{Name: "t.step", Args: []*op.Arg{{Name: "value"}}, Run: func(ctx context.Context, c *op.Call) (any, error) {
 			calls.Add(1)
 			select {
@@ -29,9 +34,9 @@ func TestUnfinishedRunResumesAfterRestart(t *testing.T) {
 				return nil, ctx.Err()
 			}
 		}},
-	}})
+	}}
 	open := func() *Service {
-		s, err := Open(Options{Dir: dir, Secrets: &secrets.Memory{}, Catalog: catalog,
+		s, err := Open(Options{Dir: dir, Secrets: &secrets.Memory{}, Families: []op.Family{family}, TempDir: tmp,
 			Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 		if err != nil {
 			t.Fatal(err)
@@ -74,5 +79,106 @@ func TestUnfinishedRunResumesAfterRestart(t *testing.T) {
 			t.Fatalf("state = %s", r.State)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestRunFiles は、作業フォルダが実行ごとに一時ファイルのフォルダにでき、終わった実行のものは消え、
+// 再開できる実行のものは残ることを確かめる。
+func TestRunFiles(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir, tmp := t.TempDir(), t.TempDir()
+	family := op.Family{Specs: []*op.Spec{
+		{Name: "t.write", Args: []*op.Arg{{Name: "fail"}}, Run: func(ctx context.Context, c *op.Call) (any, error) {
+			if err := c.Env.Workdir.WriteFile("a.txt", []byte("x"), 0o600); err != nil {
+				return nil, err
+			}
+			if c.Args["fail"] == true {
+				return nil, errors.New("失敗")
+			}
+			return c.Env.Workdir.Name(), nil
+		}},
+	}}
+	open := func() *Service {
+		s, err := Open(Options{Dir: dir, TempDir: tmp, Secrets: &secrets.Memory{}, Families: []op.Family{family},
+			Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := open()
+	d, err := s.PutDraft(ctx, "a", []byte(`{"scenario":{"params":{"fail":{"type":"boolean"}},"steps":[{"id":"x","op":"t.write","args":{"fail":{"$ref":"fail"}}}],"output":{"$ref":"x"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Approve(ctx, "a", d.Version); err != nil {
+		t.Fatal(err)
+	}
+	wait := func(id string, want store.State) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			r, err := s.Run(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.State == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("state = %s, want %s", r.State, want)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	exists := func(p string) bool {
+		_, err := os.Stat(p)
+		return err == nil
+	}
+
+	done, err := s.Start(ctx, "a", map[string]any{"fail": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait(done, store.Done)
+	if r, _ := s.Run(ctx, done); string(r.Output) != `"`+filepath.ToSlash(filepath.Join(tmp, done))+`"` && string(r.Output) != strconv.Quote(filepath.Join(tmp, done)) {
+		t.Errorf("workdir = %s, want %s", r.Output, filepath.Join(tmp, done))
+	}
+	for deadline := time.Now().Add(5 * time.Second); exists(filepath.Join(tmp, done)); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("終わった実行の作業フォルダが残っています")
+		}
+	}
+
+	failed, err := s.Start(ctx, "a", map[string]any{"fail": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait(failed, store.Failed)
+	s.Close()
+
+	// 異常終了で残ったものを作っておく
+	leftovers := []string{filepath.Join(tmp, "ghost"), filepath.Join(dir, "runs", "ghost"), filepath.Join(dir, "runs", done), filepath.Join(dir, "artifacts", "ghost", "x")}
+	for _, p := range leftovers {
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s = open()
+	defer s.Close()
+	for _, p := range leftovers {
+		if exists(p) {
+			t.Errorf("開いても残っています: %s", p)
+		}
+	}
+	if !exists(filepath.Join(tmp, failed, "a.txt")) {
+		t.Fatal("再開できる実行の作業フォルダが消えました")
+	}
+	if err := s.DeleteRun(ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(tmp, failed)) {
+		t.Error("消した実行の作業フォルダが残っています")
 	}
 }

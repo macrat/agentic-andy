@@ -3,6 +3,7 @@ package ops
 
 import (
 	"github.com/macrat/agentic-andy/internal/op"
+	"github.com/macrat/agentic-andy/internal/ops/artifact"
 	"github.com/macrat/agentic-andy/internal/ops/browser"
 	"github.com/macrat/agentic-andy/internal/ops/file"
 	"github.com/macrat/agentic-andy/internal/ops/llm"
@@ -10,5 +11,8 @@ import (
 	"github.com/macrat/agentic-andy/internal/ops/pdf"
 )
 
+// Families はすべての操作の種類。
+var Families = []op.Family{file.Family, artifact.Family, pdf.Family, browser.Family, llm.Family, mcp.Family}
+
 // Catalog はすべての操作。
-var Catalog = op.NewCatalog(file.Family, pdf.Family, browser.Family, llm.Family, mcp.Family)
+var Catalog = op.NewCatalog(Families...)
