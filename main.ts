@@ -3,6 +3,7 @@ import { join } from "@std/path";
 import { z } from "zod";
 import { parse } from "./src/check.ts";
 import { flows } from "./src/flows.ts";
+import { mcpOps, mcpServersFromFile, mcpSession } from "./src/ops/mcp.ts";
 import { ops } from "./src/ops/mod.ts";
 import { pathSegment } from "./src/path_segment.ts";
 import { run } from "./src/runner.ts";
@@ -23,12 +24,17 @@ async function read(path: string): Promise<Scenario> {
 const store = runs("data/runs", async (scenario, journal) => {
   const workdir = `data/work/${pathSegment(scenario.name)}`;
   await Deno.mkdir(workdir, { recursive: true });
-  await run(scenario, {
-    ops,
-    journal,
-    secrets: keyring,
-    workdir,
-  });
+  const mcp = mcpSession(await mcpServersFromFile("data/mcp.json"), keyring);
+  try {
+    await run(scenario, {
+      ops: { ...ops, ...mcpOps(mcp) },
+      journal,
+      secrets: keyring,
+      workdir,
+    });
+  } finally {
+    await mcp.close();
+  }
 });
 
 /** 終わるのを待たずに戻る。失敗した実行は、次に serve したときに続きから動かす。 */
