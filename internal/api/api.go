@@ -3,6 +3,7 @@
 // 手元からだけ使えるように、ホスト名が手元のもののときだけ答え、書き込みは JSON の要求だけを受ける
 // (ほかのサイトのページからは、事前確認なしに送れない)。
 // エラーはすべて {"errors": [{"path": JSON Pointer, "message": 文}]} で返す。
+// path は、本文の検証の誤りなら送った本文の中、実行のエラーならシナリオの中を指す。
 package api
 
 import (
@@ -21,10 +22,22 @@ import (
 	"github.com/macrat/agentic-andy/internal/service"
 )
 
-// LocalHosts は答えるホスト名。wails.localhost と wails は GUI の窓の中のページ。
-var LocalHosts = map[string]bool{"localhost": true, "127.0.0.1": true, "::1": true, "wails.localhost": true, "wails": true}
+// IsLocalHost は host(ポートを除く)が手元を指すか。wails.localhost と wails は GUI の窓の中のページ。
+func IsLocalHost(host string) bool {
+	switch host {
+	case "localhost", "wails.localhost", "wails":
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
 
 const maxBody = 10 << 20
+
+type handler struct {
+	s   *service.Service
+	log *slog.Logger
+}
 
 // New は API の http.Handler を返す。
 func New(s *service.Service, log *slog.Logger) http.Handler {
@@ -37,36 +50,139 @@ func New(s *service.Service, log *slog.Logger) http.Handler {
 			}
 		})
 	}
-	route("GET /api/schema", h.schema)
-	route("GET /api/drafts", h.drafts)
-	route("POST /api/drafts", h.putDraft)
-	route("GET /api/drafts/{name}", h.draft)
-	route("DELETE /api/drafts/{name}", h.deleteDraft)
-	route("POST /api/drafts/{name}/approve", h.approve)
-	route("GET /api/scenarios", h.scenarios)
-	route("GET /api/scenarios/{name}", h.scenario)
-	route("DELETE /api/scenarios/{name}", h.deleteScenario)
-	route("POST /api/scenarios/{name}/runs", h.start)
-	route("GET /api/runs", h.runs)
-	route("GET /api/runs/{id}", h.run)
-	route("GET /api/runs/{id}/events", h.events)
-	route("POST /api/runs/{id}/resume", h.resume)
-	route("POST /api/runs/{id}/cancel", h.cancel)
-	route("POST /api/runs/{id}/effects", h.resolveEffect)
-	route("PUT /api/secrets", h.setSecret)
-	route("DELETE /api/secrets", h.deleteSecret)
-	route("GET /api/settings", h.settings)
-	route("PUT /api/settings", h.putSettings)
-	route("GET /api/settings/schema", h.settingsSchema)
+	route("GET /api/schema", func(w http.ResponseWriter, r *http.Request) error { return ok(w, s.Schema(), nil) })
+	route("GET /api/tasks", func(w http.ResponseWriter, r *http.Request) error {
+		v, err := s.Tasks(r.Context())
+		return ok(w, v, err)
+	})
+	route("GET /api/tasks/{name}", func(w http.ResponseWriter, r *http.Request) error {
+		v, err := s.Task(r.Context(), r.PathValue("name"))
+		return ok(w, v, err)
+	})
+	route("DELETE /api/tasks/{name}", func(w http.ResponseWriter, r *http.Request) error {
+		return noContent(w, s.DeleteTask(r.Context(), r.PathValue("name")))
+	})
+	route("PUT /api/tasks/{name}/draft", func(w http.ResponseWriter, r *http.Request) error {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			return status(http.StatusRequestEntityTooLarge, err)
+		}
+		v, err := s.PutDraft(r.Context(), r.PathValue("name"), raw)
+		return ok(w, v, err)
+	})
+	route("DELETE /api/tasks/{name}/draft", func(w http.ResponseWriter, r *http.Request) error {
+		return noContent(w, s.DeleteDraft(r.Context(), r.PathValue("name")))
+	})
+	route("POST /api/tasks/{name}/approve", func(w http.ResponseWriter, r *http.Request) error {
+		var body struct {
+			Version string `json:"version"`
+		}
+		if err := read(r, &body); err != nil {
+			return err
+		}
+		return noContent(w, s.Approve(r.Context(), r.PathValue("name"), body.Version))
+	})
+	route("PUT /api/tasks/{name}/enabled", func(w http.ResponseWriter, r *http.Request) error {
+		var body struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if err := read(r, &body); err != nil {
+			return err
+		}
+		if body.Enabled == nil {
+			return diag.List{{Path: "/enabled", Message: "true か false"}}
+		}
+		return noContent(w, s.SetEnabled(r.Context(), r.PathValue("name"), *body.Enabled))
+	})
+	route("POST /api/tasks/{name}/runs", func(w http.ResponseWriter, r *http.Request) error {
+		var body struct {
+			Params map[string]any `json:"params"`
+		}
+		if r.ContentLength != 0 {
+			if err := read(r, &body); err != nil {
+				return err
+			}
+		}
+		id, err := s.Start(r.Context(), r.PathValue("name"), body.Params)
+		return ok(w, map[string]string{"id": id}, err)
+	})
+	route("GET /api/runs", func(w http.ResponseWriter, r *http.Request) error {
+		v, err := s.Runs(r.Context())
+		return ok(w, v, err)
+	})
+	route("GET /api/runs/{id}", func(w http.ResponseWriter, r *http.Request) error {
+		v, err := s.Run(r.Context(), r.PathValue("id"))
+		return ok(w, v, err)
+	})
+	route("GET /api/runs/{id}/events", h.runEvents)
+	route("GET /api/events", h.allEvents)
+	route("POST /api/runs/{id}/resume", func(w http.ResponseWriter, r *http.Request) error {
+		return noContent(w, s.Resume(r.Context(), r.PathValue("id")))
+	})
+	route("POST /api/runs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) error {
+		return noContent(w, s.Cancel(r.Context(), r.PathValue("id")))
+	})
+	route("POST /api/runs/{id}/effects", func(w http.ResponseWriter, r *http.Request) error {
+		var body struct {
+			Key  string `json:"key"`
+			Done *bool  `json:"done"`
+		}
+		if err := read(r, &body); err != nil {
+			return err
+		}
+		if body.Done == nil {
+			return diag.List{{Path: "/done", Message: "動いたなら true、動いていないなら false"}}
+		}
+		return noContent(w, s.ResolveEffect(r.Context(), r.PathValue("id"), body.Key, *body.Done))
+	})
+	route("PUT /api/secrets", func(w http.ResponseWriter, r *http.Request) error {
+		var body secretBody
+		if err := read(r, &body); err != nil {
+			return err
+		}
+		var errs diag.List
+		if body.Name == "" {
+			errs.Add("/name", "名前が要る")
+		}
+		if body.Value == "" {
+			errs.Add("/value", "値が要る")
+		}
+		if len(errs) > 0 {
+			return errs
+		}
+		return noContent(w, s.SetSecret(r.Context(), body.Origin, body.Name, body.Value))
+	})
+	route("DELETE /api/secrets", func(w http.ResponseWriter, r *http.Request) error {
+		var body secretBody
+		if err := read(r, &body); err != nil {
+			return err
+		}
+		return noContent(w, s.DeleteSecret(r.Context(), body.Origin, body.Name))
+	})
+	route("GET /api/settings", func(w http.ResponseWriter, r *http.Request) error {
+		v, err := s.Settings(r.Context())
+		return ok(w, v, err)
+	})
+	route("PUT /api/settings", func(w http.ResponseWriter, r *http.Request) error {
+		var body map[string]json.RawMessage
+		if err := read(r, &body); err != nil {
+			return err
+		}
+		return noContent(w, s.PutSettings(r.Context(), body))
+	})
+	route("GET /api/settings/schema", func(w http.ResponseWriter, r *http.Request) error {
+		return ok(w, s.SettingsSchema(), nil)
+	})
 	route("/api/", func(w http.ResponseWriter, r *http.Request) error {
 		return status(http.StatusNotFound, diag.List{{Message: "ない API です: " + r.Method + " " + r.URL.Path}})
 	})
 	return h.guard(mux)
 }
 
-type handler struct {
-	s   *service.Service
-	log *slog.Logger
+type secretBody struct {
+	Origin string `json:"origin"`
+	Name   string `json:"name"`
+	Value  string `json:"value"`
 }
 
 func (h *handler) guard(next http.Handler) http.Handler {
@@ -75,7 +191,7 @@ func (h *handler) guard(next http.Handler) http.Handler {
 		if hostname, _, err := net.SplitHostPort(host); err == nil {
 			host = hostname
 		}
-		if !LocalHosts[host] {
+		if !IsLocalHost(host) {
 			h.error(w, r, status(http.StatusForbidden, diag.List{{Message: "手元以外のホスト名です: " + r.Host}}))
 			return
 		}
@@ -104,8 +220,6 @@ func status(code int, err error) error { return &statusError{code: code, err: er
 func (h *handler) error(w http.ResponseWriter, r *http.Request, err error) {
 	code := http.StatusInternalServerError
 	var se *statusError
-	var list diag.List
-	var one diag.Error
 	switch {
 	case errors.As(err, &se):
 		code = se.code
@@ -113,7 +227,7 @@ func (h *handler) error(w http.ResponseWriter, r *http.Request, err error) {
 		code = http.StatusNotFound
 	case errors.Is(err, service.ErrConflict):
 		code = http.StatusConflict
-	case errors.As(err, &list), errors.As(err, &one):
+	case diag.Is(err):
 		code = http.StatusBadRequest
 	}
 	if code == http.StatusInternalServerError {
@@ -128,12 +242,20 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
-func ok(w http.ResponseWriter, v any) error {
+// ok は err がなければ v を返す。
+func ok(w http.ResponseWriter, v any, err error) error {
+	if err != nil {
+		return err
+	}
 	writeJSON(w, http.StatusOK, v)
 	return nil
 }
 
-func noContent(w http.ResponseWriter) error {
+// noContent は err がなければ本文なしで返す。
+func noContent(w http.ResponseWriter, err error) error {
+	if err != nil {
+		return err
+	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
@@ -148,154 +270,63 @@ func read(r *http.Request, v any) error {
 	return nil
 }
 
-func (h *handler) schema(w http.ResponseWriter, r *http.Request) error {
-	return ok(w, h.s.Schema())
-}
-
-func (h *handler) drafts(w http.ResponseWriter, r *http.Request) error {
-	list, err := h.s.Drafts(r.Context())
-	if err != nil {
-		return err
-	}
-	return ok(w, list)
-}
-
-func (h *handler) putDraft(w http.ResponseWriter, r *http.Request) error {
-	raw, err := io.ReadAll(r.Body)
-	if err != nil {
-		return status(http.StatusRequestEntityTooLarge, err)
-	}
-	d, err := h.s.PutDraft(r.Context(), raw)
-	if err != nil {
-		return err
-	}
-	return ok(w, d)
-}
-
-func (h *handler) draft(w http.ResponseWriter, r *http.Request) error {
-	d, err := h.s.Draft(r.Context(), r.PathValue("name"))
-	if err != nil {
-		return notFound(err, "下書き %s がありません", r.PathValue("name"))
-	}
-	return ok(w, d)
-}
-
-func (h *handler) deleteDraft(w http.ResponseWriter, r *http.Request) error {
-	if err := h.s.DeleteDraft(r.Context(), r.PathValue("name")); err != nil {
-		return notFound(err, "下書き %s がありません", r.PathValue("name"))
-	}
-	return noContent(w)
-}
-
-func (h *handler) approve(w http.ResponseWriter, r *http.Request) error {
-	var body struct {
-		Version string `json:"version"`
-	}
-	if err := read(r, &body); err != nil {
-		return err
-	}
-	if err := h.s.Approve(r.Context(), r.PathValue("name"), body.Version); err != nil {
-		return notFound(err, "下書き %s がありません", r.PathValue("name"))
-	}
-	return noContent(w)
-}
-
-func (h *handler) scenarios(w http.ResponseWriter, r *http.Request) error {
-	list, err := h.s.Scenarios(r.Context())
-	if err != nil {
-		return err
-	}
-	return ok(w, list)
-}
-
-func (h *handler) scenario(w http.ResponseWriter, r *http.Request) error {
-	d, err := h.s.Scenario(r.Context(), r.PathValue("name"))
-	if err != nil {
-		return notFound(err, "シナリオ %s がありません", r.PathValue("name"))
-	}
-	return ok(w, d)
-}
-
-func (h *handler) deleteScenario(w http.ResponseWriter, r *http.Request) error {
-	if err := h.s.DeleteScenario(r.Context(), r.PathValue("name")); err != nil {
-		return notFound(err, "シナリオ %s がありません", r.PathValue("name"))
-	}
-	return noContent(w)
-}
-
-func (h *handler) start(w http.ResponseWriter, r *http.Request) error {
-	var body struct {
-		Params map[string]any `json:"params"`
-	}
-	if r.ContentLength != 0 {
-		if err := read(r, &body); err != nil {
-			return err
-		}
-	}
-	id, err := h.s.Start(r.Context(), r.PathValue("name"), body.Params)
-	if err != nil {
-		var list diag.List
-		if errors.As(err, &list) {
-			// 引数の誤りの位置は、本文の params の中
-			for i := range list {
-				list[i].Path = "/params" + list[i].Path
-			}
-			return list
-		}
-		return notFound(err, "シナリオ %s がありません", r.PathValue("name"))
-	}
-	return ok(w, map[string]string{"id": id})
-}
-
-func (h *handler) runs(w http.ResponseWriter, r *http.Request) error {
-	list, err := h.s.Runs(r.Context())
-	if err != nil {
-		return err
-	}
-	return ok(w, list)
-}
-
-func (h *handler) run(w http.ResponseWriter, r *http.Request) error {
-	d, err := h.s.Run(r.Context(), r.PathValue("id"))
-	if err != nil {
-		return notFound(err, "実行 %s がありません", r.PathValue("id"))
-	}
-	return ok(w, d)
-}
-
-// events は実行の経過を Server-Sent Events で送る。始めにこれまでの経過を送り、そのあと新しい経過を送る。
-// 各イベントの id は通し番号で、つなぎ直すときの Last-Event-ID から続ける。
-func (h *handler) events(w http.ResponseWriter, r *http.Request) error {
+// runEvents は実行の経過を Server-Sent Events で送る。始めにこれまでの経過を送り、そのあと新しい経過を送る。
+// data は runner.Event の JSON で、id は通し番号。つなぎ直すときは Last-Event-ID から続ける。
+func (h *handler) runEvents(w http.ResponseWriter, r *http.Request) error {
 	id := r.PathValue("id")
-	if _, err := h.s.Run(r.Context(), id); err != nil {
-		return notFound(err, "実行 %s がありません", id)
+	if err := h.s.RunExists(r.Context(), id); err != nil {
+		return err
 	}
+	return h.stream(w, r, id, 0, func(e service.Event) []byte { return e.Body })
+}
+
+// allEvents はすべての実行の新しい経過を Server-Sent Events で送る。data は {seq, run, task, event}。
+// つなぎ直すときは Last-Event-ID から続ける。
+func (h *handler) allEvents(w http.ResponseWriter, r *http.Request) error {
+	from, err := h.s.LastEventSeq(r.Context())
+	if err != nil {
+		return err
+	}
+	return h.stream(w, r, "", from, func(e service.Event) []byte {
+		raw, _ := json.Marshal(e)
+		return raw
+	})
+}
+
+// stream は run の経過(空ならすべての実行)のうち、通し番号が Last-Event-ID か、それがなければ from より後のものを送り続ける。
+func (h *handler) stream(w http.ResponseWriter, r *http.Request, run string, from int64, data func(service.Event) []byte) error {
 	flusher, isFlusher := w.(http.Flusher)
 	if !isFlusher {
 		return fmt.Errorf("この接続では経過を送れません")
 	}
-	last, _ := strconv.ParseInt(r.Header.Get("Last-Event-ID"), 10, 64)
-	updates, cancel := h.s.Subscribe(id)
+	last := from
+	if id := r.Header.Get("Last-Event-ID"); id != "" {
+		n, err := strconv.ParseInt(id, 10, 64)
+		if err != nil {
+			return diag.List{{Message: "Last-Event-ID は通し番号: " + id}}
+		}
+		last = n
+	}
+	// 知らせを先に受け始め、読み出しとのあいだに足された経過を取りこぼさない
+	notify, cancel := h.s.Subscribe()
 	defer cancel()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
-	send := func(seq int64, body json.RawMessage) {
-		if seq <= last {
-			return
+	send := func() error {
+		events, err := h.s.Events(r.Context(), run, last)
+		if err != nil {
+			return err
 		}
-		last = seq
-		fmt.Fprintf(w, "id: %d\ndata: %s\n\n", seq, body)
-	}
-	catchUp := func() error {
-		past, err := h.s.Events(r.Context(), id, last)
-		for _, e := range past {
-			send(e.Seq, e.Body)
+		for _, e := range events {
+			fmt.Fprintf(w, "id: %d\ndata: %s\n\n", e.Seq, data(e))
+			last = e.Seq
 		}
 		flusher.Flush()
-		return err
+		return nil
 	}
-	if err := catchUp(); err != nil {
+	if err := send(); err != nil {
+		h.log.Error("経過を読めません", "run", run, "error", err)
 		return nil
 	}
 	heartbeat := time.NewTicker(30 * time.Second)
@@ -304,118 +335,14 @@ func (h *handler) events(w http.ResponseWriter, r *http.Request) error {
 		select {
 		case <-r.Context().Done():
 			return nil
-		case e := <-updates:
-			if e.Seq != last+1 {
-				// 取りこぼしたかもしれないので、保存したものから取り直す
-				if err := catchUp(); err != nil {
-					return nil
-				}
+		case <-notify:
+			if err := send(); err != nil {
+				h.log.Error("経過を読めません", "run", run, "error", err)
+				return nil
 			}
-			send(e.Seq, e.Body)
-			flusher.Flush()
 		case <-heartbeat.C:
 			fmt.Fprint(w, ": keep-alive\n\n")
 			flusher.Flush()
 		}
 	}
-}
-
-func (h *handler) resume(w http.ResponseWriter, r *http.Request) error {
-	if err := h.s.Resume(r.Context(), r.PathValue("id")); err != nil {
-		return notFound(err, "実行 %s がありません", r.PathValue("id"))
-	}
-	return noContent(w)
-}
-
-func (h *handler) cancel(w http.ResponseWriter, r *http.Request) error {
-	if err := h.s.Cancel(r.Context(), r.PathValue("id")); err != nil {
-		return notFound(err, "実行 %s がありません", r.PathValue("id"))
-	}
-	return noContent(w)
-}
-
-func (h *handler) resolveEffect(w http.ResponseWriter, r *http.Request) error {
-	var body struct {
-		Key  string `json:"key"`
-		Done *bool  `json:"done"`
-	}
-	if err := read(r, &body); err != nil {
-		return err
-	}
-	if body.Done == nil {
-		return diag.List{{Path: "/done", Message: "動いたなら true、動いていないなら false"}}
-	}
-	if err := h.s.ResolveEffect(r.Context(), r.PathValue("id"), body.Key, *body.Done); err != nil {
-		return notFound(err, "実行 %s がありません", r.PathValue("id"))
-	}
-	return noContent(w)
-}
-
-type secretBody struct {
-	Origin string `json:"origin"`
-	Name   string `json:"name"`
-	Value  string `json:"value"`
-}
-
-func (h *handler) setSecret(w http.ResponseWriter, r *http.Request) error {
-	var body secretBody
-	if err := read(r, &body); err != nil {
-		return err
-	}
-	var errs diag.List
-	if body.Name == "" {
-		errs.Add("/name", "名前が要る")
-	}
-	if body.Value == "" {
-		errs.Add("/value", "値が要る")
-	}
-	if len(errs) > 0 {
-		return errs
-	}
-	if err := h.s.SetSecret(r.Context(), body.Origin, body.Name, body.Value); err != nil {
-		return err
-	}
-	return noContent(w)
-}
-
-func (h *handler) deleteSecret(w http.ResponseWriter, r *http.Request) error {
-	var body secretBody
-	if err := read(r, &body); err != nil {
-		return err
-	}
-	if err := h.s.DeleteSecret(r.Context(), body.Origin, body.Name); err != nil {
-		return err
-	}
-	return noContent(w)
-}
-
-func (h *handler) settings(w http.ResponseWriter, r *http.Request) error {
-	s, err := h.s.Settings(r.Context())
-	if err != nil {
-		return err
-	}
-	return ok(w, s)
-}
-
-func (h *handler) putSettings(w http.ResponseWriter, r *http.Request) error {
-	var body map[string]json.RawMessage
-	if err := read(r, &body); err != nil {
-		return err
-	}
-	if err := h.s.PutSettings(r.Context(), body); err != nil {
-		return err
-	}
-	return noContent(w)
-}
-
-func (h *handler) settingsSchema(w http.ResponseWriter, r *http.Request) error {
-	return ok(w, h.s.SettingsSchema())
-}
-
-// notFound は ErrNotFound に、何がないかの文を付ける。
-func notFound(err error, format string, args ...any) error {
-	if errors.Is(err, service.ErrNotFound) {
-		return status(http.StatusNotFound, diag.List{{Message: fmt.Sprintf(format, args...)}})
-	}
-	return err
 }

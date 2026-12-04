@@ -1,65 +1,67 @@
-// Package service は常駐して、シナリオの下書き・承認・起動と、実行の再開・記録を受け持つ。
+// Package service は常駐して、タスクの下書き・承認・起動と、実行の再開・記録を受け持つ。
 // GUI・CLI・コーディネーターは、api パッケージの HTTP API を通してこれを使う。
 package service
 
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"sync"
+	"time"
 
 	"github.com/robfig/cron/v3"
 
 	"github.com/macrat/agentic-andy/internal/diag"
 	"github.com/macrat/agentic-andy/internal/op"
+	"github.com/macrat/agentic-andy/internal/origin"
 	"github.com/macrat/agentic-andy/internal/runner"
 	"github.com/macrat/agentic-andy/internal/scenario"
-	"github.com/macrat/agentic-andy/internal/schema"
 	"github.com/macrat/agentic-andy/internal/secrets"
 	"github.com/macrat/agentic-andy/internal/store"
 )
 
-// ErrNotFound は指したものがないこと。
-var ErrNotFound = store.ErrNotFound
-
-// ErrConflict は今の状態ではできないこと。
-var ErrConflict = errors.New("今の状態ではできません")
+var (
+	// ErrNotFound は指したものがないこと。
+	ErrNotFound = store.ErrNotFound
+	// ErrConflict は今の状態ではできないこと。
+	ErrConflict = errors.New("今の状態ではできません")
+)
 
 // Options はサービスの作り方。
 type Options struct {
-	// Dir はデータを置くフォルダ。andy.db、シナリオごとの作業フォルダ work/、実行ごとの状態 runs/ を置く。
-	Dir      string
-	Secrets  secrets.Store
-	Families []op.Family
-	Logger   *slog.Logger
+	// Dir はデータを置くフォルダ。andy.db、タスクごとの作業フォルダ work/、実行ごとの状態 runs/ を置く。
+	Dir     string
+	Secrets secrets.Store
+	Catalog *op.Catalog
+	Logger  *slog.Logger
 }
 
 // Service は常駐するサービス。
 type Service struct {
-	dir      string
-	store    *store.Store
-	secrets  secrets.Store
-	catalog  op.Catalog
-	settings map[string]*schema.Schema
-	families []op.Family
-	log      *slog.Logger
-	cron     *cron.Cron
+	dir     string
+	store   *store.Store
+	secrets secrets.Store
+	catalog *op.Catalog
+	schema  map[string]any
+	log     *slog.Logger
+	cron    *cron.Cron
 
-	ctx    context.Context
-	stop   context.CancelFunc
-	wg     sync.WaitGroup
-	mu     sync.Mutex
-	runs   map[string]*active
-	jobs   map[string]cron.EntryID
-	topics map[string]map[chan store.Event]struct{}
+	ctx  context.Context
+	stop context.CancelFunc
+	wg   sync.WaitGroup
+
+	mu          sync.Mutex
+	loaded      map[string]*scenario.Task
+	runs        map[string]*active
+	jobs        map[string]cron.EntryID
+	subscribers map[chan struct{}]struct{}
 }
 
 type active struct {
@@ -68,7 +70,7 @@ type active struct {
 	done      chan struct{}
 }
 
-// Open はサービスを作る。終わっていなかった実行を続きから動かし、承認済みのシナリオの定期起動を設定する。
+// Open はサービスを作る。終わっていなかった実行を続きから動かし、有効なタスクの定期起動を設定する。
 func Open(opts Options) (*Service, error) {
 	if err := os.MkdirAll(opts.Dir, 0o700); err != nil {
 		return nil, err
@@ -83,44 +85,40 @@ func Open(opts Options) (*Service, error) {
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	s := &Service{
-		dir:      opts.Dir,
-		store:    st,
-		secrets:  opts.Secrets,
-		catalog:  op.NewCatalog(opts.Families...),
-		settings: map[string]*schema.Schema{},
-		families: opts.Families,
-		log:      logger,
-		cron:     cron.New(cron.WithParser(scenario.CronParser)),
-		ctx:      ctx,
-		stop:     stop,
-		runs:     map[string]*active{},
-		jobs:     map[string]cron.EntryID{},
-		topics:   map[string]map[chan store.Event]struct{}{},
+		dir:         opts.Dir,
+		store:       st,
+		secrets:     opts.Secrets,
+		catalog:     opts.Catalog,
+		schema:      scenario.Schema(opts.Catalog),
+		log:         logger,
+		cron:        cron.New(cron.WithParser(scenario.CronParser)),
+		ctx:         ctx,
+		stop:        stop,
+		loaded:      map[string]*scenario.Task{},
+		runs:        map[string]*active{},
+		jobs:        map[string]cron.EntryID{},
+		subscribers: map[chan struct{}]struct{}{},
 	}
-	for _, f := range opts.Families {
-		if f.Section != "" {
-			s.settings[f.Section] = schema.MustCompile(f.SettingsSchema)
-		}
-	}
-	running, err := st.Runs(ctx, store.Running)
+	running, err := st.Runs(ctx, store.RunFilter{States: []store.State{store.Running}})
 	if err != nil {
 		st.Close()
 		return nil, err
 	}
 	for _, r := range running {
-		s.launch(r)
+		full, err := st.Run(ctx, r.ID)
+		if err != nil {
+			s.Close()
+			return nil, err
+		}
+		s.launch(full)
 	}
-	scenarios, err := st.Scenarios(ctx)
+	tasks, err := st.Documents(ctx, store.Tasks)
 	if err != nil {
 		s.Close()
 		return nil, err
 	}
-	for _, d := range scenarios {
-		if sc, err := scenario.Load(d.Body, s.catalog); err == nil {
-			s.schedule(sc)
-		} else {
-			s.log.Error("承認済みのシナリオが読めません", "scenario", d.Name, "error", err)
-		}
+	for _, d := range tasks {
+		s.schedule(d)
 	}
 	s.cron.Start()
 	return s, nil
@@ -134,122 +132,262 @@ func (s *Service) Close() error {
 	return s.store.Close()
 }
 
-// Schema はシナリオを書くための JSON Schema。
-func (s *Service) Schema() map[string]any { return scenario.Schema(s.catalog) }
+// Schema はタスクを書くための JSON Schema。
+func (s *Service) Schema() map[string]any { return s.schema }
 
-// Draft は下書きの検証の結果。
-type Draft struct {
-	Name    string          `json:"name"`
-	Version string          `json:"version"`
-	Flows   []scenario.Flow `json:"flows"`
+// load はタスクの JSON を読む。同じ版は 1 度だけ読む。
+func (s *Service) load(d store.Document) (*scenario.Task, error) {
+	s.mu.Lock()
+	t, ok := s.loaded[d.Version]
+	s.mu.Unlock()
+	if ok {
+		return t, nil
+	}
+	t, err := scenario.LoadTask(d.Body, s.catalog)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.loaded[d.Version] = t
+	s.mu.Unlock()
+	return t, nil
 }
 
-// PutDraft は下書きを検証して置く。通れば、承認画面に出すデータの流れと、承認に要る版を返す。
-// 誤りは diag.List で返す。
-func (s *Service) PutDraft(ctx context.Context, raw []byte) (Draft, error) {
-	sc, err := scenario.Load(raw, s.catalog)
-	if err != nil {
-		return Draft{}, err
-	}
-	body, version, err := canonical(raw)
-	if err != nil {
-		return Draft{}, err
-	}
-	if err := s.store.PutDraft(ctx, store.Document{Name: sc.Name, Body: body, Version: version}); err != nil {
-		return Draft{}, err
-	}
-	return Draft{Name: sc.Name, Version: version, Flows: scenario.Flows(sc)}, nil
+// Revision はタスクの 1 つの版。
+type Revision struct {
+	Version  string          `json:"version"`
+	Scenario json.RawMessage `json:"scenario"`
+	Trigger  json.RawMessage `json:"trigger,omitempty"`
+	Flows    []scenario.Flow `json:"flows"`
 }
 
-// canonical は JSON を整えて、その版(ハッシュ)を返す。
-func canonical(raw []byte) (json.RawMessage, string, error) {
+func (s *Service) revision(d store.Document) (*Revision, error) {
+	t, err := s.load(d)
+	if err != nil {
+		return nil, err
+	}
+	var parts struct {
+		Trigger  json.RawMessage `json:"trigger"`
+		Scenario json.RawMessage `json:"scenario"`
+	}
+	if err := json.Unmarshal(d.Body, &parts); err != nil {
+		return nil, err
+	}
+	return &Revision{Version: d.Version, Scenario: parts.Scenario, Trigger: parts.Trigger, Flows: scenario.Flows(t.Scenario)}, nil
+}
+
+// PutDraft はタスクの下書きを検証して置く。同じ名前の下書きは置き換える。誤りは diag.List で返す。
+func (s *Service) PutDraft(ctx context.Context, name string, raw []byte) (*Revision, error) {
+	if !scenario.NameRe.MatchString(name) {
+		return nil, diag.List{{Message: "タスクの名前は小文字・数字・ハイフン: " + name}}
+	}
+	if _, err := scenario.LoadTask(raw, s.catalog); err != nil {
+		return nil, err
+	}
 	var v any
 	if err := json.Unmarshal(raw, &v); err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	body, err := json.Marshal(v)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	sum := sha256.Sum256(body)
-	return body, hex.EncodeToString(sum[:8]), nil
-}
-
-// Document はシナリオの JSON と、そのデータの流れ。
-type Document struct {
-	store.Document
-	Flows []scenario.Flow `json:"flows"`
-}
-
-func (s *Service) withFlows(d store.Document) Document {
-	out := Document{Document: d, Flows: []scenario.Flow{}}
-	if sc, err := scenario.Load(d.Body, s.catalog); err == nil {
-		out.Flows = scenario.Flows(sc)
+	version, err := runner.Digest(v)
+	if err != nil {
+		return nil, err
 	}
-	return out
+	d := store.Document{Name: name, Body: body, Version: version}
+	if err := s.store.PutDraft(ctx, d); err != nil {
+		return nil, err
+	}
+	return s.revision(d)
 }
 
-func (s *Service) Drafts(ctx context.Context) ([]store.Document, error) { return s.store.Drafts(ctx) }
-
-func (s *Service) Draft(ctx context.Context, name string) (Document, error) {
-	d, err := s.store.Draft(ctx, name)
-	return s.withFlows(d), err
-}
-
+// DeleteDraft はタスクの下書きを消す。
 func (s *Service) DeleteDraft(ctx context.Context, name string) error {
-	return s.store.DeleteDraft(ctx, name)
+	if err := s.store.DeleteDocument(ctx, store.Drafts, name); err != nil {
+		return fmt.Errorf("タスク %s の下書きが%w", name, err)
+	}
+	return nil
 }
 
-// Approve は承認画面で見せた版の下書きだけを登録し、定期起動を設定し直す。
+// Approve は承認画面で見せた版の下書きを登録し、定期起動を設定し直す。
 func (s *Service) Approve(ctx context.Context, name, version string) error {
 	d, err := s.store.Approve(ctx, name, version)
 	if errors.Is(err, store.ErrVersion) {
 		return diag.List{{Path: "/version", Message: err.Error()}}
 	}
 	if err != nil {
-		return err
+		return fmt.Errorf("タスク %s の下書きが%w", name, err)
 	}
-	sc, err := scenario.Load(d.Body, s.catalog)
-	if err != nil {
-		return err
-	}
-	s.schedule(sc)
+	s.schedule(d)
 	return nil
 }
 
-func (s *Service) Scenarios(ctx context.Context) ([]store.Document, error) {
-	return s.store.Scenarios(ctx)
+// RunSummary は実行の概要。
+type RunSummary struct {
+	ID      string          `json:"id"`
+	Task    string          `json:"task"`
+	State   store.State     `json:"state"`
+	Error   json.RawMessage `json:"error,omitempty"`
+	Created time.Time       `json:"createdAt"`
+	Updated time.Time       `json:"updatedAt"`
 }
 
-func (s *Service) Scenario(ctx context.Context, name string) (Document, error) {
-	d, err := s.store.Scenario(ctx, name)
-	return s.withFlows(d), err
+func summary(r store.Run) RunSummary {
+	return RunSummary{ID: r.ID, Task: r.Task, State: r.State, Error: r.Error, Created: r.Created, Updated: r.Updated}
 }
 
-// DeleteScenario は承認済みのシナリオを消し、定期起動を止める。動いている実行は止めない。
-func (s *Service) DeleteScenario(ctx context.Context, name string) error {
-	if err := s.store.DeleteScenario(ctx, name); err != nil {
-		return err
+// TaskSummary はタスクの一覧の 1 行。
+type TaskSummary struct {
+	Name    string          `json:"name"`
+	Trigger json.RawMessage `json:"trigger,omitempty"`
+	Enabled bool            `json:"enabled"`
+	Next    *time.Time      `json:"next,omitempty"`
+	Last    *RunSummary     `json:"last,omitempty"`
+	// Pending なら、承認を待つ下書き(新しいタスクか変更)がある。
+	Pending bool `json:"pending"`
+}
+
+// TaskDetail はタスクと、その承認済みの版と、承認を待つ下書き。
+type TaskDetail struct {
+	TaskSummary
+	Current *Revision `json:"current,omitempty"`
+	Draft   *Revision `json:"draft,omitempty"`
+}
+
+// Tasks は承認済みと承認待ちのタスクを名前の順に返す。
+func (s *Service) Tasks(ctx context.Context) ([]TaskSummary, error) {
+	tasks, err := s.store.Documents(ctx, store.Tasks)
+	if err != nil {
+		return nil, err
+	}
+	drafts, err := s.store.Documents(ctx, store.Drafts)
+	if err != nil {
+		return nil, err
+	}
+	last, err := s.store.Runs(ctx, store.RunFilter{LatestPerTask: true})
+	if err != nil {
+		return nil, err
+	}
+	rows := map[string]*TaskSummary{}
+	for _, d := range tasks {
+		rows[d.Name] = s.summarize(d)
+	}
+	for _, d := range drafts {
+		if rows[d.Name] == nil {
+			rows[d.Name] = &TaskSummary{Name: d.Name}
+		}
+		rows[d.Name].Pending = true
+	}
+	for _, r := range last {
+		if row := rows[r.Task]; row != nil {
+			sum := summary(r)
+			row.Last = &sum
+		}
+	}
+	out := []TaskSummary{}
+	for _, name := range slices.Sorted(maps.Keys(rows)) {
+		out = append(out, *rows[name])
+	}
+	return out, nil
+}
+
+func (s *Service) summarize(d store.Document) *TaskSummary {
+	row := &TaskSummary{Name: d.Name, Enabled: d.Enabled}
+	rev, err := s.revision(d)
+	if err != nil {
+		s.log.Error("承認済みのタスクが読めません", "task", d.Name, "error", err)
+		return row
+	}
+	row.Trigger = rev.Trigger
+	if t, _ := s.load(d); d.Enabled && t.Trigger != nil {
+		next := t.Trigger.Next(time.Now())
+		row.Next = &next
+	}
+	return row
+}
+
+// Task はタスクを返す。
+func (s *Service) Task(ctx context.Context, name string) (TaskDetail, error) {
+	var out TaskDetail
+	out.Name = name
+	if d, err := s.store.Document(ctx, store.Tasks, name); err == nil {
+		out.TaskSummary = *s.summarize(d)
+		if out.Current, err = s.revision(d); err != nil {
+			return out, err
+		}
+	} else if !errors.Is(err, ErrNotFound) {
+		return out, err
+	}
+	if d, err := s.store.Document(ctx, store.Drafts, name); err == nil {
+		out.Pending = true
+		if out.Draft, err = s.revision(d); err != nil {
+			return out, err
+		}
+	} else if !errors.Is(err, ErrNotFound) {
+		return out, err
+	}
+	if out.Current == nil && out.Draft == nil {
+		return out, fmt.Errorf("タスク %s が%w", name, ErrNotFound)
+	}
+	last, err := s.store.Runs(ctx, store.RunFilter{Task: name, LatestPerTask: true})
+	if err != nil {
+		return out, err
+	}
+	if len(last) > 0 {
+		sum := summary(last[0])
+		out.Last = &sum
+	}
+	return out, nil
+}
+
+// DeleteTask はタスクとその下書きを消し、定期起動を止める。動いている実行と実行の記録は残す。
+func (s *Service) DeleteTask(ctx context.Context, name string) error {
+	errTask := s.store.DeleteDocument(ctx, store.Tasks, name)
+	errDraft := s.store.DeleteDocument(ctx, store.Drafts, name)
+	if errors.Is(errTask, ErrNotFound) && errors.Is(errDraft, ErrNotFound) {
+		return fmt.Errorf("タスク %s が%w", name, ErrNotFound)
+	}
+	for _, err := range []error{errTask, errDraft} {
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
 	}
 	s.unschedule(name)
 	return nil
 }
 
-func (s *Service) schedule(sc *scenario.Scenario) {
-	s.unschedule(sc.Name)
-	if sc.Schedule == "" {
-		return
+// SetEnabled はタスクの自動の起動を有効か無効にする。
+func (s *Service) SetEnabled(ctx context.Context, name string, enabled bool) error {
+	if err := s.store.SetEnabled(ctx, name, enabled); err != nil {
+		return fmt.Errorf("タスク %s が%w", name, err)
 	}
-	name := sc.Name
-	id, err := s.cron.AddFunc(sc.Schedule, func() {
-		if _, err := s.Start(s.ctx, name, map[string]any{}); err != nil {
-			s.log.Error("定期起動できません", "scenario", name, "error", err)
-		}
-	})
+	d, err := s.store.Document(ctx, store.Tasks, name)
 	if err != nil {
-		s.log.Error("定期起動を設定できません", "scenario", name, "error", err)
+		return err
+	}
+	s.schedule(d)
+	return nil
+}
+
+// schedule は承認済みのタスクの定期起動を設定し直す。
+func (s *Service) schedule(d store.Document) {
+	s.unschedule(d.Name)
+	t, err := s.load(d)
+	if err != nil {
+		s.log.Error("承認済みのタスクが読めません", "task", d.Name, "error", err)
 		return
 	}
+	if !d.Enabled || t.Trigger == nil {
+		return
+	}
+	name, args := d.Name, t.Trigger.Args
+	id := s.cron.Schedule(t.Trigger.Schedule, cron.FuncJob(func() {
+		if _, err := s.Start(s.ctx, name, args); err != nil {
+			s.log.Error("定期起動できません", "task", name, "error", err)
+		}
+	}))
 	s.mu.Lock()
 	s.jobs[name] = id
 	s.mu.Unlock()
@@ -264,30 +402,31 @@ func (s *Service) unschedule(name string) {
 	}
 }
 
-// Start は承認済みのシナリオを引数を渡して動かし始め、実行 ID を返す。引数の誤りは diag.List で返す。
+// Start は承認済みのタスクを引数を渡して動かし始め、実行 ID を返す。引数の誤りは本文の params の位置付きの diag.List で返す。
 func (s *Service) Start(ctx context.Context, name string, params map[string]any) (string, error) {
-	d, err := s.store.Scenario(ctx, name)
+	d, err := s.store.Document(ctx, store.Tasks, name)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("承認済みのタスク %s が%w", name, err)
 	}
-	sc, err := scenario.Load(d.Body, s.catalog)
+	t, err := s.load(d)
 	if err != nil {
 		return "", err
 	}
 	if params == nil {
 		params = map[string]any{}
 	}
-	if errs := scenario.CheckParams(sc, params); len(errs) > 0 {
+	if errs := scenario.CheckParams(t.Scenario, params, "/params"); len(errs) > 0 {
 		return "", errs
 	}
 	rawParams, err := json.Marshal(params)
 	if err != nil {
 		return "", err
 	}
-	r := store.Run{ID: rand.Text(), Scenario: name, Body: d.Body, Params: rawParams, State: store.Running}
+	r := store.Run{ID: rand.Text(), Task: name, Body: t.Raw, Params: rawParams, State: store.Running}
 	if err := s.store.CreateRun(ctx, r); err != nil {
 		return "", err
 	}
+	s.publish(ctx, r.ID, runner.Event{Type: "state", State: string(store.Running)})
 	s.launch(r)
 	return r.ID, nil
 }
@@ -336,29 +475,32 @@ func (s *Service) launch(r store.Run) {
 		delete(s.runs, r.ID)
 		s.mu.Unlock()
 
-		state, rawOutput, rawErr := store.Done, json.RawMessage(nil), json.RawMessage(nil)
+		event := runner.Event{Type: "state"}
+		var rawOutput, rawErr json.RawMessage
 		switch {
 		case cancelled:
-			state = store.Cancelled
+			event.State = string(store.Cancelled)
 		case s.ctx.Err() != nil:
 			// 終了するときは running のまま残し、次に開いたときに続ける
 			return
-		case err != nil:
-			state = store.Failed
-			rawErr, _ = json.Marshal(runError(err))
-		default:
-			if rawOutput, err = json.Marshal(output); err != nil {
-				state, rawOutput = store.Failed, nil
-				rawErr, _ = json.Marshal(RunError{Message: err.Error()})
+		case err == nil:
+			event.State = string(store.Done)
+			if rawOutput, err = json.Marshal(output); err == nil {
+				break
 			}
+			fallthrough
+		default:
+			re := runError(err)
+			event.State, event.Path, event.Key, event.Error = string(store.Failed), re.Path, re.Key, re.Message
+			rawErr, _ = json.Marshal(re)
 		}
 		// 終了の処理は実行の文脈が切れても最後まで行う
 		bg := context.WithoutCancel(ctx)
-		if err := s.store.FinishRun(bg, r.ID, state, rawOutput, rawErr); err != nil {
+		if err := s.store.Transition(bg, r.ID, []store.State{store.Running}, store.State(event.State), rawOutput, rawErr); err != nil {
 			s.log.Error("実行の結果を保存できません", "run", r.ID, "error", err)
 		}
-		s.publish(bg, r.ID, map[string]any{"type": "state", "state": state, "error": rawErr})
-		s.log.Info("実行が終わりました", "run", r.ID, "scenario", r.Scenario, "state", state)
+		s.publish(bg, r.ID, event)
+		s.log.Info("実行が終わりました", "run", r.ID, "task", r.Task, "state", event.State)
 	}()
 }
 
@@ -371,7 +513,7 @@ func (s *Service) execute(ctx context.Context, r store.Run) (any, error) {
 	if err := json.Unmarshal(r.Params, &params); err != nil {
 		return nil, err
 	}
-	workdir := filepath.Join(s.dir, "work", sc.Name)
+	workdir := filepath.Join(s.dir, "work", r.Task)
 	stateDir := filepath.Join(s.dir, "runs", r.ID)
 	for _, d := range []string{workdir, stateDir} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -387,6 +529,10 @@ func (s *Service) execute(ctx context.Context, r store.Run) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	journal, err := s.store.OpenJournal(ctx, r.ID)
+	if err != nil {
+		return nil, err
+	}
 	env := &op.Env{RunID: r.ID, Workdir: root, Origins: sc.Origins, Secrets: s.secrets, Settings: settings, StateDir: stateDir}
 	defer func() {
 		if err := env.Close(); err != nil {
@@ -395,103 +541,147 @@ func (s *Service) execute(ctx context.Context, r store.Run) (any, error) {
 	}()
 	run := &runner.Runner{
 		Scenario: sc,
-		Journal:  s.store.Journal(r.ID),
+		Journal:  journal,
 		Env:      env,
 		Event:    func(e runner.Event) { s.publish(context.WithoutCancel(ctx), r.ID, e) },
 	}
 	return run.Run(ctx, params)
 }
 
-// publish は実行の経過を保存し、購読している人に送る。
-func (s *Service) publish(ctx context.Context, run string, event any) {
+// Event は実行の経過。Seq はすべての実行を通した通し番号。
+type Event struct {
+	Seq  int64           `json:"seq"`
+	Run  string          `json:"run"`
+	Task string          `json:"task"`
+	Body json.RawMessage `json:"event"`
+}
+
+// publish は実行の経過を保存し、購読している人に知らせる。
+func (s *Service) publish(ctx context.Context, run string, event runner.Event) {
+	if event.Time.IsZero() {
+		event.Time = time.Now()
+	}
 	body, err := json.Marshal(event)
 	if err != nil {
 		s.log.Error("経過を JSON にできません", "run", run, "error", err)
 		return
 	}
-	seq, err := s.store.AddEvent(ctx, run, body)
-	if err != nil {
+	if _, err := s.store.AddEvent(ctx, run, body); err != nil {
 		s.log.Error("経過を保存できません", "run", run, "error", err)
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for ch := range s.topics[run] {
+	for ch := range s.subscribers {
 		select {
-		case ch <- store.Event{Seq: seq, Body: body}:
+		case ch <- struct{}{}:
 		default:
-			// 受け取りが追いつかない購読者は、取りこぼしを Events で取り直す
+			// まだ読まれていない知らせがあれば、それで足りる
 		}
 	}
 }
 
-// Subscribe は実行の新しい経過を受け取る。終わったら cancel を呼ぶ。
-func (s *Service) Subscribe(run string) (events <-chan store.Event, cancel func()) {
-	ch := make(chan store.Event, 64)
+// Subscribe は新しい経過が保存されたことを知らせる。中身は Events で読む。終わったら cancel を呼ぶ。
+func (s *Service) Subscribe() (notify <-chan struct{}, cancel func()) {
+	ch := make(chan struct{}, 1)
 	s.mu.Lock()
-	if s.topics[run] == nil {
-		s.topics[run] = map[chan store.Event]struct{}{}
-	}
-	s.topics[run][ch] = struct{}{}
+	s.subscribers[ch] = struct{}{}
 	s.mu.Unlock()
 	return ch, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		delete(s.topics[run], ch)
-		if len(s.topics[run]) == 0 {
-			delete(s.topics, run)
-		}
+		delete(s.subscribers, ch)
 	}
 }
 
-// Events は実行の経過のうち、通し番号が after より後のもの。
-func (s *Service) Events(ctx context.Context, run string, after int64) ([]store.Event, error) {
-	return s.store.Events(ctx, run, after)
+// Events は通し番号が after より後の経過を古い順に返す。run が空ならすべての実行。
+func (s *Service) Events(ctx context.Context, run string, after int64) ([]Event, error) {
+	events, err := s.store.Events(ctx, run, after)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Event, len(events))
+	for i, e := range events {
+		out[i] = Event(e)
+	}
+	return out, nil
+}
+
+// LastEventSeq はいちばん新しい経過の通し番号。
+func (s *Service) LastEventSeq(ctx context.Context) (int64, error) {
+	return s.store.LastEventSeq(ctx)
 }
 
 // Runs はすべての実行を新しい順に返す。
-func (s *Service) Runs(ctx context.Context) ([]store.Run, error) { return s.store.Runs(ctx, "") }
+func (s *Service) Runs(ctx context.Context) ([]RunSummary, error) {
+	runs, err := s.store.Runs(ctx, store.RunFilter{})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RunSummary, len(runs))
+	for i, r := range runs {
+		out[i] = summary(r)
+	}
+	return out, nil
+}
 
-// RunDetail は実行と、始めたときのシナリオの写しと、記録。
+// RunDetail は実行と、始めたときのシナリオと引数の写しと、記録。
 type RunDetail struct {
-	store.Run
-	Definition json.RawMessage            `json:"definition"`
-	Journal    map[string]json.RawMessage `json:"journal"`
+	RunSummary
+	Scenario json.RawMessage            `json:"scenario"`
+	Params   json.RawMessage            `json:"params"`
+	Output   json.RawMessage            `json:"output,omitempty"`
+	Journal  map[string]json.RawMessage `json:"journal"`
 }
 
 // Run は実行を返す。
 func (s *Service) Run(ctx context.Context, id string) (RunDetail, error) {
 	r, err := s.store.Run(ctx, id)
 	if err != nil {
-		return RunDetail{}, err
+		return RunDetail{}, fmt.Errorf("実行 %s が%w", id, err)
 	}
-	journal, err := s.store.Journal(id).Entries(ctx)
+	journal, err := s.store.OpenJournal(ctx, id)
 	if err != nil {
 		return RunDetail{}, err
 	}
-	return RunDetail{Run: r, Definition: r.Body, Journal: journal}, nil
+	return RunDetail{RunSummary: summary(r), Scenario: r.Body, Params: r.Params, Output: r.Output, Journal: journal.Entries()}, nil
 }
 
-// Resume は失敗した実行を記録から続ける。
+// RunExists は実行があるかを確かめる。なければ ErrNotFound。
+func (s *Service) RunExists(ctx context.Context, id string) error {
+	if _, err := s.store.RunState(ctx, id); err != nil {
+		return fmt.Errorf("実行 %s が%w", id, err)
+	}
+	return nil
+}
+
+func (s *Service) transitionError(id string, err error) error {
+	if errors.Is(err, store.ErrState) {
+		return fmt.Errorf("実行 %s は今の状態では続けられません: %w", id, ErrConflict)
+	}
+	if errors.Is(err, ErrNotFound) {
+		return fmt.Errorf("実行 %s が%w", id, err)
+	}
+	return err
+}
+
+// Resume は失敗したか止めた実行を記録から続ける。
 func (s *Service) Resume(ctx context.Context, id string) error {
+	if err := s.store.Transition(ctx, id, []store.State{store.Failed, store.Cancelled}, store.Running, nil, nil); err != nil {
+		return s.transitionError(id, err)
+	}
 	r, err := s.store.Run(ctx, id)
 	if err != nil {
 		return err
 	}
-	if r.State != store.Failed && r.State != store.Cancelled {
-		return fmt.Errorf("実行 %s は %s です: %w", id, r.State, ErrConflict)
-	}
-	if err := s.store.FinishRun(ctx, id, store.Running, nil, nil); err != nil {
-		return err
-	}
-	s.publish(ctx, id, map[string]any{"type": "state", "state": store.Running})
+	s.publish(ctx, id, runner.Event{Type: "state", State: string(store.Running)})
 	s.launch(r)
 	return nil
 }
 
 // Cancel は動いている実行を止める。止めた実行は Resume で続けられる。
 func (s *Service) Cancel(ctx context.Context, id string) error {
-	if _, err := s.store.Run(ctx, id); err != nil {
+	if err := s.RunExists(ctx, id); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -509,40 +699,40 @@ func (s *Service) Cancel(ctx context.Context, id string) error {
 }
 
 // ResolveEffect は、外に影響が残る操作が動いたか分からないまま止まった記録を直す。
-// done なら動いたとして出力を null で記録し、そうでなければ次に動かし直す。
+// done なら動いたとして扱い、そうでなければ次に動かし直す。
 func (s *Service) ResolveEffect(ctx context.Context, id, key string, done bool) error {
-	r, err := s.store.Run(ctx, id)
+	state, err := s.store.RunState(ctx, id)
 	if err != nil {
-		return err
+		return fmt.Errorf("実行 %s が%w", id, err)
 	}
-	if r.State == store.Running {
+	if state == store.Running {
 		return fmt.Errorf("実行 %s は動いています: %w", id, ErrConflict)
 	}
-	j := s.store.Journal(id)
-	started, ok, err := j.Get(key + runner.StartedSuffix)
+	journal, err := s.store.OpenJournal(ctx, id)
 	if err != nil {
 		return err
 	}
-	if !ok || string(started) != "true" {
-		return diag.List{{Path: "/key", Message: "動いたか分からない操作の記録ではありません: " + key}}
+	err = runner.ResolveEffect(journal, key, done)
+	if errors.Is(err, runner.ErrNotInterrupted) {
+		return diag.List{{Path: "/key", Message: err.Error()}}
 	}
-	if done {
-		return j.Put(key, json.RawMessage("null"))
-	}
-	return j.Put(key+runner.StartedSuffix, json.RawMessage("false"))
+	return err
 }
 
 // SetSecret は秘密情報を、入力先のオリジンと名前で保管庫に置く。
-func (s *Service) SetSecret(ctx context.Context, origin, name, value string) error {
-	if _, err := secrets.Origin(origin); err != nil {
+func (s *Service) SetSecret(ctx context.Context, rawOrigin, name, value string) error {
+	if _, err := origin.Of(rawOrigin); err != nil {
 		return diag.List{{Path: "/origin", Message: err.Error()}}
 	}
-	return s.secrets.Set(ctx, origin, name, value)
+	return s.secrets.Set(ctx, rawOrigin, name, value)
 }
 
 // DeleteSecret は秘密情報を消す。
-func (s *Service) DeleteSecret(ctx context.Context, origin, name string) error {
-	return s.secrets.Delete(ctx, origin, name)
+func (s *Service) DeleteSecret(ctx context.Context, rawOrigin, name string) error {
+	if _, err := origin.Of(rawOrigin); err != nil {
+		return diag.List{{Path: "/origin", Message: err.Error()}}
+	}
+	return s.secrets.Delete(ctx, rawOrigin, name)
 }
 
 // Settings は設定を返す。
@@ -551,54 +741,12 @@ func (s *Service) Settings(ctx context.Context) (map[string]json.RawMessage, err
 }
 
 // SettingsSchema は設定の JSON Schema。
-func (s *Service) SettingsSchema() map[string]any {
-	props := map[string]any{}
-	for name := range s.settings {
-		props[name] = map[string]any{"$ref": "#/$defs/" + name}
-	}
-	defs := map[string]any{}
-	for _, f := range s.families {
-		if f.Section != "" {
-			defs[f.Section] = f.SettingsSchema
-		}
-	}
-	return map[string]any{
-		"$schema":              "https://json-schema.org/draft/2020-12/schema",
-		"type":                 "object",
-		"properties":           props,
-		"additionalProperties": false,
-		"$defs":                defs,
-	}
-}
+func (s *Service) SettingsSchema() map[string]any { return s.catalog.SettingsSchema() }
 
 // PutSettings は設定を検証して置き換える。誤りは diag.List で返す。
 func (s *Service) PutSettings(ctx context.Context, settings map[string]json.RawMessage) error {
-	var errs diag.List
-	for _, name := range sortedKeys(settings) {
-		sch, ok := s.settings[name]
-		path := diag.Pointer("", name)
-		if !ok {
-			errs.Add(path, "知らない設定です")
-			continue
-		}
-		var v any
-		if err := json.Unmarshal(settings[name], &v); err != nil {
-			errs.Add(path, "JSON として読めません: %v", err)
-			continue
-		}
-		errs = append(errs, sch.Validate(v, path)...)
-	}
-	if len(errs) > 0 {
+	if errs := s.catalog.CheckSettings(settings); len(errs) > 0 {
 		return errs
 	}
 	return s.store.PutSettings(ctx, settings)
-}
-
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }

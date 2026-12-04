@@ -1,98 +1,99 @@
 {
-  "name": "invoice-inbox",
-  "steps": [
-    {
-      "id": "files",
-      "op": "file.list",
-      "args": {
-        "pattern": "inbox/*.pdf"
-      }
-    },
-    {
-      "id": "bills",
-      "foreach": {
-        "$ref": "files"
+  "scenario": {
+    "steps": [
+      {
+        "id": "files",
+        "op": "file.list",
+        "args": {
+          "pattern": "inbox/*.pdf"
+        }
       },
-      "as": "file",
-      "concurrency": 4,
-      "steps": [
-        {
-          "id": "text",
-          "op": "pdf.text",
-          "args": {
-            "path": {
-              "$ref": "file"
-            }
-          }
+      {
+        "id": "bills",
+        "foreach": {
+          "$ref": "files"
         },
-        {
-          "id": "invoice",
-          "op": "llm",
-          "args": {
-            "prompt": "請求書から項目を抜き出す",
-            "input": {
-              "$ref": "text"
-            },
-            "schema": {
-              "type": "object",
-              "properties": {
+        "as": "file",
+        "concurrency": 4,
+        "steps": [
+          {
+            "id": "text",
+            "op": "pdf.text",
+            "args": {
+              "path": {
+                "$ref": "file"
+              }
+            }
+          },
+          {
+            "id": "invoice",
+            "op": "llm",
+            "args": {
+              "prompt": "請求書から項目を抜き出す",
+              "input": {
+                "$ref": "text"
+              },
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "vendor": {
+                    "type": "string"
+                  },
+                  "amount": {
+                    "type": "number"
+                  },
+                  "due": {
+                    "type": "string",
+                    "format": "date"
+                  }
+                },
+                "required": [
+                  "vendor",
+                  "amount",
+                  "due"
+                ]
+              }
+            }
+          },
+          {
+            "id": "record",
+            "op": "mcp",
+            "args": {
+              "server": "accounting",
+              "tool": "create_bill",
+              "args": {
                 "vendor": {
-                  "type": "string"
+                  "$ref": "invoice.vendor"
                 },
                 "amount": {
-                  "type": "number"
+                  "$ref": "invoice.amount"
                 },
-                "due": {
-                  "type": "string",
-                  "format": "date"
+                "due_date": {
+                  "$ref": "invoice.due"
                 }
-              },
-              "required": [
-                "vendor",
-                "amount",
-                "due"
-              ]
-            }
-          }
-        },
-        {
-          "id": "record",
-          "op": "mcp",
-          "args": {
-            "server": "accounting",
-            "tool": "create_bill",
-            "args": {
-              "vendor": {
-                "$ref": "invoice.vendor"
-              },
-              "amount": {
-                "$ref": "invoice.amount"
-              },
-              "due_date": {
-                "$ref": "invoice.due"
               }
             }
           }
+        ],
+        "output": {
+          "file": {
+            "$ref": "file"
+          },
+          "bill": {
+            "$ref": "record"
+          }
         }
-      ],
-      "output": {
-        "file": {
-          "$ref": "file"
-        },
-        "bill": {
-          "$ref": "record"
+      },
+      {
+        "id": "log",
+        "op": "file.write",
+        "args": {
+          "path": "processed.json",
+          "content": {
+            "$ref": "bills"
+          }
         }
       }
-    },
-    {
-      "id": "log",
-      "op": "file.write",
-      "args": {
-        "path": "processed.json",
-        "content": {
-          "$ref": "bills"
-        }
-      }
-    }
-  ]
+    ]
+  }
 }

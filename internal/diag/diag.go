@@ -36,12 +36,11 @@ func (l *List) Add(path, format string, args ...any) {
 	*l = append(*l, Error{Path: path, Message: fmt.Sprintf(format, args...)})
 }
 
-// Err は誤りがなければ nil、あれば List を返す。
-func (l List) Err() error {
-	if len(l) == 0 {
-		return nil
-	}
-	return l
+// Is は err が利用者の要求の誤り(List か Error)か。
+func Is(err error) bool {
+	var list List
+	var one Error
+	return errors.As(err, &list) || errors.As(err, &one)
 }
 
 // From は err を誤りの一覧にする。List や Error でなければ、位置のない 1 件にする。

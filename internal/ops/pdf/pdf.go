@@ -9,7 +9,7 @@ var Family = op.Family{
 		{
 			Name:   "pdf.text",
 			Output: "ページごとの文字列の配列。画像だけのページは空になる",
-			Args:   []*op.Arg{{Name: "path", Schema: map[string]any{"type": "string", "minLength": 1}, Description: "作業フォルダからのパス"}},
+			Args:   []*op.Arg{{Name: "path", Schema: op.NonEmptyString, Description: "作業フォルダからのパス"}},
 			Run:    op.Unimplemented,
 		},
 	},

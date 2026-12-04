@@ -19,7 +19,7 @@ func TestUnfinishedRunResumesAfterRestart(t *testing.T) {
 	dir := t.TempDir()
 	release := make(chan struct{})
 	var calls atomic.Int32
-	family := op.Family{Specs: []*op.Spec{
+	catalog := op.NewCatalog(op.Family{Specs: []*op.Spec{
 		{Name: "t.step", Args: []*op.Arg{{Name: "value"}}, Run: func(ctx context.Context, c *op.Call) (any, error) {
 			calls.Add(1)
 			select {
@@ -29,9 +29,9 @@ func TestUnfinishedRunResumesAfterRestart(t *testing.T) {
 				return nil, ctx.Err()
 			}
 		}},
-	}}
+	}})
 	open := func() *Service {
-		s, err := Open(Options{Dir: dir, Secrets: &secrets.Memory{}, Families: []op.Family{family},
+		s, err := Open(Options{Dir: dir, Secrets: &secrets.Memory{}, Catalog: catalog,
 			Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 		if err != nil {
 			t.Fatal(err)
@@ -39,7 +39,7 @@ func TestUnfinishedRunResumesAfterRestart(t *testing.T) {
 		return s
 	}
 	s := open()
-	d, err := s.PutDraft(ctx, []byte(`{"name":"a","steps":[{"id":"x","op":"t.step","args":{"value":1}}],"output":{"$ref":"x"}}`))
+	d, err := s.PutDraft(ctx, "a", []byte(`{"scenario":{"steps":[{"id":"x","op":"t.step","args":{"value":1}}],"output":{"$ref":"x"}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}

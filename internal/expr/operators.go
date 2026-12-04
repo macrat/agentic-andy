@@ -1,12 +1,15 @@
 package expr
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -148,11 +151,11 @@ type OperatorDoc struct {
 
 // Operators は演算子の一覧を名前の順に返す。
 func Operators() []OperatorDoc {
-	docs := make([]OperatorDoc, 0, len(operators))
-	for name, op := range operators {
+	var docs []OperatorDoc
+	for _, name := range slices.Sorted(maps.Keys(operators)) {
+		op := operators[name]
 		docs = append(docs, OperatorDoc{Name: name, Description: op.description, Arity: op.arity})
 	}
-	sort.Slice(docs, func(i, j int) bool { return docs[i].Name < docs[j].Name })
 	return docs
 }
 
@@ -178,25 +181,15 @@ func compare(ok func(int) bool) func([]any) (any, error) {
 		switch x := a[0].(type) {
 		case float64:
 			if y, same := a[1].(float64); same {
-				return ok(cmpFloat(x, y)), nil
+				return ok(cmp.Compare(x, y)), nil
 			}
 		case string:
 			if y, same := a[1].(string); same {
-				return ok(strings.Compare(x, y)), nil
+				return ok(cmp.Compare(x, y)), nil
 			}
 		}
 		return nil, errorf("比べられません: %s と %s", show(a[0]), show(a[1]))
 	}
-}
-
-func cmpFloat(x, y float64) int {
-	switch {
-	case x < y:
-		return -1
-	case x > y:
-		return 1
-	}
-	return 0
 }
 
 // Bool は v が true か false ならその値を返す。
@@ -239,8 +232,8 @@ func child(value any, key string) (any, bool) {
 		c, ok := v[key]
 		return c, ok
 	case []any:
-		var i int
-		if _, err := fmt.Sscanf(key, "%d", &i); err != nil || fmt.Sprint(i) != key || i < 0 || i >= len(v) {
+		i, err := strconv.Atoi(key)
+		if err != nil || strconv.Itoa(i) != key || i < 0 || i >= len(v) {
 			return nil, false
 		}
 		return v[i], true

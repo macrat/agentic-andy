@@ -11,7 +11,6 @@ import (
 type Duration struct {
 	Years, Months, Days int
 	Clock               time.Duration
-	text                string
 }
 
 var durationRe = regexp.MustCompile(`^P(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$`)
@@ -32,7 +31,6 @@ func ParseDuration(s string) (Duration, error) {
 		Months: n(2),
 		Days:   n(3)*7 + n(4),
 		Clock:  time.Duration(n(5))*time.Hour + time.Duration(n(6))*time.Minute + time.Duration(seconds*float64(time.Second)),
-		text:   s,
 	}, nil
 }
 
@@ -40,5 +38,3 @@ func ParseDuration(s string) (Duration, error) {
 func (d Duration) After(t time.Time) time.Time {
 	return t.UTC().AddDate(d.Years, d.Months, d.Days).Add(d.Clock)
 }
-
-func (d Duration) String() string { return d.text }

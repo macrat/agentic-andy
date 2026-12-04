@@ -4,6 +4,9 @@
 package scenario
 
 import (
+	"maps"
+	"slices"
+
 	"github.com/macrat/agentic-andy/internal/expr"
 	"github.com/macrat/agentic-andy/internal/op"
 	"github.com/macrat/agentic-andy/internal/schema"
@@ -11,9 +14,6 @@ import (
 
 // Scenario は読み込み済みのシナリオ。
 type Scenario struct {
-	Name string
-	// Schedule は定期起動の cron 式。空なら定期起動しない。
-	Schedule string
 	// Origins はブラウザで開けるオリジン。
 	Origins []string
 	Procedure
@@ -28,9 +28,7 @@ type Procedure struct {
 	// Params は引数の名前と JSON Schema。
 	Params  map[string]any
 	schemas map[string]*schema.Schema
-	Steps   []Step
-	// Output は最後に評価して返す値。nil なら null。
-	Output expr.Expr
+	Block
 }
 
 // Step はシナリオの 1 ステップ。
@@ -50,7 +48,8 @@ func (b *Base) base() *Base { return b }
 // Info はステップの ID と位置を返す。
 func Info(s Step) Base { return *s.base() }
 
-// Block は、ステップの並びと、その最後に評価する値。
+// Block は、ステップの並びと、その最後に評価する値。Output が nil なら null。
+// ブロックの中のステップの名前は、ブロックの中と Output からだけ見える。
 type Block struct {
 	Steps  []Step
 	Output expr.Expr
@@ -62,7 +61,7 @@ type OpStep struct {
 	Op   string
 	Spec *op.Spec
 	// Args は引数。Literal の引数は expr.Literal、Fill の引数は値が式か expr.SecretRef の expr.Object。
-	Args map[string]expr.Expr
+	Args expr.Object
 	// Written は書いたままの引数。承認画面の送り先に使う。
 	Written map[string]any
 }
@@ -81,8 +80,7 @@ type ForeachStep struct {
 	Foreach     expr.Expr
 	As          string
 	Concurrency int
-	Steps       []Step
-	Output      expr.Expr
+	Block
 }
 
 // WhileStep は条件が true の間 steps を繰り返す。出力は最後の状態。
@@ -105,15 +103,14 @@ type WaitStep struct {
 type CallStep struct {
 	Base
 	Function string
-	Args     map[string]expr.Expr
+	Args     expr.Object
 }
 
-// TryStep は steps の失敗を値として受け止める。
+// TryStep はブロックの失敗を値として受け止める。シナリオでは steps を try に書く。
 // 出力は成功なら {ok: true, value: output の値}、失敗なら {ok: false, error: メッセージ}。
 type TryStep struct {
 	Base
-	Try    []Step
-	Output expr.Expr
+	Block
 }
 
 // FailStep は実行をエラーで止める。出力はない。
@@ -144,7 +141,7 @@ func Blocks(s Step) [][]Step {
 	case *WhileStep:
 		return [][]Step{s.Steps}
 	case *TryStep:
-		return [][]Step{s.Try}
+		return [][]Step{s.Steps}
 	}
 	return nil
 }
@@ -162,7 +159,7 @@ func Walk(steps []Step, f func(Step)) {
 // Procedures はシナリオ本体と関数を返す。関数は名前の順。
 func (s *Scenario) Procedures() []*Procedure {
 	out := []*Procedure{&s.Procedure}
-	for _, name := range sortedKeys(s.Functions) {
+	for _, name := range slices.Sorted(maps.Keys(s.Functions)) {
 		out = append(out, s.Functions[name])
 	}
 	return out

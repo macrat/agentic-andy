@@ -1,6 +1,8 @@
 package scenario
 
 import (
+	"maps"
+
 	"github.com/macrat/agentic-andy/internal/expr"
 	"github.com/macrat/agentic-andy/internal/op"
 )
@@ -9,10 +11,15 @@ type obj = map[string]any
 
 func ref(name string) obj { return obj{"$ref": "#/$defs/" + name} }
 
+func spec(c *op.Catalog, name string) *op.Spec {
+	s, _ := c.Spec(name)
+	return s
+}
+
 func describe(s obj, description string) obj {
-	out := obj{}
-	for k, v := range s {
-		out[k] = v
+	out := maps.Clone(s)
+	if out == nil {
+		out = obj{}
 	}
 	if description != "" {
 		out["description"] = description
@@ -36,16 +43,16 @@ func names(value obj) obj {
 	}
 }
 
-// Schema はシナリオを書くための JSON Schema を返す。LLM に渡す。
-// 読み込みは Load が行い、このスキーマと同じ決まりで、より詳しい位置と文で誤りを返す。
-func Schema(catalog op.Catalog) map[string]any {
+// Schema はタスクを書くための JSON Schema を返す。LLM に渡す。
+// 読み込みは LoadTask が行い、このスキーマと同じ決まりで、より詳しい位置と文で誤りを返す。
+func Schema(catalog *op.Catalog) map[string]any {
 	name := obj{"type": "string", "pattern": "^" + expr.NamePattern + "$"}
 	id := describe(name, "ステップ ID。後のステップから出力を参照する名前で、実行の記録とエラーの報告にも使う")
 	steps := ref("Steps")
 
 	stepsOf := []any{}
 	for _, opName := range catalog.Names() {
-		stepsOf = append(stepsOf, opStepSchema(catalog[opName], id))
+		stepsOf = append(stepsOf, opStepSchema(spec(catalog, opName), id))
 	}
 	block := strict(obj{
 		"steps":  steps,
@@ -125,8 +132,6 @@ func Schema(catalog op.Catalog) map[string]any {
 		"output": describe(ref("Expr"), "最後に評価して返す値"),
 	}
 	scenario := obj{
-		"name":     obj{"type": "string", "pattern": NameRe.String(), "description": "小文字・数字・ハイフン"},
-		"schedule": obj{"type": "string", "description": "定期起動する日時の cron 式(分 時 日 月 曜日)。`CRON_TZ=Asia/Tokyo ` を前に付けるとその時間帯、なければ PC の時間帯。定期起動するシナリオは params を持てない"},
 		"origins": obj{"type": "array", "items": obj{"type": "string", "format": "uri"},
 			"description": "ブラウザで開けるオリジン(例: https://example.com)。ブラウザ操作を使うなら必須"},
 		"functions": describe(names(strict(procedure, "steps")), "関数。外の名前は見えず、引数で受け取る。再帰はできない"),
@@ -134,14 +139,20 @@ func Schema(catalog op.Catalog) map[string]any {
 	for k, v := range procedure {
 		scenario[k] = v
 	}
-	s := strict(scenario, "name", "steps")
+	s := describe(strict(obj{
+		"trigger": describe(strict(obj{
+			"schedule": obj{"type": "string", "description": "起動する日時の cron 式(分 時 日 月 曜日)。`CRON_TZ=Asia/Tokyo ` を前に付けるとその時間帯、なければ PC の時間帯"},
+			"args":     describe(names(ref("Json")), "起動するときにシナリオに渡す引数。シナリオの params と合わせる"),
+		}, "schedule"), "自動で起動するきっかけ。省くと手で起動するときだけ動く"),
+		"scenario": ref("Scenario"),
+	}, "scenario"), "タスク。シナリオと、それを起動するきっかけの組")
 	s["$schema"] = "https://json-schema.org/draft/2020-12/schema"
-	s["description"] = "シナリオ。名前が見えるのは、引数と、同じか外側のブロックで前にあるステップの出力と、囲んでいる foreach・while の as"
 	s["$defs"] = obj{
-		"Steps": obj{"type": "array", "items": ref("Step")},
-		"Step":  obj{"anyOf": stepsOf},
-		"Block": block,
-		"Expr":  obj{"anyOf": exprOf, "description": "式。リテラルの JSON か、`$` で始まるキー 1 つのオブジェクト(参照・演算)"},
+		"Scenario": describe(strict(scenario, "steps"), "シナリオ。名前が見えるのは、引数と、同じか外側のブロックで前にあるステップの出力と、囲んでいる foreach・while の as"),
+		"Steps":    obj{"type": "array", "items": ref("Step")},
+		"Step":     obj{"anyOf": stepsOf},
+		"Block":    block,
+		"Expr":     obj{"anyOf": exprOf, "description": "式。リテラルの JSON か、`$` で始まるキー 1 つのオブジェクト(参照・演算)"},
 		"Json": obj{"anyOf": []any{
 			obj{"type": "string"}, obj{"type": "number"}, obj{"type": "boolean"}, obj{"type": "null"},
 			obj{"type": "array", "items": ref("Json")},

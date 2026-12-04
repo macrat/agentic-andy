@@ -5,25 +5,18 @@ package browser
 
 import "github.com/macrat/agentic-andy/internal/op"
 
-var str = map[string]any{"type": "string", "minLength": 1}
-
-func destination(written map[string]any) string {
-	if url, ok := written["url"].(string); ok {
-		return "browser.open:" + url
-	}
-	return ""
-}
+var str = op.NonEmptyString
 
 // Family はブラウザの操作。
 var Family = op.Family{
 	Specs: []*op.Spec{
 		{
-			Name:        "browser.open",
-			Output:      "null",
-			Browser:     true,
-			Destination: destination,
-			Args:        []*op.Arg{{Name: "url", Schema: str, Description: "開く URL。今のページからの相対でもよい"}},
-			Run:         op.Unimplemented,
+			Name:    "browser.open",
+			Output:  "null",
+			Browser: true,
+			URL:     "url",
+			Args:    []*op.Arg{{Name: "url", Schema: str, Description: "開く URL。今のページからの相対でもよい"}},
+			Run:     op.Unimplemented,
 		},
 		{
 			Name:    "browser.click",

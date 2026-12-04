@@ -4,30 +4,23 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"regexp"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/macrat/agentic-andy/internal/diag"
 	"github.com/macrat/agentic-andy/internal/expr"
 	"github.com/macrat/agentic-andy/internal/op"
+	"github.com/macrat/agentic-andy/internal/origin"
 	"github.com/macrat/agentic-andy/internal/schema"
 )
 
-// NameRe はシナリオの名前の形。
-var NameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
-
 // Load は JSON をシナリオとして読み、スキーマでは表せない決まりも確かめる。
-func Load(raw []byte, catalog op.Catalog) (*Scenario, error) {
+func Load(raw []byte, catalog *op.Catalog) (*Scenario, error) {
 	v, err := decodeJSON(raw)
 	if err != nil {
 		return nil, diag.List{{Message: "JSON として読めません: " + err.Error()}}
 	}
-	return LoadValue(v, catalog)
-}
-
-// LoadValue は JSON の値をシナリオとして読む。
-func LoadValue(v any, catalog op.Catalog) (*Scenario, error) {
 	p := &parser{catalog: catalog}
 	s := p.scenario(v)
 	if len(p.errs) > 0 {
@@ -52,7 +45,7 @@ func decodeJSON(raw []byte) (any, error) {
 }
 
 type parser struct {
-	catalog op.Catalog
+	catalog *op.Catalog
 	errs    diag.List
 }
 
@@ -137,11 +130,6 @@ func (p *parser) scenario(v any) *Scenario {
 		return &Scenario{}
 	}
 	s := &Scenario{}
-	s.Name = o.str("name", true)
-	if _, ok := o.m["name"]; ok && !NameRe.MatchString(s.Name) {
-		p.errs.Add(o.at("name"), "名前は小文字・数字・ハイフン")
-	}
-	s.Schedule = o.str("schedule", false)
 	if v, ok := o.get("origins", false); ok {
 		items, isArray := v.([]any)
 		if !isArray {
@@ -181,11 +169,11 @@ func (p *parser) origin(v any, path string) string {
 		p.errs.Add(path, "文字列ではありません")
 		return ""
 	}
-	origin, err := originOf(s)
+	o, err := origin.Of(s)
 	if err != nil {
 		p.errs.Add(path, "%v", err)
 	}
-	return origin
+	return o
 }
 
 func (p *parser) procedure(o *object, proc *Procedure) {
@@ -216,8 +204,7 @@ func (p *parser) procedure(o *object, proc *Procedure) {
 			}
 		}
 	}
-	proc.Steps = o.steps("steps")
-	proc.Output = o.expr("output", false)
+	proc.Block = o.block()
 }
 
 func (p *parser) steps(v any, path string) []Step {
@@ -264,10 +251,14 @@ func (p *parser) step(v any, path string) Step {
 		s = p.opStep(o, b)
 	case "if":
 		st := &IfStep{Base: b, If: o.expr("if", true)}
-		st.Then = p.block(o, "then", true)
-		if _, ok := o.m["else"]; ok {
-			e := p.block(o, "else", false)
+		if then := o.child("then", true); then != nil {
+			st.Then = then.block()
+			then.done()
+		}
+		if els := o.child("else", false); els != nil {
+			e := els.block()
 			st.Else = &e
+			els.done()
 		}
 		s = st
 	case "foreach":
@@ -279,8 +270,7 @@ func (p *parser) step(v any, path string) Step {
 			}
 			st.Concurrency = int(n)
 		}
-		st.Steps = o.steps("steps")
-		st.Output = o.expr("output", false)
+		st.Block = o.block()
 		s = st
 	case "while":
 		s = &WhileStep{
@@ -295,17 +285,15 @@ func (p *parser) step(v any, path string) Step {
 		}
 		s = &WaitStep{Base: b, Wait: d}
 	case "call":
-		st := &CallStep{Base: b, Function: o.name("call", true), Args: map[string]expr.Expr{}}
-		if v, ok := o.get("args", false); ok {
-			if ao := p.object(v, o.at("args")); ao != nil {
-				for _, k := range sortedKeys(ao.m) {
-					st.Args[k] = ao.expr(k, true)
-				}
+		st := &CallStep{Base: b, Function: o.name("call", true), Args: expr.Object{}}
+		if args := o.child("args", false); args != nil {
+			for _, k := range sortedKeys(args.m) {
+				st.Args[k] = args.expr(k, true)
 			}
 		}
 		s = st
 	case "try":
-		s = &TryStep{Base: b, Try: o.steps("try"), Output: o.expr("output", false)}
+		s = &TryStep{Base: b, Block: Block{Steps: o.steps("try"), Output: o.expr("output", false)}}
 	case "fail":
 		s = &FailStep{Base: b, Fail: o.expr("fail", true)}
 	}
@@ -313,34 +301,31 @@ func (p *parser) step(v any, path string) Step {
 	return s
 }
 
-func (p *parser) block(o *object, key string, required bool) Block {
+// block は steps と output をブロックとして読む。
+func (o *object) block() Block {
+	return Block{Steps: o.steps("steps"), Output: o.expr("output", false)}
+}
+
+// child は key のオブジェクトを読む。なければ nil。
+func (o *object) child(key string, required bool) *object {
 	v, ok := o.get(key, required)
 	if !ok {
-		return Block{}
+		return nil
 	}
-	bo := p.object(v, o.at(key))
-	if bo == nil {
-		return Block{}
-	}
-	b := Block{Steps: bo.steps("steps"), Output: bo.expr("output", false)}
-	bo.done()
-	return b
+	return o.p.object(v, o.at(key))
 }
 
 func (p *parser) opStep(o *object, b Base) Step {
 	name := o.str("op", true)
-	st := &OpStep{Base: b, Op: name, Args: map[string]expr.Expr{}, Written: map[string]any{}}
-	spec, ok := p.catalog[name]
+	st := &OpStep{Base: b, Op: name, Args: expr.Object{}, Written: map[string]any{}}
+	spec, ok := p.catalog.Spec(name)
 	if !ok {
 		p.errs.Add(o.at("op"), "op は %s のどれか", strings.Join(p.catalog.Names(), ", "))
 		o.get("args", false)
 		return st
 	}
 	st.Spec = spec
-	var args *object
-	if v, ok := o.get("args", false); ok {
-		args = p.object(v, o.at("args"))
-	}
+	args := o.child("args", false)
 	if args == nil {
 		args = &object{p: p, m: map[string]any{}, path: o.at("args"), used: map[string]bool{}}
 	}
@@ -357,7 +342,7 @@ func (p *parser) opStep(o *object, b Base) Step {
 			p.errs = append(p.errs, errs...)
 			st.Args[a.Name] = e
 		case op.Literal:
-			if sch := a.CompiledSchema(); sch != nil {
+			if sch := a.Compiled(); sch != nil {
 				p.errs = append(p.errs, sch.Validate(v, path)...)
 			}
 			p.errs = append(p.errs, expr.CheckPlain(v, path)...)
@@ -380,11 +365,4 @@ func (p *parser) opStep(o *object, b Base) Step {
 	return st
 }
 
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
-}
+func sortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }

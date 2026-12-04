@@ -9,7 +9,9 @@ package expr
 
 import (
 	"encoding/json"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/macrat/agentic-andy/internal/diag"
@@ -38,11 +40,10 @@ func (s Scope) With(name string, value any) Scope {
 
 // Clone は s の浅い写しを返す。
 func (s Scope) Clone() Scope {
-	next := make(Scope, len(s)+1)
-	for k, v := range s {
-		next[k] = v
+	if s == nil {
+		return Scope{}
 	}
-	return next
+	return maps.Clone(s)
 }
 
 // Expr は読み込み済みの式。
@@ -92,13 +93,7 @@ func (a Array) children() []Expr     { return a }
 func (Ref) children() []Expr         { return nil }
 func (SecretRef) children() []Expr   { return nil }
 func (o Operation) children() []Expr { return o.Args }
-func (o Object) children() []Expr {
-	out := make([]Expr, 0, len(o))
-	for _, v := range o {
-		out = append(out, v)
-	}
-	return out
-}
+func (o Object) children() []Expr    { return slices.Collect(maps.Values(o)) }
 
 func (l Literal) Eval(Scope) (any, error) { return l.Value, nil }
 

@@ -21,8 +21,8 @@ var Family = op.Family{
 				return fmt.Sprintf("mcp:%v/%v", written["server"], written["tool"])
 			},
 			Args: []*op.Arg{
-				{Name: "server", Kind: op.Literal, Schema: map[string]any{"type": "string", "minLength": 1}, Description: "設定の MCP サーバーの名前"},
-				{Name: "tool", Kind: op.Literal, Schema: map[string]any{"type": "string", "minLength": 1}},
+				{Name: "server", Kind: op.Literal, Schema: op.NonEmptyString, Description: "設定の MCP サーバーの名前"},
+				{Name: "tool", Kind: op.Literal, Schema: op.NonEmptyString},
 				{Name: "args", Optional: true, Schema: map[string]any{"type": "object"}, Description: "ツールの引数"},
 			},
 			Run: op.Unimplemented,

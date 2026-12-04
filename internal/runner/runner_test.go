@@ -26,7 +26,7 @@ type fixture struct {
 	failing string
 	active  atomic.Int32
 	peak    atomic.Int32
-	catalog op.Catalog
+	catalog *op.Catalog
 	secrets *secrets.Memory
 	gate    chan struct{}
 }
@@ -111,7 +111,6 @@ func TestRunControlFlow(t *testing.T) {
 	t.Parallel()
 	f := newFixture()
 	s := f.load(t, `{
-		"name": "a",
 		"params": {"items": {}},
 		"functions": {"double": {"params": {"x": {}}, "steps": [], "output": {"$add": [{"$ref": "x"}, {"$ref": "x"}]}}},
 		"steps": [
@@ -141,7 +140,7 @@ func TestRunControlFlow(t *testing.T) {
 func TestResumeSkipsRecordedSteps(t *testing.T) {
 	t.Parallel()
 	f := newFixture()
-	s := f.load(t, `{"name": "a", "steps": [
+	s := f.load(t, `{"steps": [
 		{"id": "each", "foreach": ["x", "y", "z"], "as": "v", "steps": [
 			{"id": "send", "op": "t.effect", "args": {"value": {"$ref": "v"}}}
 		], "output": {"$ref": "send"}}
@@ -169,7 +168,7 @@ func TestResumeSkipsRecordedSteps(t *testing.T) {
 func TestInterruptedEffectIsNotRetriedOrCaught(t *testing.T) {
 	t.Parallel()
 	f := newFixture()
-	s := f.load(t, `{"name": "a", "steps": [
+	s := f.load(t, `{"steps": [
 		{"id": "attempt", "try": [{"id": "send", "op": "t.effect", "args": {"value": "x"}}]}
 	]}`)
 	j := &runner.MemoryJournal{}
@@ -207,7 +206,9 @@ func TestInterruptedEffectIsNotRetriedOrCaught(t *testing.T) {
 		t.Errorf("called %d times", got)
 	}
 	// 動いていなかったと直せば、動かし直す
-	snapshot.Put(interrupted.Key+runner.StartedSuffix, json.RawMessage("false"))
+	if err := runner.ResolveEffect(snapshot, interrupted.Key, false); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.run(t, s, snapshot, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +220,7 @@ func TestInterruptedEffectIsNotRetriedOrCaught(t *testing.T) {
 func TestConcurrency(t *testing.T) {
 	t.Parallel()
 	f := newFixture()
-	s := f.load(t, `{"name": "a", "steps": [
+	s := f.load(t, `{"steps": [
 		{"id": "each", "foreach": [1, 2, 3, 4, 5, 6], "as": "v", "concurrency": 3, "steps": [
 			{"id": "send", "op": "t.effect", "args": {"value": {"$ref": "v"}}}
 		], "output": {"$ref": "send"}}
@@ -240,7 +241,7 @@ func TestStopsStartingAfterFailure(t *testing.T) {
 	t.Parallel()
 	f := newFixture()
 	f.failing = "1"
-	s := f.load(t, `{"name": "a", "steps": [
+	s := f.load(t, `{"steps": [
 		{"id": "each", "foreach": [1, 2, 3], "as": "v", "steps": [
 			{"id": "send", "op": "t.effect", "args": {"value": {"$ref": "v"}}}
 		]}
@@ -256,7 +257,7 @@ func TestStopsStartingAfterFailure(t *testing.T) {
 func TestWaitDeadlineIsRecorded(t *testing.T) {
 	t.Parallel()
 	f := newFixture()
-	s := f.load(t, `{"name": "a", "steps": [{"id": "w", "wait": "P3D"}]}`)
+	s := f.load(t, `{"steps": [{"id": "w", "wait": "P3D"}]}`)
 	j := &runner.MemoryJournal{}
 	var until []time.Time
 	for i := range 2 {
@@ -282,7 +283,7 @@ func TestSecretIsRedacted(t *testing.T) {
 	t.Parallel()
 	f := newFixture()
 	f.secrets.Set(context.Background(), "https://a.example", "pw", "hunter2")
-	s := f.load(t, `{"name": "a", "steps": [{"id": "l", "op": "t.login", "args": {"fill": {"pw": {"$secret": "pw"}}}}]}`)
+	s := f.load(t, `{"steps": [{"id": "l", "op": "t.login", "args": {"fill": {"pw": {"$secret": "pw"}}}}]}`)
 	_, err := f.run(t, s, &runner.MemoryJournal{}, nil)
 	if err == nil || strings.Contains(err.Error(), "hunter2") || !strings.Contains(err.Error(), "***") {
 		t.Errorf("err = %v", err)
@@ -292,7 +293,7 @@ func TestSecretIsRedacted(t *testing.T) {
 func TestErrorPath(t *testing.T) {
 	t.Parallel()
 	f := newFixture()
-	s := f.load(t, `{"name": "a",
+	s := f.load(t, `{
 		"functions": {"f": {"steps": [{"id": "n", "op": "t.number", "args": {"value": "x"}}]}},
 		"steps": [{"id": "c", "call": "f"}]}`)
 	_, err := f.run(t, s, &runner.MemoryJournal{}, nil)
@@ -307,7 +308,7 @@ func TestArgsChangeReruns(t *testing.T) {
 	f := newFixture()
 	j := &runner.MemoryJournal{}
 	for _, v := range []string{"a", "b", "a"} {
-		s := f.load(t, `{"name": "a", "params": {"v": {}}, "steps": [{"id": "e", "op": "t.echo", "args": {"value": {"$ref": "v"}}}]}`)
+		s := f.load(t, `{"params": {"v": {}}, "steps": [{"id": "e", "op": "t.echo", "args": {"value": {"$ref": "v"}}}]}`)
 		if _, err := f.run(t, s, j, map[string]any{"v": v}); err != nil {
 			t.Fatal(err)
 		}

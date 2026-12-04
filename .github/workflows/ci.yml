@@ -65,12 +65,12 @@ jobs:
           chmod +x andy*
           (./andy serve -data ./data > andy.log 2>&1 &)
           api() { curl -sf --retry 30 --retry-delay 1 --retry-connrefused -H 'content-type: application/json' "http://localhost:7391/api$@"; }
-          version=$(api /drafts -d '{"name":"smoke","steps":[
+          version=$(api /tasks/smoke/draft -X PUT -d '{"scenario":{"steps":[
             {"id":"w","op":"file.write","args":{"path":"a.txt","content":"ok"}},
             {"id":"r","op":"file.read","args":{"path":"a.txt"}}
-          ],"output":{"$ref":"r"}}' | jq -r .version)
-          api /drafts/smoke/approve -d "{\"version\":\"$version\"}"
-          id=$(api /scenarios/smoke/runs -d '{}' | jq -r .id)
+          ],"output":{"$ref":"r"}}}' | jq -r .version)
+          api /tasks/smoke/approve -d "{\"version\":\"$version\"}"
+          id=$(api /tasks/smoke/runs -d '{}' | jq -r .id)
           api /secrets -X PUT -d '{"origin":"https://example.com","name":"smoke","value":"x"}'
           for _ in $(seq 30); do
             api "/runs/$id" | jq -e '.state == "done" and .output == "ok"' && exit

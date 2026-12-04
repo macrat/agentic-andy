@@ -1,7 +1,8 @@
 package scenario
 
 import (
-	"sort"
+	"maps"
+	"slices"
 
 	"github.com/macrat/agentic-andy/internal/expr"
 )
@@ -21,24 +22,16 @@ type Flow struct {
 type sources map[string]bool
 
 func (s sources) union(others ...sources) sources {
-	out := sources{}
-	for _, set := range append([]sources{s}, others...) {
-		for k := range set {
-			out[k] = true
-		}
+	out := maps.Clone(s)
+	for _, set := range others {
+		maps.Copy(out, set)
 	}
 	return out
 }
 
 type env map[string]sources
 
-func (e env) clone() env {
-	out := make(env, len(e))
-	for k, v := range e {
-		out[k] = v
-	}
-	return out
-}
+func (e env) clone() env { return maps.Clone(e) }
 
 // Flows はシナリオのデータの流れを返す。
 func Flows(s *Scenario) []Flow {
@@ -68,17 +61,8 @@ func Flows(s *Scenario) []Flow {
 			id := prefix + b.ID
 			switch st := step.(type) {
 			case *OpStep:
-				args := make([]expr.Expr, 0, len(st.Args))
-				for _, name := range sortedKeys(st.Args) {
-					args = append(args, st.Args[name])
-				}
-				src := from(e, args...)
-				to := st.Op
-				if st.Spec != nil && st.Spec.Destination != nil {
-					if d := st.Spec.Destination(st.Written); d != "" {
-						to = d
-					}
-				}
+				src := from(e, st.Args)
+				to := st.Spec.To(st.Written)
 				key := id + "\x00" + to
 				f, ok := found[key]
 				if !ok {
@@ -134,10 +118,10 @@ func Flows(s *Scenario) []Flow {
 				e[b.ID] = from(inner, f.Output)
 			case *TryStep:
 				inner := e.clone()
-				walk(st.Try, inner, context, prefix)
+				walk(st.Steps, inner, context, prefix)
 				// エラーメッセージには try の中で読んだどの値も入りうる
 				out := from(inner, st.Output)
-				Walk(st.Try, func(s Step) {
+				Walk(st.Steps, func(s Step) {
 					if src, ok := inner[Info(s).ID]; ok {
 						out = out.union(src)
 					}
@@ -162,17 +146,9 @@ func Flows(s *Scenario) []Flow {
 }
 
 func mergeSorted(list []string, add sources) []string {
-	set := sources{}
+	set := maps.Clone(add)
 	for _, s := range list {
 		set[s] = true
 	}
-	for s := range add {
-		set[s] = true
-	}
-	out := make([]string, 0, len(set))
-	for s := range set {
-		out = append(out, s)
-	}
-	sort.Strings(out)
-	return out
+	return slices.Sorted(maps.Keys(set))
 }

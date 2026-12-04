@@ -2,21 +2,17 @@ package scenario
 
 import (
 	"fmt"
-	"net/url"
+	"maps"
+	"slices"
 	"strings"
-
-	"github.com/robfig/cron/v3"
 
 	"github.com/macrat/agentic-andy/internal/diag"
 	"github.com/macrat/agentic-andy/internal/expr"
+	"github.com/macrat/agentic-andy/internal/origin"
 )
 
-// CronParser は schedule の cron 式を読む。`CRON_TZ=Asia/Tokyo` を前に付けるとその時間帯で、
-// なければ PC の時間帯で数える。
-var CronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
-
 // Check はスキーマでは表せない決まりを確かめ、違反を返す。名前の重複、見えない名前の参照、
-// 関数の呼び方の誤りと再帰、定期起動、ブラウザで開けるオリジン、並列の中のブラウザ操作。
+// 関数の呼び方の誤りと再帰、ブラウザで開けるオリジン、並列の中のブラウザ操作。
 func Check(s *Scenario) diag.List {
 	var errs diag.List
 	for _, p := range s.Procedures() {
@@ -30,14 +26,6 @@ func Check(s *Scenario) diag.List {
 	if len(errs) > 0 {
 		// 再帰があると、以下の関数を辿る検査が終わらない
 		return errs
-	}
-	if s.Schedule != "" {
-		if _, err := CronParser.Parse(s.Schedule); err != nil {
-			errs.Add("/schedule", "cron 式として読めません: %v", err)
-		}
-		if len(s.Params) > 0 {
-			errs.Add("/schedule", "定期起動するシナリオは params を持てない")
-		}
 	}
 	return append(errs, checkBrowser(s)...)
 }
@@ -79,7 +67,7 @@ func checkProcedure(p *Procedure, functions map[string]*Procedure) diag.List {
 			declare(b.ID, diag.Pointer(b.Path, "id"))
 			// 中のステップの名前は、ブロックの中と output・next からだけ見える
 			block := func(steps []Step, inner map[string]bool, outputs ...expr.Expr) {
-				scope := clone(inner)
+				scope := maps.Clone(inner)
 				walk(steps, scope)
 				for _, o := range outputs {
 					reads(o, scope, b.Path)
@@ -117,7 +105,7 @@ func checkProcedure(p *Procedure, functions map[string]*Procedure) diag.List {
 					errs.Add(diag.Pointer(b.Path, "args"), "%s", msg)
 				}
 			case *TryStep:
-				block(s.Try, visible, s.Output)
+				block(s.Steps, visible, s.Output)
 			case *FailStep:
 				reads(s.Fail, visible, diag.Pointer(b.Path, "fail"))
 			}
@@ -126,22 +114,14 @@ func checkProcedure(p *Procedure, functions map[string]*Procedure) diag.List {
 			}
 		}
 	}
-	visible := clone(declared)
+	visible := maps.Clone(declared)
 	walk(p.Steps, visible)
 	reads(p.Output, visible, diag.Pointer(p.Path, "output"))
 	return errs
 }
 
-func clone(m map[string]bool) map[string]bool {
-	out := make(map[string]bool, len(m)+1)
-	for k, v := range m {
-		out[k] = v
-	}
-	return out
-}
-
 func with(m map[string]bool, name string) map[string]bool {
-	out := clone(m)
+	out := maps.Clone(m)
 	out[name] = true
 	return out
 }
@@ -159,15 +139,15 @@ func checkArgNames[V any](p *Procedure, args map[string]V) string {
 	return fmt.Sprintf("引数は %s です", want)
 }
 
-// CheckParams はシナリオに渡す引数の値を params の JSON Schema で確かめる。誤りの位置は引数の中。
-func CheckParams(s *Scenario, values map[string]any) diag.List {
+// CheckParams はシナリオに渡す引数の値を params の JSON Schema で確かめる。path は values の位置。
+func CheckParams(s *Scenario, values map[string]any, path string) diag.List {
 	if msg := checkArgNames(&s.Procedure, values); msg != "" {
-		return diag.List{{Message: msg}}
+		return diag.List{{Path: path, Message: msg}}
 	}
 	var errs diag.List
 	for _, name := range sortedKeys(values) {
 		if sch := s.ParamSchema(name); sch != nil {
-			errs = append(errs, sch.Validate(values[name], diag.Pointer("", name))...)
+			errs = append(errs, sch.Validate(values[name], diag.Pointer(path, name))...)
 		}
 	}
 	return errs
@@ -213,10 +193,6 @@ func Browses(steps []Step, functions map[string]*Procedure) bool {
 
 func checkBrowser(s *Scenario) diag.List {
 	var errs diag.List
-	allowed := map[string]bool{}
-	for _, o := range s.Origins {
-		allowed[o] = true
-	}
 	for _, p := range s.Procedures() {
 		Walk(p.Steps, func(step Step) {
 			b := Info(step)
@@ -229,9 +205,9 @@ func checkBrowser(s *Scenario) diag.List {
 					errs.Add(diag.Pointer(b.Path, "op"), "ブラウザ操作には origins が要る")
 					return
 				}
-				if u, ok := st.Written["url"].(string); ok {
-					if o, err := originOf(u); err == nil && !allowed[o] {
-						errs.Add(diag.Pointer(b.Path, "args", "url"), "%s は origins の外です", u)
+				if u, ok := st.Written[st.Spec.URL].(string); ok && st.Spec.URL != "" {
+					if o, err := origin.Of(u); err == nil && !slices.Contains(s.Origins, o) {
+						errs.Add(diag.Pointer(b.Path, "args", st.Spec.URL), "%s は origins の外です", u)
 					}
 				}
 			case *ForeachStep:
@@ -242,13 +218,4 @@ func checkBrowser(s *Scenario) diag.List {
 		})
 	}
 	return errs
-}
-
-// originOf は http か https の URL のオリジンを返す。
-func originOf(raw string) (string, error) {
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "", fmt.Errorf("http か https の URL ではありません: %s", raw)
-	}
-	return u.Scheme + "://" + u.Host, nil
 }

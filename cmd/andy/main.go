@@ -1,7 +1,7 @@
 // andy は Agentic Andy の実行ファイル。
 //
 //	andy serve [-addr 127.0.0.1:7391] [-data フォルダ]   常駐して、手元からだけ使える HTTP API を開く
-//	andy schema                                         シナリオを書くための JSON Schema を出す
+//	andy schema                                         タスクを書くための JSON Schema を出す
 package main
 
 import (
@@ -63,11 +63,11 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+	if !api.IsLocalHost(host) {
 		return fmt.Errorf("手元のアドレスでだけ待ち受けます: %s", *addr)
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	svc, err := service.Open(service.Options{Dir: *dir, Secrets: secrets.Keyring{}, Families: ops.Families, Logger: log})
+	svc, err := service.Open(service.Options{Dir: *dir, Secrets: secrets.Keyring{}, Catalog: ops.Catalog, Logger: log})
 	if err != nil {
 		return err
 	}

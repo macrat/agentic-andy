@@ -20,7 +20,7 @@ import (
 	"github.com/macrat/agentic-andy/internal/op"
 )
 
-var str = map[string]any{"type": "string", "minLength": 1}
+var str = op.NonEmptyString
 
 // Family はファイルの操作。
 var Family = op.Family{
@@ -104,22 +104,21 @@ func readCSV(data []byte) (any, error) {
 }
 
 func write(_ context.Context, c *op.Call) (any, error) {
-	p := c.String("path")
+	p, content := c.String("path"), expr.Text(c.Args["content"])
 	root := c.Env.Workdir
 	if dir := path.Dir(filepath.ToSlash(p)); dir != "." {
 		if err := root.MkdirAll(dir, 0o755); err != nil {
 			return nil, err
 		}
 	}
-	flags := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
-	if c.Args["append"] == true {
-		flags = os.O_WRONLY | os.O_CREATE | os.O_APPEND
+	if c.Args["append"] != true {
+		return nil, root.WriteFile(p, []byte(content), 0o644)
 	}
-	f, err := root.OpenFile(p, flags, 0o644)
+	f, err := root.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, err
 	}
-	_, err = f.WriteString(expr.Text(c.Args["content"]))
+	_, err = f.WriteString(content)
 	return nil, errors.Join(err, f.Close())
 }
 

@@ -19,12 +19,11 @@ import (
 	"github.com/macrat/agentic-andy/internal/service"
 )
 
-// gate は t.block を待たせる。
 type env struct {
-	t    *testing.T
-	url  string
+	t   *testing.T
+	url string
+	// gate を閉じるまで t.block は終わらない。
 	gate chan struct{}
-	svc  *service.Service
 }
 
 func setup(t *testing.T) *env {
@@ -45,15 +44,14 @@ func setup(t *testing.T) *env {
 		},
 	}
 	svc, err := service.Open(service.Options{
-		Dir:      t.TempDir(),
-		Secrets:  &secrets.Memory{},
-		Families: []op.Family{file.Family, test},
-		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Dir:     t.TempDir(),
+		Secrets: &secrets.Memory{},
+		Catalog: op.NewCatalog(file.Family, test),
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.svc = svc
 	srv := httptest.NewServer(api.New(svc, slog.New(slog.NewTextHandler(io.Discard, nil))))
 	t.Cleanup(func() {
 		srv.Close()
@@ -87,7 +85,6 @@ type errorsBody struct {
 }
 
 const scenarioJSON = `{
-	"name": "demo",
 	"params": {"n": {"type": "integer"}},
 	"steps": [
 		{"id": "save", "op": "file.write", "args": {"path": "out/n.txt", "content": {"$ref": "n"}}},
@@ -97,13 +94,16 @@ const scenarioJSON = `{
 	"output": {"$ref": "held"}
 }`
 
-func (e *env) approve() {
+const taskJSON = `{"scenario": ` + scenarioJSON + `}`
+
+// approve は task を demo の下書きに置いて承認する。
+func (e *env) approve(task string) {
 	e.t.Helper()
-	var d struct{ Name, Version string }
-	if code := e.do("POST", "/api/drafts", scenarioJSON, &d); code != 200 {
+	var d struct{ Version string }
+	if code := e.do("PUT", "/api/tasks/demo/draft", task, &d); code != 200 {
 		e.t.Fatalf("draft: %d", code)
 	}
-	if code := e.do("POST", "/api/drafts/demo/approve", `{"version":"`+d.Version+`"}`, nil); code != 204 {
+	if code := e.do("POST", "/api/tasks/demo/approve", `{"version":"`+d.Version+`"}`, nil); code != 204 {
 		e.t.Fatalf("approve: %d", code)
 	}
 }
@@ -128,36 +128,43 @@ func TestDraftErrorsHavePaths(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
 	var body errorsBody
-	code := e.do("POST", "/api/drafts", `{"name":"x","steps":[{"id":"a","op":"file.read","args":{"path":{"$ref":"nope"}}}]}`, &body)
-	if code != 400 || len(body.Errors) != 1 || body.Errors[0].Path != "/steps/0/args/path" {
+	code := e.do("PUT", "/api/tasks/x/draft", `{"scenario":{"steps":[{"id":"a","op":"file.read","args":{"path":{"$ref":"nope"}}}]}}`, &body)
+	if code != 400 || len(body.Errors) != 1 || body.Errors[0].Path != "/scenario/steps/0/args/path" {
 		t.Errorf("%d %+v", code, body)
+	}
+	if code := e.do("PUT", "/api/tasks/Bad_Name/draft", taskJSON, nil); code != 400 {
+		t.Errorf("bad name: %d", code)
 	}
 }
 
 func TestApproveNeedsShownVersion(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
-	e.do("POST", "/api/drafts", scenarioJSON, nil)
+	e.do("PUT", "/api/tasks/demo/draft", taskJSON, nil)
 	var body errorsBody
-	if code := e.do("POST", "/api/drafts/demo/approve", `{"version":"old"}`, &body); code != 400 || body.Errors[0].Path != "/version" {
+	if code := e.do("POST", "/api/tasks/demo/approve", `{"version":"old"}`, &body); code != 400 || body.Errors[0].Path != "/version" {
 		t.Errorf("%d %+v", code, body)
 	}
-	if code := e.do("POST", "/api/drafts/none/approve", `{"version":"x"}`, nil); code != 404 {
+	if code := e.do("POST", "/api/tasks/none/approve", `{"version":"x"}`, nil); code != 404 {
 		t.Errorf("missing draft: %d", code)
+	}
+	// 承認するまでは動かせない
+	if code := e.do("POST", "/api/tasks/demo/runs", "", nil); code != 404 {
+		t.Errorf("start unapproved: %d", code)
 	}
 }
 
 func TestRunLifecycle(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
-	e.approve()
+	e.approve(taskJSON)
 
 	var body errorsBody
-	if code := e.do("POST", "/api/scenarios/demo/runs", `{"params":{"n":"x"}}`, &body); code != 400 || body.Errors[0].Path != "/params/n" {
+	if code := e.do("POST", "/api/tasks/demo/runs", `{"params":{"n":"x"}}`, &body); code != 400 || body.Errors[0].Path != "/params/n" {
 		t.Fatalf("bad params: %d %+v", code, body)
 	}
 	var started struct{ ID string }
-	if code := e.do("POST", "/api/scenarios/demo/runs", `{"params":{"n":41}}`, &started); code != 200 {
+	if code := e.do("POST", "/api/tasks/demo/runs", `{"params":{"n":41}}`, &started); code != 200 {
 		t.Fatalf("start: %d", code)
 	}
 
@@ -179,36 +186,129 @@ func TestRunLifecycle(t *testing.T) {
 	}
 
 	types := []string{}
-	scanner := bufio.NewScanner(res.Body)
-	for scanner.Scan() {
-		line, found := strings.CutPrefix(scanner.Text(), "data: ")
-		if !found {
-			continue
-		}
-		var ev map[string]any
-		json.Unmarshal([]byte(line), &ev)
+	for ev := range events(res.Body) {
 		types = append(types, ev["type"].(string))
-		if ev["type"] == "state" {
+		if ev["state"] == "done" {
 			break
 		}
 	}
-	if got := strings.Join(types, ","); got != "start,done,start,done,start,done,state" {
+	if got := strings.Join(types, ","); got != "state,start,done,start,done,start,done,state" {
 		t.Errorf("events = %s", got)
+	}
+}
+
+// events は Server-Sent Events の data を順に返す。
+func events(r io.Reader) func(yield func(map[string]any) bool) {
+	return func(yield func(map[string]any) bool) {
+		scanner := bufio.NewScanner(r)
+		for scanner.Scan() {
+			line, found := strings.CutPrefix(scanner.Text(), "data: ")
+			if !found {
+				continue
+			}
+			var ev map[string]any
+			if err := json.Unmarshal([]byte(line), &ev); err != nil || !yield(ev) {
+				return
+			}
+		}
+	}
+}
+
+func TestAllEventsStreamsNewEventsOfEveryRun(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	close(e.gate)
+	e.approve(taskJSON)
+	var first struct{ ID string }
+	e.do("POST", "/api/tasks/demo/runs", `{"params":{"n":1}}`, &first)
+	e.waitState(first.ID, "done")
+
+	// 購読する前の経過は送らない
+	res, err := http.Get(e.url + "/api/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var second struct{ ID string }
+	e.do("POST", "/api/tasks/demo/runs", `{"params":{"n":2}}`, &second)
+	for ev := range events(res.Body) {
+		if ev["run"] != second.ID || ev["task"] != "demo" {
+			t.Fatalf("event = %v", ev)
+		}
+		if body := ev["event"].(map[string]any); body["state"] == "done" {
+			return
+		}
+	}
+	t.Error("stream ended")
+}
+
+func TestTaskManagement(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	e.approve(`{"trigger": {"schedule": "0 8 * * *", "args": {"n": 1}}, "scenario": ` + scenarioJSON + `}`)
+
+	type task struct {
+		Name    string
+		Enabled bool
+		Pending bool
+		Next    *time.Time
+		Trigger map[string]any
+		Current *struct{ Version string }
+		Draft   *struct{ Version string }
+	}
+	var list []task
+	e.do("GET", "/api/tasks", "", &list)
+	if len(list) != 1 || !list[0].Enabled || list[0].Pending || list[0].Next == nil || list[0].Trigger["schedule"] != "0 8 * * *" {
+		t.Fatalf("tasks = %+v", list)
+	}
+
+	// 無効にすると次の起動はない
+	if code := e.do("PUT", "/api/tasks/demo/enabled", `{"enabled":false}`, nil); code != 204 {
+		t.Fatalf("disable: %d", code)
+	}
+	get := func() (got task) {
+		e.do("GET", "/api/tasks/demo", "", &got)
+		return got
+	}
+	got := get()
+	if got.Enabled || got.Next != nil || got.Current == nil || got.Draft != nil {
+		t.Errorf("disabled = %+v", got)
+	}
+
+	// 変更の下書きは承認を待ち、承認しても無効のまま
+	e.do("PUT", "/api/tasks/demo/draft", taskJSON, nil)
+	got = get()
+	if !got.Pending || got.Draft == nil || got.Draft.Version == got.Current.Version {
+		t.Errorf("pending = %+v", got)
+	}
+	e.approve(taskJSON)
+	got = get()
+	if got.Enabled || got.Pending || got.Trigger != nil {
+		t.Errorf("approved = %+v", got)
+	}
+
+	if code := e.do("DELETE", "/api/tasks/demo", "", nil); code != 204 {
+		t.Fatalf("delete: %d", code)
+	}
+	if code := e.do("GET", "/api/tasks/demo", "", nil); code != 404 {
+		t.Errorf("deleted: %d", code)
+	}
+	if code := e.do("PUT", "/api/tasks/demo/enabled", `{"enabled":true}`, nil); code != 404 {
+		t.Errorf("enable deleted: %d", code)
 	}
 }
 
 func TestCancelResumeAndResolveEffect(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
-	e.approve()
+	e.approve(taskJSON)
 	var started struct{ ID string }
-	e.do("POST", "/api/scenarios/demo/runs", `{"params":{"n":1}}`, &started)
+	e.do("POST", "/api/tasks/demo/runs", `{"params":{"n":1}}`, &started)
 	e.waitStateJournal(started.ID)
 	if code := e.do("POST", "/api/runs/"+started.ID+"/cancel", "", nil); code != 204 {
 		t.Fatalf("cancel: %d", code)
 	}
-	run := e.waitState(started.ID, "cancelled")
-	_ = run
+	e.waitState(started.ID, "cancelled")
 	if code := e.do("POST", "/api/runs/"+started.ID+"/cancel", "", nil); code != 409 {
 		t.Errorf("cancel again: %d", code)
 	}

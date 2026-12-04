@@ -26,23 +26,44 @@ type Journal interface {
 	Put(key string, value json.RawMessage) error
 }
 
-// StartedSuffix は、外に影響が残る操作を始めたことを記録するキーの末尾。
+// startedSuffix は、外に影響が残る操作を始めたことを記録するキーの末尾。
 // 値が true なら、動いたかどうか分からないまま止まったことを表す。
-const StartedSuffix = "!"
+const startedSuffix = "!"
+
+// ErrNotInterrupted は、直そうとした記録が、動いたか分からない操作のものではないこと。
+var ErrNotInterrupted = errors.New("動いたか分からない操作の記録ではありません")
+
+// ResolveEffect は、外に影響が残る操作が動いたか分からないまま止まった記録を直す。
+// done なら動いたとして出力を null で記録し、そうでなければ次に動かし直す。
+func ResolveEffect(j Journal, key string, done bool) error {
+	started, ok, err := j.Get(key + startedSuffix)
+	if err != nil {
+		return err
+	}
+	if !ok || string(started) != "true" {
+		return fmt.Errorf("%w: %s", ErrNotInterrupted, key)
+	}
+	if done {
+		return j.Put(key, json.RawMessage("null"))
+	}
+	return j.Put(key+startedSuffix, json.RawMessage("false"))
+}
 
 // Event は実行の経過。
 type Event struct {
 	Time time.Time `json:"time"`
-	// Type は start(操作や待ちを始めた)、done(終えた)、error(ステップが失敗した)。
+	// Type は start(操作や待ちを始めた)、done(終えた。出力は記録の Key にある)、error(ステップが失敗した)、
+	// state(実行の状態が変わった)。
 	Type string `json:"type"`
-	// Key は記録のキー。
-	Key string `json:"key"`
-	// Path はシナリオの中のステップの位置。
-	Path   string          `json:"path"`
-	Output json.RawMessage `json:"output,omitempty"`
-	Error  string          `json:"error,omitempty"`
+	// Key は記録のキー。state では、動いたか分からないまま止まった操作の記録のキー。
+	Key string `json:"key,omitempty"`
+	// Path はシナリオの中のステップの位置。state では止まったステップの位置。
+	Path  string `json:"path,omitempty"`
+	Error string `json:"error,omitempty"`
 	// Until は待ちの期限。
 	Until *time.Time `json:"until,omitempty"`
+	// State は state の新しい状態。
+	State string `json:"state,omitempty"`
 }
 
 // StepError はステップの失敗。Path は失敗したステップのシナリオの中の位置。
@@ -56,7 +77,7 @@ func (e *StepError) Error() string { return e.Message }
 func (e *StepError) Unwrap() error { return e.Err }
 
 // Interrupted は、外に影響が残る操作が、動いたかどうか分からないまま前回止まったこと。
-// try では受け止めず、実行を止める。記録の Key+StartedSuffix を直してから動かし直す。
+// try では受け止めず、実行を止める。ResolveEffect で記録を直してから動かし直す。
 type Interrupted struct{ Key string }
 
 func (e *Interrupted) Error() string {
@@ -79,33 +100,34 @@ type Runner struct {
 
 // Run はシナリオを params で動かし、output を返す。
 func (r *Runner) Run(ctx context.Context, params map[string]any) (any, error) {
-	return r.call(ctx, &r.Scenario.Procedure, expr.Scope(params), "")
+	return r.block(ctx, r.Scenario.Block, expr.Scope(params), "", r.Scenario.Path)
 }
 
-func (r *Runner) call(ctx context.Context, p *scenario.Procedure, params expr.Scope, prefix string) (any, error) {
-	scope := params.Clone()
-	if err := r.steps(ctx, p.Steps, scope, prefix); err != nil {
-		return nil, err
-	}
-	return r.result(p.Output, scope, p.Path+"/output")
-}
-
-func (r *Runner) steps(ctx context.Context, steps []scenario.Step, scope expr.Scope, prefix string) error {
-	for _, step := range steps {
+// block はブロックの中を動かし、output を返す。scope は書き換えない。
+func (r *Runner) block(ctx context.Context, b scenario.Block, scope expr.Scope, prefix, path string) (any, error) {
+	inner := scope.Clone()
+	for _, step := range b.Steps {
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, err
 		}
-		b := scenario.Info(step)
-		key := prefix + b.ID
-		out, err := r.step(ctx, step, scope, key)
+		info := scenario.Info(step)
+		key := prefix + info.ID
+		out, err := r.step(ctx, step, inner, key)
 		if err != nil {
-			return r.fail(b, key, err)
+			return nil, r.fail(info, key, err)
 		}
 		if scenario.HasOutput(step) {
-			scope[b.ID] = out
+			inner[info.ID] = out
 		}
 	}
-	return nil
+	if b.Output == nil {
+		return nil, nil
+	}
+	v, err := b.Output.Eval(inner)
+	if err != nil {
+		return nil, &StepError{Path: path, Message: err.Error(), Err: err}
+	}
+	return v, nil
 }
 
 // fail はエラーに、どのステップで起きたかを付ける。内側のステップで付けたものはそのまま返す。
@@ -131,18 +153,13 @@ func (r *Runner) step(ctx context.Context, step scenario.Step, scope expr.Scope,
 		if err != nil {
 			return nil, err
 		}
-		block := &s.Then
-		if !ok {
-			if s.Else == nil {
-				return nil, nil
-			}
-			block = s.Else
+		if ok {
+			return r.block(ctx, s.Then, scope, key+".", s.Path)
 		}
-		inner := scope.Clone()
-		if err := r.steps(ctx, block.Steps, inner, key+"."); err != nil {
-			return nil, err
+		if s.Else != nil {
+			return r.block(ctx, *s.Else, scope, key+".", s.Path)
 		}
-		return r.result(block.Output, inner, s.Path)
+		return nil, nil
 	case *scenario.ForeachStep:
 		return r.foreach(ctx, s, scope, key)
 	case *scenario.WhileStep:
@@ -159,30 +176,22 @@ func (r *Runner) step(ctx context.Context, step scenario.Step, scope expr.Scope,
 			if ok, err := expr.Bool(c); err != nil || !ok {
 				return state, err
 			}
-			if err := r.steps(ctx, s.Steps, inner, key+"["+strconv.Itoa(i)+"]."); err != nil {
-				return nil, err
-			}
-			if state, err = s.Next.Eval(inner); err != nil {
+			if state, err = r.block(ctx, scenario.Block{Steps: s.Steps, Output: s.Next}, inner, key+"["+strconv.Itoa(i)+"].", s.Path); err != nil {
 				return nil, err
 			}
 		}
 	case *scenario.WaitStep:
 		return nil, r.wait(ctx, s, key)
 	case *scenario.CallStep:
-		f := r.Scenario.Functions[s.Function]
-		args := expr.Scope{}
-		for name, e := range s.Args {
-			v, err := e.Eval(scope)
-			if err != nil {
-				return nil, err
-			}
-			args[name] = v
+		args, err := s.Args.Eval(scope)
+		if err != nil {
+			return nil, err
 		}
-		return r.call(ctx, f, args, key+".")
+		f := r.Scenario.Functions[s.Function]
+		return r.block(ctx, f.Block, args.(map[string]any), key+".", f.Path)
 	case *scenario.TryStep:
-		return r.once(ctx, key, false, func() (any, error) {
-			inner := scope.Clone()
-			err := r.steps(ctx, s.Try, inner, key+".")
+		v, _, err := r.once(ctx, key, false, func() (any, error) {
+			value, err := r.block(ctx, s.Block, scope, key+".", s.Path)
 			var interrupted *Interrupted
 			if errors.As(err, &interrupted) || ctx.Err() != nil {
 				return nil, err
@@ -190,12 +199,9 @@ func (r *Runner) step(ctx context.Context, step scenario.Step, scope expr.Scope,
 			if err != nil {
 				return map[string]any{"ok": false, "error": err.Error()}, nil
 			}
-			value, err := r.result(s.Output, inner, s.Path)
-			if err != nil {
-				return nil, err
-			}
 			return map[string]any{"ok": true, "value": value}, nil
 		})
+		return v, err
 	case *scenario.FailStep:
 		v, err := s.Fail.Eval(scope)
 		if err != nil {
@@ -207,20 +213,17 @@ func (r *Runner) step(ctx context.Context, step scenario.Step, scope expr.Scope,
 }
 
 func (r *Runner) op(ctx context.Context, s *scenario.OpStep, scope expr.Scope, key string) (any, error) {
-	args := make(map[string]any, len(s.Args))
-	for name, e := range s.Args {
-		v, err := e.Eval(scope)
-		if err != nil {
-			return nil, err
-		}
-		args[name] = v
+	v, err := s.Args.Eval(scope)
+	if err != nil {
+		return nil, err
 	}
-	hash, err := digest(args)
+	args := v.(map[string]any)
+	hash, err := Digest(args)
 	if err != nil {
 		return nil, err
 	}
 	key += ":" + hash
-	return r.once(ctx, key, s.Spec.Effect, func() (any, error) {
+	out, fresh, err := r.once(ctx, key, s.Spec.Effect, func() (any, error) {
 		if err := s.Spec.CheckArgs(args); err != nil {
 			return nil, err
 		}
@@ -231,13 +234,15 @@ func (r *Runner) op(ctx context.Context, s *scenario.OpStep, scope expr.Scope, k
 			return nil, call.Redact(err)
 		}
 		return out, nil
-	}, func(raw json.RawMessage) {
-		r.emit(Event{Type: "done", Key: key, Path: s.Path, Output: raw})
 	})
+	if err == nil && fresh {
+		r.emit(Event{Type: "done", Key: key, Path: s.Path})
+	}
+	return out, err
 }
 
 func (r *Runner) wait(ctx context.Context, s *scenario.WaitStep, key string) error {
-	v, err := r.once(ctx, key, false, func() (any, error) {
+	v, _, err := r.once(ctx, key, false, func() (any, error) {
 		return s.Wait.After(r.now()).Format(time.RFC3339Nano), nil
 	})
 	if err != nil {
@@ -290,20 +295,13 @@ func (r *Runner) foreach(ctx context.Context, s *scenario.ForeachStep, scope exp
 		return next - 1, true
 	}
 	for range min(s.Concurrency, len(items)) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for {
 				i, ok := take()
 				if !ok {
 					return
 				}
-				inner := scope.With(s.As, items[i])
-				err := r.steps(ctx, s.Steps, inner, keys[i])
-				var out any
-				if err == nil {
-					out, err = r.result(s.Output, inner, s.Path)
-				}
+				out, err := r.block(ctx, s.Block, scope.With(s.As, items[i]), keys[i], s.Path)
 				mu.Lock()
 				if err != nil && first == nil {
 					first = err
@@ -311,7 +309,7 @@ func (r *Runner) foreach(ctx context.Context, s *scenario.ForeachStep, scope exp
 				outputs[i] = out
 				mu.Unlock()
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	if first != nil {
@@ -320,43 +318,32 @@ func (r *Runner) foreach(ctx context.Context, s *scenario.ForeachStep, scope exp
 	return outputs, nil
 }
 
-// result は式を評価する。式がなければ null。
-func (r *Runner) result(e expr.Expr, scope expr.Scope, path string) (any, error) {
-	if e == nil {
-		return nil, nil
-	}
-	v, err := e.Eval(scope)
-	if err != nil {
-		return nil, &StepError{Path: path, Message: err.Error(), Err: err}
-	}
-	return v, nil
-}
-
-// once は、記録にあればその出力を返し、なければ act を動かして記録する。記録は JSON なので、
-// 初回も JSON を通した値を返し、再開時と同じ値にする。effect なら開始も記録し、
+// once は、記録にあればその出力を返し、なければ act を動かして記録する。fresh は act を動かしたか。
+// 記録は JSON なので、初回も JSON を通した値を返し、再開時と同じ値にする。effect なら開始も記録し、
 // 動いたあと記録する前に止まったときは、二重に動かさずに Interrupted を返す。
-func (r *Runner) once(ctx context.Context, key string, effect bool, act func() (any, error), done ...func(json.RawMessage)) (any, error) {
-	if raw, ok, err := r.Journal.Get(key); err != nil || ok {
-		if err != nil {
-			return nil, err
-		}
-		return decode(raw)
+func (r *Runner) once(ctx context.Context, key string, effect bool, act func() (any, error)) (value any, fresh bool, err error) {
+	raw, ok, err := r.Journal.Get(key)
+	if err != nil {
+		return nil, false, err
 	}
-	started := key + StartedSuffix
+	if ok {
+		value, err = decode(raw)
+		return value, false, err
+	}
+	started := key + startedSuffix
 	if effect {
 		raw, ok, err := r.Journal.Get(started)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if ok && string(raw) == "true" {
-			return nil, &Interrupted{Key: key}
+			return nil, false, &Interrupted{Key: key}
 		}
 		if err := r.Journal.Put(started, json.RawMessage("true")); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	out, err := act()
-	var raw json.RawMessage
 	if err == nil {
 		raw, err = json.Marshal(out)
 	}
@@ -366,18 +353,16 @@ func (r *Runner) once(ctx context.Context, key string, effect bool, act func() (
 			// エラーで終わったなら止まったわけではないので、次は動かし直してよい。
 			// 止められたときは、操作が途中まで動いたかもしれないので、そのままにする
 			if perr := r.Journal.Put(started, json.RawMessage("false")); perr != nil {
-				return nil, errors.Join(err, perr)
+				return nil, false, errors.Join(err, perr)
 			}
 		}
-		return nil, err
+		return nil, false, err
 	}
 	if err := r.Journal.Put(key, raw); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	for _, f := range done {
-		f(raw)
-	}
-	return decode(raw)
+	value, err = decode(raw)
+	return value, true, err
 }
 
 func (r *Runner) emit(e Event) {
@@ -405,7 +390,8 @@ func decode(raw json.RawMessage) (any, error) {
 	return v, nil
 }
 
-func digest(v any) (string, error) {
+// Digest は値の JSON の短いハッシュ。
+func Digest(v any) (string, error) {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return "", err
@@ -419,7 +405,7 @@ func itemKeys(key string, items []any) ([]string, error) {
 	seen := map[string]int{}
 	keys := make([]string, len(items))
 	for i, item := range items {
-		h, err := digest(item)
+		h, err := Digest(item)
 		if err != nil {
 			return nil, err
 		}

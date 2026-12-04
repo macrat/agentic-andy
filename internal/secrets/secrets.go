@@ -5,10 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"sync"
 
 	"github.com/zalando/go-keyring"
+
+	"github.com/macrat/agentic-andy/internal/origin"
 )
 
 // Store は秘密情報の保管庫。
@@ -21,17 +22,8 @@ type Store interface {
 // ErrNotFound は秘密情報がないこと。
 var ErrNotFound = errors.New("秘密情報がありません")
 
-// Origin は URL のオリジン(scheme://host[:port])を返す。オリジンを持たない URL は誤り。
-func Origin(raw string) (string, error) {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme == "" || u.Host == "" || u.Opaque != "" {
-		return "", fmt.Errorf("オリジンがありません: %s", raw)
-	}
-	return u.Scheme + "://" + u.Host, nil
-}
-
-func account(origin, name string) (string, error) {
-	o, err := Origin(origin)
+func account(rawOrigin, name string) (string, error) {
+	o, err := origin.Of(rawOrigin)
 	if err != nil {
 		return "", err
 	}

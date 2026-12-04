@@ -9,8 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 
@@ -19,6 +20,9 @@ import (
 	"github.com/macrat/agentic-andy/internal/schema"
 	"github.com/macrat/agentic-andy/internal/secrets"
 )
+
+// NonEmptyString は空でない文字列の JSON Schema。
+var NonEmptyString = map[string]any{"type": "string", "minLength": 1}
 
 // ArgKind は引数の書き方。
 type ArgKind int
@@ -42,7 +46,18 @@ type Arg struct {
 	// Schema は値の JSON Schema。Fill では各値(秘密情報を除く)の JSON Schema。
 	Schema map[string]any
 
+	once     sync.Once
 	compiled *schema.Schema
+}
+
+// Compiled は Schema をコンパイルしたもの。Schema がなければ nil。
+func (a *Arg) Compiled() *schema.Schema {
+	a.once.Do(func() {
+		if a.Schema != nil {
+			a.compiled = schema.MustCompile(a.Schema)
+		}
+	})
+	return a.compiled
 }
 
 // Spec は操作の定義。
@@ -55,66 +70,34 @@ type Spec struct {
 	Effect bool
 	// Browser なら、ブラウザを使う。シナリオの origins が要り、同時に動く回の中では使えない。
 	Browser bool
-	// Destination は承認画面に出す送り先のうち、書いた引数から静的に決まるもの。nil や空なら操作名。
+	// URL は開くページの URL の引数の名前。書いたままの URL は origins の中にあるかを読み込むときに確かめ、
+	// 承認画面の送り先にも出す。
+	URL string
+	// Destination は承認画面に出す送り先のうち、書いた引数から静的に決まるもの。nil や空なら URL か操作名。
 	Destination func(written map[string]any) string
 	Run         func(ctx context.Context, call *Call) (any, error)
 }
 
-// Arg は名前の引数の定義を返す。
-func (s *Spec) Arg(name string) *Arg {
-	for _, a := range s.Args {
-		if a.Name == name {
-			return a
+// To は承認画面に出す送り先を返す。
+func (s *Spec) To(written map[string]any) string {
+	if s.Destination != nil {
+		if d := s.Destination(written); d != "" {
+			return d
 		}
 	}
-	return nil
-}
-
-// Schema は引数の JSON Schema をコンパイルして返す。Schema がなければ nil。
-func (a *Arg) CompiledSchema() *schema.Schema {
-	if a.Schema != nil && a.compiled == nil {
-		a.compiled = schema.MustCompile(a.Schema)
+	if u, ok := written[s.URL].(string); ok && s.URL != "" {
+		return s.Name + ":" + u
 	}
-	return a.compiled
+	return s.Name
 }
 
-// Catalog は名前から操作を引く表。
-type Catalog map[string]*Spec
-
-// NewCatalog は操作の種類を表にする。名前が重なれば panic する。
-func NewCatalog(families ...Family) Catalog {
-	c := Catalog{}
-	for _, f := range families {
-		for _, s := range f.Specs {
-			if _, dup := c[s.Name]; dup {
-				panic("操作の名前が重なっています: " + s.Name)
-			}
-			for _, a := range s.Args {
-				a.CompiledSchema()
-			}
-			c[s.Name] = s
-		}
-	}
-	return c
-}
-
-// Names は操作の名前を順に並べて返す。
-func (c Catalog) Names() []string {
-	names := make([]string, 0, len(c))
-	for n := range c {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	return names
-}
-
-// CheckArgs は評価済みの引数が各引数の Schema に合うかを確かめる。
+// CheckArgs は評価済みの引数が各引数の Schema に合うかを確かめる。Literal は読み込むときに確かめてある。
 func (s *Spec) CheckArgs(args map[string]any) error {
 	var errs diag.List
 	for _, a := range s.Args {
 		v, ok := args[a.Name]
-		sch := a.CompiledSchema()
-		if !ok || sch == nil {
+		sch := a.Compiled()
+		if !ok || sch == nil || a.Kind == Literal {
 			continue
 		}
 		if a.Kind == Fill {
@@ -134,6 +117,82 @@ func (s *Spec) CheckArgs(args map[string]any) error {
 	return nil
 }
 
+// Family は操作の種類。設定の節を持つなら Section にその名前と JSON Schema を書く。
+type Family struct {
+	Specs []*Spec
+	// Section は設定の節の名前。空なら設定を持たない。
+	Section string
+	// SettingsSchema は設定の節の JSON Schema。
+	SettingsSchema map[string]any
+}
+
+// Catalog はシナリオで使える操作と、その設定の節。
+type Catalog struct {
+	specs    map[string]*Spec
+	sections map[string]map[string]any
+	compiled map[string]*schema.Schema
+}
+
+// NewCatalog は操作の種類をまとめる。名前が重なれば panic する。
+func NewCatalog(families ...Family) *Catalog {
+	c := &Catalog{specs: map[string]*Spec{}, sections: map[string]map[string]any{}, compiled: map[string]*schema.Schema{}}
+	for _, f := range families {
+		for _, s := range f.Specs {
+			if _, dup := c.specs[s.Name]; dup {
+				panic("操作の名前が重なっています: " + s.Name)
+			}
+			for _, a := range s.Args {
+				a.Compiled()
+			}
+			c.specs[s.Name] = s
+		}
+		if f.Section != "" {
+			c.sections[f.Section] = f.SettingsSchema
+			c.compiled[f.Section] = schema.MustCompile(f.SettingsSchema)
+		}
+	}
+	return c
+}
+
+// Spec は名前の操作を返す。
+func (c *Catalog) Spec(name string) (*Spec, bool) {
+	s, ok := c.specs[name]
+	return s, ok
+}
+
+// Names は操作の名前を順に並べて返す。
+func (c *Catalog) Names() []string { return slices.Sorted(maps.Keys(c.specs)) }
+
+// SettingsSchema は設定全体の JSON Schema。
+func (c *Catalog) SettingsSchema() map[string]any {
+	return map[string]any{
+		"$schema":              "https://json-schema.org/draft/2020-12/schema",
+		"type":                 "object",
+		"properties":           c.sections,
+		"additionalProperties": false,
+	}
+}
+
+// CheckSettings は設定を節ごとの JSON Schema で確かめる。
+func (c *Catalog) CheckSettings(settings map[string]json.RawMessage) diag.List {
+	var errs diag.List
+	for _, name := range slices.Sorted(maps.Keys(settings)) {
+		path := diag.Pointer("", name)
+		sch, ok := c.compiled[name]
+		if !ok {
+			errs.Add(path, "知らない設定です")
+			continue
+		}
+		var v any
+		if err := json.Unmarshal(settings[name], &v); err != nil {
+			errs.Add(path, "JSON として読めません: %v", err)
+			continue
+		}
+		errs = append(errs, sch.Validate(v, path)...)
+	}
+	return errs
+}
+
 // Call は 1 回の操作の呼び出し。
 type Call struct {
 	// Args は評価済みの引数。Fill の秘密情報は expr.Secret のまま届く。
@@ -147,12 +206,6 @@ type Call struct {
 // String は引数を文字列として返す。なければ空。
 func (c *Call) String(name string) string {
 	return expr.Text(c.Args[name])
-}
-
-// Has は引数が書かれているか。
-func (c *Call) Has(name string) bool {
-	_, ok := c.Args[name]
-	return ok
 }
 
 // Reveal は Fill の値を文字列にする。秘密情報なら、入力先のオリジンで保管庫から引く。
@@ -246,15 +299,6 @@ func (env *Env) Close() error {
 	}
 	env.sessions = nil
 	return errors.Join(errs...)
-}
-
-// Family は操作の種類。設定の節を持つなら Section にその名前と JSON Schema を書く。
-type Family struct {
-	Specs []*Spec
-	// Section は設定の節の名前。空なら設定を持たない。
-	Section string
-	// SettingsSchema は設定の節の JSON Schema。
-	SettingsSchema map[string]any
 }
 
 // Settings は設定の節を読む。節がなければ T のゼロ値を返す。
