@@ -1,4 +1,7 @@
 {
+  "unstable": [
+    "cron"
+  ],
   "imports": {
     "@ai-sdk/anthropic": "npm:@ai-sdk/anthropic@^4",
     "@ai-sdk/google": "npm:@ai-sdk/google@^4",
@@ -16,6 +19,7 @@
     "zod": "npm:zod@^4"
   },
   "tasks": {
-    "test": "deno test --allow-read --allow-write --allow-sys=hostname"
+    "test": "deno test --allow-read --allow-write --allow-sys=hostname",
+    "serve": "deno run --allow-read --allow-write --allow-net --allow-env --allow-sys=hostname main.ts serve"
   }
 }
