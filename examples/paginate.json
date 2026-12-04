@@ -1,0 +1,51 @@
+{
+  "name": "paginate",
+  "params": { "start": { "type": "string", "format": "uri" } },
+  "vars": { "url": null, "rows": [] },
+  "steps": [
+    { "id": "init", "set": { "url": { "$ref": "start" } } },
+    {
+      "id": "pages",
+      "while": { "$ne": [{ "$ref": "url" }, null] },
+      "steps": [
+        {
+          "id": "open",
+          "op": "browser.open",
+          "args": { "url": { "$ref": "url" } }
+        },
+        {
+          "id": "names",
+          "op": "browser.read",
+          "args": { "selector": "table td.name", "all": true }
+        },
+        {
+          "id": "next",
+          "op": "browser.read",
+          "args": {
+            "selector": "a[rel=next]",
+            "attribute": "href",
+            "all": true
+          }
+        },
+        {
+          "id": "advance",
+          "set": {
+            "rows": { "$concat": [{ "$ref": "rows" }, { "$ref": "names" }] },
+            "url": null
+          }
+        },
+        {
+          "id": "has_next",
+          "if": { "$gt": [{ "$len": { "$ref": "next" } }, 0] },
+          "then": [{ "id": "follow", "set": { "url": { "$ref": "next.0" } } }]
+        }
+      ]
+    },
+    {
+      "id": "save",
+      "op": "file.write",
+      "args": { "path": "names.json", "content": { "$ref": "rows" } }
+    }
+  ],
+  "output": { "$len": { "$ref": "rows" } }
+}

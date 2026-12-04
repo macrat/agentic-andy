@@ -12,9 +12,12 @@ import type { Op } from "./op.ts";
 export const fileOps: Record<string, Op> = {
   "file.read": async ({ path }, { workdir }) =>
     await Deno.readTextFile(await inside(workdir, String(path))),
-  "file.write": async ({ path, text }, { workdir }) => {
+  "file.write": async ({ path, content, append }, { workdir }) => {
     const target = await inside(workdir, String(path));
-    await Deno.writeTextFile(target, String(text));
+    const text = typeof content === "string"
+      ? content
+      : JSON.stringify(content);
+    await Deno.writeTextFile(target, text, { append: append === true });
   },
 };
 

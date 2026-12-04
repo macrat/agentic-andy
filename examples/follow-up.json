@@ -1,0 +1,87 @@
+{
+  "name": "follow-up",
+  "params": {
+    "to": { "type": "string", "format": "email" },
+    "thread": { "type": "string" }
+  },
+  "vars": { "attempts": 0, "replied": false },
+  "steps": [
+    {
+      "id": "remind",
+      "while": {
+        "$and": [
+          { "$not": { "$ref": "replied" } },
+          { "$lt": [{ "$ref": "attempts" }, 3] }
+        ]
+      },
+      "steps": [
+        { "id": "pause", "wait": "P3D" },
+        {
+          "id": "thread_now",
+          "op": "mcp",
+          "args": {
+            "server": "gmail",
+            "tool": "get_thread",
+            "args": { "thread_id": { "$ref": "thread" } }
+          }
+        },
+        {
+          "id": "judge",
+          "op": "jev",
+          "args": {
+            "state": { "$ref": "thread_now" },
+            "questions": {
+              "replied": {
+                "type": "boolean",
+                "instructions": "最後の送信のあとに相手から返信があるか"
+              }
+            }
+          }
+        },
+        {
+          "id": "update",
+          "set": {
+            "replied": {
+              "$gte": [{ "$ref": "judge.answers.replied.probability" }, 0.5]
+            }
+          }
+        },
+        {
+          "id": "no_reply",
+          "if": { "$not": { "$ref": "replied" } },
+          "then": [
+            {
+              "id": "draft",
+              "op": "llm",
+              "args": {
+                "prompt": "丁寧な催促のメールを短く書く",
+                "input": { "$ref": "thread_now" }
+              }
+            },
+            {
+              "id": "send",
+              "op": "mcp",
+              "args": {
+                "server": "gmail",
+                "tool": "reply",
+                "args": {
+                  "thread_id": { "$ref": "thread" },
+                  "to": { "$ref": "to" },
+                  "body": { "$ref": "draft" }
+                }
+              }
+            },
+            {
+              "id": "count",
+              "set": { "attempts": { "$add": [{ "$ref": "attempts" }, 1] } }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "output": {
+    "replied": { "$ref": "replied" },
+    "reminders": { "$ref": "attempts" }
+  }
+}
