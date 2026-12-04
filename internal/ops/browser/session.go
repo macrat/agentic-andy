@@ -327,6 +327,7 @@ func wait(ctx context.Context, s *session, kind, selector string) (result, error
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var prev *result // 前に確かめたときの結果
+	reason := ""     // 操作できない理由。待ち切って評価が止められたときは、その前の理由のままにする
 	for {
 		r, err := eval(ctx, s, kind, selector, nil, nil)
 		var f failed
@@ -343,10 +344,13 @@ func wait(ctx context.Context, s *session, kind, selector string) (result, error
 		if r.Wait == "" {
 			return r, nil
 		}
+		if ctx.Err() == nil || reason == "" {
+			reason = r.Wait
+		}
 		prev = &got
 		select {
 		case <-ctx.Done():
-			return r, fmt.Errorf("%s を操作できません: %s: %w", selector, r.Wait, ctx.Err())
+			return r, fmt.Errorf("%s を操作できません: %s: %w", selector, reason, ctx.Err())
 		case <-time.After(poll):
 		}
 	}
@@ -359,7 +363,7 @@ func (s *session) fill(ctx context.Context, c *op.Call, selector string, value a
 		if err != nil {
 			return err
 		}
-		text, err := c.Reveal(ctx, value, r.Origin)
+		text, err := c.Env.Reveal(ctx, value, r.Origin)
 		if err != nil {
 			return err
 		}

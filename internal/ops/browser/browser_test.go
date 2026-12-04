@@ -152,7 +152,7 @@ func (h *harness) call(name string, args map[string]any) (any, error) {
 				if os.Getenv("CI") == "" && strings.Contains(err.Error(), "ブラウザを起動できません") {
 					h.t.Skip(err)
 				}
-				return nil, c.Redact(err)
+				return nil, h.env.Redact(err)
 			}
 			return out, nil
 		}
