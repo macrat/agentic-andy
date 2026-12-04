@@ -141,7 +141,7 @@ func download(ctx context.Context, c *op.Call) (any, error) {
 	}
 	p := c.String("path")
 	return p, s.do(ctx, func(ctx context.Context) error {
-		bctx, cancel := context.WithTimeout(ctx, timeout)
+		bctx, cancel := context.WithTimeout(ctx, waitTimeout)
 		defer cancel()
 		begins := chromedp.BrowserEvents(bctx, browser.DownloadWillBegin)
 		progress := chromedp.BrowserEvents(ctx, browser.DownloadProgress)

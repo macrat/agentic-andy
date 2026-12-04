@@ -30,8 +30,9 @@ import (
 	"github.com/macrat/agentic-andy/internal/origin"
 )
 
-// timeout は、要素が操作できるようになるまでと、ページを読み込み終えるまでを待つ長さ。
-var timeout = 30 * time.Second
+// waitTimeout は、要素が操作できるようになるまでと、クリックでダウンロードが始まるまでを待つ長さ。
+// loadTimeout は、ページを読み込み終えるまで待つ長さ。
+var waitTimeout, loadTimeout = 30 * time.Second, 30 * time.Second
 
 // poll は、操作できるかを確かめ直す間隔。
 const poll = 50 * time.Millisecond
@@ -268,7 +269,7 @@ func (s *session) navigate(ctx context.Context, u string) error {
 	if !s.allowed(u) {
 		return fmt.Errorf("origins の外へは移れません: %s", u)
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, loadTimeout)
 	defer cancel()
 	return chromedp.Do(ctx, chromedp.Navigate(u))
 }
@@ -324,7 +325,7 @@ type result struct {
 // wait は selector の要素が kind の操作をできるようになるまで待つ。
 // クリックは、要素の位置が続けて 2 回同じだったとき(動いていないとき)に限る。
 func wait(ctx context.Context, s *session, kind, selector string) (result, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, waitTimeout)
 	defer cancel()
 	var prev *result // 前に確かめたときの結果
 	reason := ""     // 操作できない理由。待ち切って評価が止められたときは、その前の理由のままにする
@@ -394,7 +395,7 @@ func (s *session) track(ev any) {
 
 // settle は、タブが読み込み中でなくなるまで待つ。
 func (s *session) settle(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, loadTimeout)
 	defer cancel()
 	for s.loading.Load() {
 		select {

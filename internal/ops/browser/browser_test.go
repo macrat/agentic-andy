@@ -20,7 +20,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	timeout = 2 * time.Second
+	waitTimeout = 2 * time.Second
 	os.Exit(m.Run())
 }
 
