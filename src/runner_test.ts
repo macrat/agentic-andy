@@ -1,7 +1,7 @@
 import { assertEquals, assertRejects } from "@std/assert";
 import { type Journal, memoryJournal } from "./journal.ts";
 import type { Op } from "./ops/op.ts";
-import { run } from "./runner.ts";
+import { deadline, run } from "./runner.ts";
 import type { Scenario } from "./scenario.ts";
 
 const notify: Scenario = {
@@ -121,6 +121,13 @@ Deno.test("待ちの期限は記録し、再開時は残りだけ待つ", async 
   const { options } = setup();
   await run({ name: "w", steps: [{ id: "pause", wait: "PT0S" }] }, options);
   assertEquals(typeof (await options.journal.get("pause"))?.output, "string");
+});
+
+Deno.test("日や月の単位の期間も期限にできる", () => {
+  const now = Temporal.Instant.from("2026-01-31T00:00:00Z");
+  assertEquals(deadline("P30D", now), "2026-03-02T00:00:00Z");
+  assertEquals(deadline("P1M", now), "2026-02-28T00:00:00Z");
+  assertEquals(deadline("PT1H30M", now), "2026-01-31T01:30:00Z");
 });
 
 function setup() {

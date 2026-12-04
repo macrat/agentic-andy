@@ -103,13 +103,12 @@ async function runStep(step: Step, scope: Scope, key: string, frame: Frame) {
       .map(([name, expr]) => [name, value(expr, scope, frame)] as const);
     for (const [name, v] of values) frame.vars[name] = v;
   } else if ("wait" in step) {
-    const until = await once(key, frame, () =>
-      Promise.resolve(
-        Temporal.Now.instant().add(Temporal.Duration.from(step.wait))
-          .toString(),
-      ));
-    const ms = Date.parse(until as string) - Date.now();
-    if (ms > 0) await new Promise((r) => setTimeout(r, ms));
+    const until = await once(
+      key,
+      frame,
+      () => Promise.resolve(deadline(step.wait, Temporal.Now.instant())),
+    );
+    await sleepUntil(until as string);
   } else if ("call" in step) {
     const fn = frame.functions[step.call];
     if (!fn) throw new Error(`未定義の関数です: ${step.call}`);
@@ -133,6 +132,18 @@ async function runStep(step: Step, scope: Scope, key: string, frame: Frame) {
     }
   } else {
     throw new Error(String(value(step.fail, scope, frame)));
+  }
+}
+
+/** 期間を足した時刻。日・月の長さは UTC の暦で数える。 */
+export function deadline(duration: string, now: Temporal.Instant): string {
+  return now.toZonedDateTimeISO("UTC").add(duration).toInstant().toString();
+}
+
+/** setTimeout の上限(約 24.8 日)を超える待ちは区切って待つ。 */
+async function sleepUntil(time: string) {
+  for (let ms; (ms = Date.parse(time) - Date.now()) > 0;) {
+    await new Promise((r) => setTimeout(r, Math.min(ms, 2 ** 31 - 1)));
   }
 }
 
