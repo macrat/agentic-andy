@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { Secrets } from "../secrets.ts";
 import type { Op } from "./op.ts";
 
-/** 秘密情報は保管庫の名前で書き、つなぐときに引く。 */
+/** 秘密情報は保管庫の名前で書き、つなぐときにサーバーのオリジンで引く。 */
 const Values = z.record(
   z.string(),
   z.union([z.string(), z.strictObject({ $secret: z.string() })]),
@@ -16,6 +16,9 @@ const McpServers = z.record(
   z.union([
     z.strictObject({
       command: z.string(),
+      origin: z.url().optional().describe(
+        "サーバーがつなぐ先。env の秘密情報はこのオリジンで引く",
+      ),
       args: z.array(z.string()).optional(),
       env: Values.optional(),
     }),
@@ -68,25 +71,33 @@ async function connect(
       ? {
         type: "http",
         url: config.url,
-        headers: await resolve(config.headers, secrets),
+        headers: await resolve(config.headers, config.url, secrets),
       }
       : new StdioMCPTransport({
-        ...config,
-        env: await resolve(config.env, secrets),
+        command: config.command,
+        args: config.args,
+        env: await resolve(config.env, config.origin, secrets),
       }),
   });
 }
 
 async function resolve(
   values: z.infer<typeof Values> | undefined,
+  origin: string | undefined,
   secrets: Secrets,
 ): Promise<Record<string, string> | undefined> {
   if (!values) return undefined;
+  const secret = (name: string) => {
+    if (!origin) {
+      throw new Error("秘密情報を使う MCP サーバーには origin が要る");
+    }
+    return secrets(origin, name);
+  };
   return Object.fromEntries(
     await Promise.all(
       Object.entries(values).map(async ([key, value]) => [
         key,
-        typeof value === "string" ? value : await secrets(value.$secret),
+        typeof value === "string" ? value : await secret(value.$secret),
       ]),
     ),
   );

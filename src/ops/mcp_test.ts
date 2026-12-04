@@ -11,15 +11,16 @@ Deno.test("設定した名前のサーバーを秘密情報を渡して起動し
         "--allow-env=TOKEN",
         fromFileUrl(import.meta.resolve("./mcp_test_server.ts")),
       ],
+      origin: "https://api.example",
       env: { TOKEN: { $secret: "token" } },
     },
-  }, (name) => Promise.resolve(`${name}-value`));
+  }, (origin, name) => Promise.resolve(`${name}@${origin}`));
   const call = (args: Record<string, unknown>) =>
     mcpOps(mcp).mcp(args, { workdir: "." });
   try {
     assertEquals(
       await call({ server: "test", tool: "echo", args: { n: 1 } }),
-      { args: { n: 1 }, token: "token-value" },
+      { args: { n: 1 }, token: "token@https://api.example" },
     );
     await assertRejects(
       () => call({ server: "test", tool: "fail" }),

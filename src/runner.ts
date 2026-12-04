@@ -1,7 +1,14 @@
 import { encodeHex } from "@std/encoding/hex";
 import type { Journal } from "./journal.ts";
-import type { Op } from "./ops/op.ts";
-import type { Expr, OpName, Procedure, Scenario, Step } from "./scenario.ts";
+import type { Op, SecretInput } from "./ops/op.ts";
+import {
+  type Expr,
+  type OpName,
+  ops,
+  type Procedure,
+  type Scenario,
+  type Step,
+} from "./scenario.ts";
 import type { Secrets } from "./secrets.ts";
 import { boolean, evaluate, type Scope } from "./value.ts";
 
@@ -69,9 +76,9 @@ async function runStep(
     return await once(journal, `${key}:${hash}`, async () => {
       const op = context.options.ops[step.op];
       if (!op) throw new Error(`未実装の操作です: ${step.op}`);
-      const resolved = await withSecrets(step.args, args, secrets) as Scope;
+      const resolved = withSecrets(step.args, args, secrets) as Scope;
       return await op(resolved, { workdir: context.options.workdir });
-    });
+    }, "effect" in ops[step.op]);
   }
   if ("if" in step) {
     const branch = boolean(evaluate(step.if, scope)) ? step.then : step.else;
@@ -153,26 +160,29 @@ function result(expr: Expr | undefined, scope: Scope): unknown {
 }
 
 /**
- * 評価済みの引数のうち、シナリオに `{ "$secret": 名前 }` と書いた場所だけを保管庫の値に
+ * 評価済みの引数のうち、シナリオに `{ "$secret": 名前 }` と書いた場所だけを SecretInput に
  * 置き換える。データの中に紛れた `$secret` は置き換えない。
  */
-async function withSecrets(
+function withSecrets(
   written: unknown,
   value: unknown,
   secrets: Secrets,
-): Promise<unknown> {
+): unknown {
   if (written === null || typeof written !== "object") return value;
-  if ("$secret" in written) return await secrets(String(written.$secret));
+  if ("$secret" in written) {
+    const name = String(written.$secret);
+    return ((origin) => secrets(origin, name)) satisfies SecretInput;
+  }
   const keys = Object.keys(written);
   if (keys[0]?.startsWith("$")) return value;
-  const entries = await Promise.all(keys.map(async (k) => [
+  const entries = keys.map((k) => [
     k,
-    await withSecrets(
+    withSecrets(
       (written as Record<string, unknown>)[k],
       (value as Record<string, unknown>)[k],
       secrets,
     ),
-  ]));
+  ]);
   return Array.isArray(written)
     ? entries.map(([, v]) => v)
     : Object.fromEntries(entries);
@@ -211,16 +221,34 @@ async function sleepUntil(time: string) {
 
 /**
  * 記録にあればその出力を返し、なければ動かして記録する。記録は JSON なので、
- * 初回も JSON を通した値を返し、再開時と同じ値にする。
+ * 初回も JSON を通した値を返し、再開時と同じ値にする。effect なら開始も記録し、
+ * 動いたあと記録する前に止まったときは、二重に動かさずに止める。
  */
 async function once(
   journal: Journal,
   key: string,
   act: () => unknown,
+  effect = false,
 ): Promise<unknown> {
   const done = await journal.get(key);
   if (done) return done.output;
-  const output = JSON.parse(JSON.stringify((await act()) ?? null));
+  const started = `${key}!`;
+  if (effect) {
+    if ((await journal.get(started))?.output === true) {
+      throw new Error(
+        `前回は動いたかどうか分からないまま止まりました: ${key}（動いていなければ記録に ${started} を false として足すと動かし直す）`,
+      );
+    }
+    await journal.put(started, true);
+  }
+  let output;
+  try {
+    output = JSON.parse(JSON.stringify((await act()) ?? null));
+  } catch (error) {
+    // エラーで終わったなら止まったわけではないので、次は動かし直してよい
+    if (effect) await journal.put(started, false);
+    throw error;
+  }
   await journal.put(key, output);
   return output;
 }
