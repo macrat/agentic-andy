@@ -7,12 +7,17 @@ import {
   resolve,
   SEPARATOR,
 } from "@std/path";
+import { parse } from "@std/csv";
 import { text } from "../value.ts";
 import type { Op } from "./op.ts";
 
 export const fileOps: Record<string, Op> = {
-  "file.read": async ({ path }, { workdir }) =>
-    await Deno.readTextFile(await inside(workdir, String(path))),
+  "file.read": async ({ path, format }, { workdir }) => {
+    const raw = await Deno.readTextFile(await inside(workdir, String(path)));
+    if (format === "json") return JSON.parse(raw);
+    if (format === "csv") return parse(raw, { skipFirstRow: true });
+    return raw;
+  },
   "file.write": async ({ path, content, append }, { workdir }) => {
     const target = await inside(workdir, String(path));
     await Deno.writeTextFile(target, text(content), {
@@ -22,7 +27,7 @@ export const fileOps: Record<string, Op> = {
 };
 
 /** シンボリックリンクを辿った先が作業フォルダの中にあるときだけ、その実パスを返す。 */
-async function inside(workdir: string, path: string): Promise<string> {
+export async function inside(workdir: string, path: string): Promise<string> {
   const root = await Deno.realPath(workdir);
   const real = await realPath(resolve(root, path));
   const rel = relative(root, real);

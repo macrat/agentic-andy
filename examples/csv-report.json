@@ -1,0 +1,63 @@
+{
+  "name": "csv-report",
+  "origins": ["https://search.example.com"],
+  "steps": [
+    {
+      "id": "rows",
+      "op": "file.read",
+      "args": { "path": "companies.csv", "format": "csv" }
+    },
+    {
+      "id": "summaries",
+      "foreach": { "$ref": "rows" },
+      "as": "row",
+      "steps": [
+        {
+          "id": "open",
+          "op": "browser.open",
+          "args": {
+            "url": {
+              "$concat": [
+                "https://search.example.com/?q=",
+                { "$urlencode": { "$ref": "row.name" } }
+              ]
+            }
+          }
+        },
+        {
+          "id": "results",
+          "op": "browser.read",
+          "args": { "selector": ".result", "all": true }
+        },
+        {
+          "id": "summary",
+          "op": "llm",
+          "args": {
+            "prompt": "検索結果から会社の概要を 3 行でまとめる",
+            "input": {
+              "company": { "$ref": "row.name" },
+              "results": { "$ref": "results" }
+            }
+          }
+        }
+      ],
+      "output": {
+        "$concat": [
+          "## ",
+          { "$ref": "row.name" },
+          "\n\n",
+          { "$ref": "summary" },
+          "\n"
+        ]
+      }
+    },
+    {
+      "id": "report",
+      "op": "file.write",
+      "args": {
+        "path": "report.md",
+        "content": { "$join": [{ "$ref": "summaries" }, "\n"] }
+      }
+    }
+  ]
+}
