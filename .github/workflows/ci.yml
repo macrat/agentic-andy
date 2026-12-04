@@ -21,6 +21,7 @@ jobs:
         with:
           path: |
             ~/.cache/agentic-andy/wazero
+            ~/Library/Caches/agentic-andy/wazero
             ~/AppData/Local/agentic-andy/wazero
           key: wazero-${{ runner.os }}-${{ hashFiles('go.sum') }}
       - if: runner.os == 'Linux'
