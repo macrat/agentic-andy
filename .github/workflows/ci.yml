@@ -6,73 +6,74 @@ on:
   pull_request:
 
 jobs:
-  check:
-    runs-on: ubuntu-latest
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
-      - uses: denoland/setup-deno@v2
+      - uses: actions/setup-go@v6
         with:
-          deno-version: v2.x
-      - run: deno fmt --check
-      - run: deno lint
-      - run: deno check main.ts
-      - run: deno task test
+          go-version-file: go.mod
+      - if: runner.os == 'Linux'
+        run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - if: runner.os == 'Linux'
+        run: go test -race ./...
+      - if: runner.os != 'Linux'
+        run: go test ./...
 
-  compile:
+  build:
     strategy:
       matrix:
         target:
-          - x86_64-pc-windows-msvc
-          - x86_64-apple-darwin
-          - aarch64-apple-darwin
-          - x86_64-unknown-linux-gnu
-          - aarch64-unknown-linux-gnu
+          - { goos: windows, goarch: amd64, ext: .exe }
+          - { goos: darwin, goarch: arm64 }
+          - { goos: linux, goarch: amd64 }
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: denoland/setup-deno@v2
+      - uses: actions/setup-go@v6
         with:
-          deno-version: v2.x
-      - run: deno compile -A --target ${{ matrix.target }} -o dist/andy main.ts
+          go-version-file: go.mod
+      - run: go build -trimpath -ldflags "-s -w" -o dist/andy${{ matrix.target.ext }} ./cmd/andy
+        env:
+          GOOS: ${{ matrix.target.goos }}
+          GOARCH: ${{ matrix.target.goarch }}
+          CGO_ENABLED: "0"
       - uses: actions/upload-artifact@v5
         with:
-          name: andy-${{ matrix.target }}
+          name: andy-${{ matrix.target.goos }}-${{ matrix.target.goarch }}
           path: dist/
 
-  # 実行ファイルだけを各 OS に置き、ブラウザの起動とキーチェーンのネイティブモジュールの読み込みまで通す。
+  # 実行ファイルだけを各 OS に置き、常駐サーバーの API でシナリオを登録して動かし、OS のキーチェーンに書けるかまで確かめる。
   smoke:
-    needs: compile
+    needs: build
     strategy:
       matrix:
         include:
-          - { target: x86_64-pc-windows-msvc, os: windows-latest }
-          - { target: aarch64-apple-darwin, os: macos-latest }
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
+          - { artifact: andy-windows-amd64, os: windows-latest }
+          - { artifact: andy-darwin-arm64, os: macos-latest }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/download-artifact@v6
         with:
-          name: andy-${{ matrix.target }}
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.x"
+          name: ${{ matrix.artifact }}
       - shell: bash
         run: |
           chmod +x andy*
-          mkdir site
-          echo '<input id="p"><button id="b">go</button>' > site/index.html
-          (cd site && python -m http.server -b 127.0.0.1 8000 > /dev/null 2>&1 &)
-          (./andy > andy.log 2>&1 &)
-          curl -sf --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:8000/
-          api() { curl -sf --retry 30 --retry-delay 1 --retry-connrefused -H 'content-type: application/json' "http://127.0.0.1:8510$@"; }
-          version=$(api /drafts -d '{"name":"smoke","origins":["http://127.0.0.1:8000"],"steps":[
-            {"id":"open","op":"browser.open","args":{"url":"http://127.0.0.1:8000/"}},
-            {"id":"login","op":"browser.click","args":{"selector":"#b","fill":{"#p":{"$secret":"pw"}}}}
-          ]}' | jq -r .version)
+          (./andy serve -data ./data > andy.log 2>&1 &)
+          api() { curl -sf --retry 30 --retry-delay 1 --retry-connrefused -H 'content-type: application/json' "http://localhost:7391/api$@"; }
+          version=$(api /drafts -d '{"name":"smoke","steps":[
+            {"id":"w","op":"file.write","args":{"path":"a.txt","content":"ok"}},
+            {"id":"r","op":"file.read","args":{"path":"a.txt"}}
+          ],"output":{"$ref":"r"}}' | jq -r .version)
           api /drafts/smoke/approve -d "{\"version\":\"$version\"}"
           id=$(api /scenarios/smoke/runs -d '{}' | jq -r .id)
-          for _ in $(seq 60); do
-            api "/runs/$id" | jq -e '(.error // "") | contains("秘密情報 pw がありません")' && exit
+          api /secrets -X PUT -d '{"origin":"https://example.com","name":"smoke","value":"x"}'
+          for _ in $(seq 30); do
+            api "/runs/$id" | jq -e '.state == "done" and .output == "ok"' && exit
             sleep 1
           done
-          cat andy.log && exit 1
+          api "/runs/$id"; cat andy.log; exit 1
