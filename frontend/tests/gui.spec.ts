@@ -166,3 +166,32 @@ test("登録した秘密情報を名前だけ並べ、消せる", async ({ page 
     .click();
   await expect(page.getByText("まだありません。")).toBeVisible();
 });
+
+test("実行が残したアーティファクトを、実行とタスクから開く", async ({ page }) => {
+  await mockApi(page);
+  const href = `/api/runs/run-1/artifacts/${encodeURIComponent("請求書 1.pdf")}`;
+  await page.goto("/#/runs/run-1");
+  await expect(page.getByRole("link", { name: "請求書 1.pdf", exact: true }))
+    .toHaveAttribute("href", href);
+  await expect(page.getByRole("link", { name: "請求書 1.pdf を保存" }))
+    .toHaveAttribute("href", `${href}?download=1`);
+  await expect(page.getByText("2.0 KB")).toBeVisible();
+
+  await page.goto("/#/tasks/daily-report");
+  await expect(page.getByRole("link", { name: "請求書 1.pdf", exact: true }))
+    .toBeVisible();
+});
+
+test("残す日数を、既定値から変える", async ({ page }) => {
+  const state = await mockApi(page);
+  await page.goto("/#/settings");
+  const days = field(page, "アーティファクトを残す日数");
+  await expect(days).toHaveValue("365");
+  await expect(field(page, "実行の記録を残す日数")).toHaveValue("30");
+  await days.fill("90");
+  await page.getByRole("button", { name: "保存する" }).last().click();
+  await expect.poll(() => state.settings).toEqual({
+    llm: { model: "anthropic/claude-sonnet-5-5" },
+    artifacts: { retentionDays: 90 },
+  });
+});

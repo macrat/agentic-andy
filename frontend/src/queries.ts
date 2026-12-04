@@ -2,10 +2,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import {
   api,
+  type Artifact,
   type Run,
   type RunState,
   type RunSummary,
   type Secret,
+  type Schema,
   type Settings,
   type Task,
   type TaskSummary,
@@ -34,6 +36,19 @@ export const useRun = (id: string) =>
   useQuery({ queryKey: ["runs", id], queryFn: () => api<Run>(`/runs/${id}`) });
 export const useSecrets = () =>
   useQuery({ queryKey: ["secrets"], queryFn: () => api<Secret[]>("/secrets") });
+/** タスクのアーティファクト。実行が消えた後も引けるよう、実行ではなくタスクで引く。 */
+export const useTaskArtifacts = (name: string) =>
+  useQuery({
+    queryKey: ["tasks", name, "artifacts"],
+    queryFn: () =>
+      api<Artifact[]>(`/artifacts?task=${encodeURIComponent(name)}`),
+  });
+export const useSettingsSchema = () =>
+  useQuery({
+    queryKey: ["settings", "schema"],
+    queryFn: () => api<Schema>("/settings/schema"),
+    staleTime: Infinity,
+  });
 export const useSettings = () =>
   useQuery({
     queryKey: ["settings"],

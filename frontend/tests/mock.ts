@@ -1,5 +1,6 @@
 import type { Page, Route } from "@playwright/test";
 import type {
+  Artifact,
   ChatMessage,
   Ref,
   Revision,
@@ -59,6 +60,14 @@ export async function mockApi(
       createdAt: "2026-12-04T00:00:00Z",
       updatedAt: "2026-12-04T00:01:00Z",
     }] as RunSummary[],
+    artifacts: [{
+      run: "run-1",
+      task: "daily-report",
+      name: "請求書 1.pdf",
+      size: 2048,
+      createdAt: "2026-12-04T00:00:40Z",
+      expiresAt: "2027-12-04T00:00:40Z",
+    }] as Artifact[],
     calls: [] as string[],
     chat: [] as ChatMessage[],
     secrets: [] as (Secret & { value?: string })[],
@@ -114,7 +123,8 @@ export async function mockApi(
     }
     if ((m = key.match(/^GET \/runs\/([^/]+)$/))) {
       const r = state.runs.find((r) => r.id === m![1])!;
-      return json({ ...r, scenario } satisfies Run);
+      const artifacts = state.artifacts.filter((a) => a.run === r.id);
+      return json({ ...r, scenario, artifacts } satisfies Run);
     }
     if ((m = key.match(/^POST \/runs\/([^/]+)\/(resume|cancel|effects)$/))) {
       const r = state.runs.find((r) => r.id === m![1])!;
@@ -128,6 +138,14 @@ export async function mockApi(
           JSON.stringify({ time: "2026-12-04T00:00:30Z", type: "error", key: "post", path: "/steps/1", error: "セレクタ #q が見つかりません" })
         }\n\n`,
       });
+    }
+    if (key === "GET /artifacts") {
+      const task = new URL(request.url()).searchParams.get("task");
+      return json(state.artifacts.filter((a) => a.task === task));
+    }
+    if (key === "GET /settings/schema") {
+      const days = (d: number) => ({ properties: { retentionDays: { type: "integer", default: d } } });
+      return json({ properties: { artifacts: days(365), runs: days(30) } });
     }
     if (key === "GET /chat") return json(state.chat);
     if (key === "POST /chat") {

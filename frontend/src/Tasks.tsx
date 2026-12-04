@@ -3,8 +3,15 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 import { Link, useLocation } from "wouter";
 import { api, pretty, type Revision, type TaskDocument } from "./api.ts";
+import { Artifacts } from "./Artifacts.tsx";
 import { Approval, Facts } from "./Review.tsx";
-import { useTask, useTaskRuns, useTasks, when } from "./queries.ts";
+import {
+  useTask,
+  useTaskArtifacts,
+  useTaskRuns,
+  useTasks,
+  when,
+} from "./queries.ts";
 import { EnabledToggle, Failure, Header, Icon, RunLink } from "./ui.tsx";
 
 /**
@@ -125,6 +132,7 @@ export function TaskList() {
 export function TaskDetail({ name }: { name: string }) {
   const { data: task, error } = useTask(name);
   const runs = useTaskRuns(name).data?.slice(0, 10);
+  const artifacts = useTaskArtifacts(name).data;
   if (error) return <Failure error={error} />;
   if (!task) return null;
   const { current, draft } = task;
@@ -160,6 +168,10 @@ export function TaskDetail({ name }: { name: string }) {
               </ul>
             )
             : <p className="empty">まだ動いていません。</p>}
+        </section>
+        <section className="section">
+          <h2>アーティファクト</h2>
+          <Artifacts artifacts={artifacts ?? []} />
         </section>
       </div>
     </>

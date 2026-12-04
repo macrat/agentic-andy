@@ -47,7 +47,21 @@ export type TaskSummary = {
 
 export type Task = TaskSummary & { current?: Revision; draft?: Revision };
 
-export type Run = RunSummary & { scenario: Scenario; output?: unknown };
+/** シナリオが残したファイル。実行が消えても、保持期間までは残る。 */
+export type Artifact = {
+  run: string;
+  task: string;
+  name: string;
+  size: number;
+  createdAt: string;
+  expiresAt?: string;
+};
+
+export type Run = RunSummary & {
+  scenario: Scenario;
+  output?: unknown;
+  artifacts: Artifact[];
+};
 
 /** 実行の経過。 */
 export type RunEvent = {
@@ -78,6 +92,12 @@ export type Settings = Record<string, unknown> & {
     model?: string;
     providers?: Record<string, Provider>;
   } & Record<string, unknown>;
+};
+
+/** 設定の JSON Schema のうち、画面が読むところ。 */
+export type Schema = {
+  properties?: Record<string, Schema>;
+  default?: unknown;
 };
 
 type Provider = {

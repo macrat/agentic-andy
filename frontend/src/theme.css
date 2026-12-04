@@ -219,3 +219,6 @@ select {
   font: inherit; padding: 4px; color: var(--vscode-foreground);
   background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border); border-radius: 2px;
 }
+.artifacts { list-style: none; margin: 0; padding: 0; }
+.artifacts li { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+.artifacts .detail { color: var(--vscode-descriptionForeground); }

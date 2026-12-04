@@ -4,6 +4,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import { Link } from "wouter";
 import { api, type ChatMessage, pretty, type Ref, type Secret } from "./api.ts";
+import { Artifacts } from "./Artifacts.tsx";
 import { Approval } from "./Review.tsx";
 import { SecretForm } from "./Settings.tsx";
 import {
@@ -65,6 +66,7 @@ function RunCard({ id }: { id: string }) {
         <Link href={`/runs/${id}`}>詳しく見る</Link>
       </div>
       {run.state === "done" && <pre className="output">{pretty(run.output)}</pre>}
+      {run.artifacts.length > 0 && <Artifacts artifacts={run.artifacts} />}
       {run.error && (
         <>
           <p className="error">{run.error.message}</p>

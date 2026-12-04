@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
 import { api, pretty, type Run, type RunEvent } from "./api.ts";
+import { Artifacts } from "./Artifacts.tsx";
 import { JsonEditor } from "./JsonEditor.tsx";
 import { states, useRun, when } from "./queries.ts";
 import { Failure, Header, Icon } from "./ui.tsx";
@@ -116,6 +117,12 @@ export function RunDetail({ id }: { id: string }) {
           <section className="section">
             <h2>出力</h2>
             <pre className="output">{pretty(run.output)}</pre>
+          </section>
+        )}
+        {run.artifacts.length > 0 && (
+          <section className="section">
+            <h2>アーティファクト</h2>
+            <Artifacts artifacts={run.artifacts} />
           </section>
         )}
         <section className="section">

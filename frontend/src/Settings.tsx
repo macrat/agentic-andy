@@ -7,7 +7,7 @@ import {
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, type Secret, type Settings } from "./api.ts";
-import { useSecrets, useSettings } from "./queries.ts";
+import { useSecrets, useSettings, useSettingsSchema } from "./queries.ts";
 import { Failure, Header, Icon } from "./ui.tsx";
 
 /** ラベル付きの入力欄。 */
@@ -16,7 +16,7 @@ function Field(
     label: string;
     value: string;
     onChange: (value: string) => void;
-    type?: "text" | "password";
+    type?: "text" | "password" | "number";
     placeholder?: string;
   },
 ) {
@@ -258,6 +258,69 @@ export function LlmForm({ settings }: { settings: Settings }) {
   );
 }
 
+/** 残す日数の設定の節。既定値はサーバーの設定の JSON Schema にある。 */
+const retention = [
+  ["artifacts", "アーティファクトを残す日数"],
+  ["runs", "実行の記録を残す日数"],
+] as const;
+
+/** アーティファクトと実行の記録を、何日で消すか。ほかの設定は変えない。 */
+function Retention({ settings }: { settings: Settings }) {
+  const client = useQueryClient();
+  const schema = useSettingsSchema().data;
+  const current = (section: string) => {
+    const set = (settings[section] as { retentionDays?: number } | undefined)
+      ?.retentionDays;
+    const fallback = schema?.properties?.[section]?.properties?.retentionDays
+      ?.default;
+    return String(set ?? fallback ?? "");
+  };
+  const [days, setDays] = useState<Record<string, string>>({});
+  const save = useMutation({
+    mutationFn: async () => {
+      const next: Settings = { ...settings };
+      for (const [section] of retention) {
+        const value = days[section];
+        if (value === undefined) continue;
+        next[section] = {
+          ...(settings[section] as object),
+          retentionDays: Number(value),
+        };
+      }
+      await api("/settings", "PUT", next);
+      return next;
+    },
+    onSuccess: (next) => {
+      client.setQueryData(["settings"], next);
+      setDays({});
+    },
+  });
+  return (
+    <form
+      className="form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save.mutate();
+      }}
+    >
+      {retention.map(([section, label]) => (
+        <Field
+          key={section}
+          label={label}
+          type="number"
+          value={days[section] ?? current(section)}
+          onChange={(value) => setDays({ ...days, [section]: value })}
+        />
+      ))}
+      <VscodeButton type="submit" disabled={save.isPending}>
+        保存する
+      </VscodeButton>
+      {save.isSuccess && <p>保存しました。</p>}
+      <Failure error={save.error} />
+    </form>
+  );
+}
+
 export function SettingsView() {
   const { data: settings, error } = useSettings();
   return (
@@ -272,6 +335,15 @@ export function SettingsView() {
           </section>
         )}
         <Secrets />
+        {settings && (
+          <section className="section">
+            <h2>残す期間</h2>
+            <p className="description">
+              シナリオが残したファイル(アーティファクト)と実行の記録は、この日数を過ぎると消します。
+            </p>
+            <Retention settings={settings} />
+          </section>
+        )}
       </div>
     </>
   );
