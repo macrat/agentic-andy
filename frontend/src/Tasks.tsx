@@ -2,9 +2,9 @@ import { VscodeBadge, VscodeButton } from "@vscode-elements/react-elements";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 import { Link, useLocation } from "wouter";
-import { api, type Revision, type TaskDocument } from "./api.ts";
+import { api, pretty, type Revision, type TaskDocument } from "./api.ts";
 import { Approval, Facts } from "./Review.tsx";
-import { useRuns, useTask, useTasks, when } from "./queries.ts";
+import { useTask, useTaskRuns, useTasks, when } from "./queries.ts";
 import { EnabledToggle, Failure, Header, Icon, RunLink } from "./ui.tsx";
 
 /**
@@ -63,7 +63,7 @@ function exportTask(name: string, { trigger, scenario }: Revision) {
   const body: TaskDocument = trigger ? { trigger, scenario } : { scenario };
   const a = document.createElement("a");
   a.href = URL.createObjectURL(
-    new Blob([JSON.stringify(body, null, 2)], { type: "application/json" }),
+    new Blob([pretty(body)], { type: "application/json" }),
   );
   a.download = `${name}.json`;
   a.click();
@@ -79,7 +79,7 @@ export function TaskList() {
         <Import />
       </Header>
       <div className="scroll">
-        {error && <p className="error">{error.message}</p>}
+        <Failure error={error} />
         {tasks?.length === 0 && (
           <p className="empty">
             まだタスクはありません。チャットでやりたいことを頼むと、コーディネーターがタスクを作ります。
@@ -124,8 +124,8 @@ export function TaskList() {
 /** タスクの中身と承認、最近の実行。変更や削除はチャットで頼む。 */
 export function TaskDetail({ name }: { name: string }) {
   const { data: task, error } = useTask(name);
-  const runs = useRuns().data?.filter((r) => r.task === name).slice(0, 10);
-  if (error) return <div className="banner error">{error.message}</div>;
+  const runs = useTaskRuns(name).data?.slice(0, 10);
+  if (error) return <Failure error={error} />;
   if (!task) return null;
   const { current, draft } = task;
   return (

@@ -128,13 +128,7 @@ table.grid th, table.grid td {
 }
 table.grid th { font-weight: 600; color: var(--vscode-descriptionForeground); }
 
-.problem {
-  display: flex; gap: 6px; align-items: baseline; width: 100%;
-  padding: 2px 4px; background: none; border: 0; color: inherit; font: inherit;
-  text-align: left; cursor: pointer;
-}
-.problem:hover:enabled { background: var(--vscode-list-hoverBackground); }
-.problem:disabled { cursor: default; }
+.problem { display: flex; gap: 6px; align-items: baseline; margin: 4px 0; }
 .problem .path { color: var(--vscode-descriptionForeground); font-family: var(--vscode-editor-font-family); }
 .error, .codicon-error { color: var(--vscode-errorForeground); }
 .codicon-pass { color: var(--vscode-testing-iconPassed); }
@@ -174,9 +168,8 @@ table.grid th { font-weight: 600; color: var(--vscode-descriptionForeground); }
 .statusbar { --icon-size: 14px; }
 .statusbar .codicon { vertical-align: text-bottom; }
 
-
 .narrow { max-width: 640px; }
-.description { color: var(--vscode-descriptionForeground); }
+.description, .empty { color: var(--vscode-descriptionForeground); }
 .scroll h3 { font-size: 12px; font-weight: 600; margin: 16px 0 6px; }
 button.link {
   background: none; border: 0; padding: 0; font: inherit; cursor: pointer;
@@ -211,7 +204,7 @@ details.scenario summary { cursor: pointer; color: var(--vscode-descriptionForeg
 }
 .approval { border-color: var(--vscode-focusBorder); margin-bottom: 24px; }
 .approval h2 { display: flex; align-items: center; gap: 6px; font-size: 13px; margin: 0 0 8px; }
-.card .approval { margin: 0; border: 0; padding: 0; }
+.card > .approval { margin: 0; border: 0; padding: 0; }
 .card-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .card-row .detail { color: var(--vscode-descriptionForeground); }
 .question {
@@ -219,10 +212,9 @@ details.scenario summary { cursor: pointer; color: var(--vscode-descriptionForeg
   border: 1px solid var(--vscode-charts-yellow);
 }
 .question p { margin: 0 0 8px; }
-.question vscode-button { margin-right: 8px; }
-.secret-form, .llm-form { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; max-width: 420px; }
-.secret-form vscode-form-group, .llm-form vscode-form-group { padding: 0; margin: 0 0 8px; width: 100%; }
-.secret-form vscode-textfield, .llm-form vscode-textfield, .llm-form select { width: 100%; }
+.form { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; max-width: 420px; }
+.form vscode-form-group { padding: 0; margin: 0 0 8px; width: 100%; }
+.form vscode-textfield, .form select { width: 100%; }
 select {
   font: inherit; padding: 4px; color: var(--vscode-foreground);
   background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border); border-radius: 2px;

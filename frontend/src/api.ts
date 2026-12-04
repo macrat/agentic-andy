@@ -47,12 +47,7 @@ export type TaskSummary = {
 
 export type Task = TaskSummary & { current?: Revision; draft?: Revision };
 
-export type Run = RunSummary & {
-  scenario: Scenario;
-  params: Record<string, unknown> | null;
-  output?: unknown;
-  journal: Record<string, unknown>;
-};
+export type Run = RunSummary & { scenario: Scenario; output?: unknown };
 
 /** 実行の経過。 */
 export type RunEvent = {
@@ -61,7 +56,6 @@ export type RunEvent = {
   key?: string;
   path?: string;
   error?: string;
-  until?: string;
   state?: RunState;
 };
 
@@ -86,7 +80,7 @@ export type Settings = Record<string, unknown> & {
   } & Record<string, unknown>;
 };
 
-export type Provider = {
+type Provider = {
   type: string;
   baseURL?: string;
   apiKey?: { $secret: string };

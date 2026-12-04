@@ -53,7 +53,7 @@ export function SecretForm({ fixed }: { fixed?: Secret }) {
     setEntry({ ...entry, [key]: value });
   return (
     <form
-      className="secret-form"
+      className="form"
       onSubmit={(e) => {
         e.preventDefault();
         save.mutate({ ...entry, ...fixed });
@@ -147,11 +147,19 @@ function Secrets() {
   );
 }
 
-/** プロバイダの種類ごとの、公式の接続先。 */
-const endpoints: Record<string, string> = {
-  anthropic: "https://api.anthropic.com/",
-  openai: "https://api.openai.com/v1/",
-  google: "https://generativelanguage.googleapis.com/",
+/**
+ * プロバイダの種類と、公式の接続先。API キーは接続先のオリジンで引くので、接続先は設定に書く。
+ */
+const providers: Record<string, { label: string; endpoint: string }> = {
+  anthropic: { label: "Anthropic", endpoint: "https://api.anthropic.com/" },
+  openai: {
+    label: "OpenAI(互換のサーバーを含む)",
+    endpoint: "https://api.openai.com/v1/",
+  },
+  google: {
+    label: "Google",
+    endpoint: "https://generativelanguage.googleapis.com/",
+  },
 };
 const apiKey = "api-key";
 
@@ -167,9 +175,11 @@ export function LlmForm({ settings }: { settings: Settings }) {
   const [form, setForm] = useState({
     type: existing?.type ?? provider,
     model,
-    baseURL: existing?.baseURL ?? endpoints[provider] ?? "",
+    baseURL: existing?.baseURL ?? providers[provider]?.endpoint ?? "",
     key: "",
   });
+  const set = (key: keyof typeof form) => (value: string) =>
+    setForm({ ...form, [key]: value });
   const save = useMutation({
     mutationFn: async () => {
       const { type, baseURL, key } = form;
@@ -198,7 +208,7 @@ export function LlmForm({ settings }: { settings: Settings }) {
   });
   return (
     <form
-      className="llm-form"
+      className="form"
       onSubmit={(e) => {
         e.preventDefault();
         save.mutate();
@@ -213,31 +223,31 @@ export function LlmForm({ settings }: { settings: Settings }) {
             setForm({
               ...form,
               type: e.target.value,
-              baseURL: endpoints[e.target.value],
+              baseURL: providers[e.target.value].endpoint,
             })}
         >
-          <option value="anthropic">Anthropic</option>
-          <option value="openai">OpenAI(互換のサーバーを含む)</option>
-          <option value="google">Google</option>
+          {Object.entries(providers).map(([type, { label }]) => (
+            <option key={type} value={type}>{label}</option>
+          ))}
         </select>
       </VscodeFormGroup>
       <Field
         label="モデル"
         placeholder="claude-sonnet-5-5"
         value={form.model}
-        onChange={(model) => setForm({ ...form, model })}
+        onChange={set("model")}
       />
       <Field
         label="接続先の URL"
         value={form.baseURL}
-        onChange={(baseURL) => setForm({ ...form, baseURL })}
+        onChange={set("baseURL")}
       />
       <Field
         label="API キー"
         type="password"
         placeholder={existing?.apiKey ? "登録済み(変えるときだけ入れる)" : ""}
         value={form.key}
-        onChange={(key) => setForm({ ...form, key })}
+        onChange={set("key")}
       />
       <VscodeButton type="submit" disabled={save.isPending || !form.model}>
         保存する
@@ -254,7 +264,7 @@ export function SettingsView() {
     <>
       <Header icon="settings-gear" title="設定" />
       <div className="scroll">
-        {error && <p className="error">{error.message}</p>}
+        <Failure error={error} />
         {settings && (
           <section className="section">
             <h2>LLM の接続先</h2>

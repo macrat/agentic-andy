@@ -9,16 +9,12 @@ import { Failure, Header, Icon } from "./ui.tsx";
 
 /** 実行の経過。始めにこれまでの経過が届き、そのあと新しい経過が届く。 */
 function useRunEvents(id: string) {
-  const client = useQueryClient();
   const [events, setEvents] = useState<RunEvent[]>([]);
   useEffect(() => {
     const source = new EventSource(`/api/runs/${id}/events`);
-    source.onmessage = (e) => {
-      setEvents((all) => [...all, JSON.parse(e.data)]);
-      client.invalidateQueries({ queryKey: ["runs", id] });
-    };
+    source.onmessage = (e) => setEvents((all) => [...all, JSON.parse(e.data)]);
     return () => source.close();
-  }, [id, client]);
+  }, [id]);
   return events;
 }
 
@@ -27,20 +23,21 @@ const eventLabels = { start: "開始", done: "完了", error: "失敗", state: "
 /** 実行を止める、続ける、動いたか分からない操作に答える。どれもチャットを通さずに効く。 */
 function Controls({ run }: { run: Run }) {
   const client = useQueryClient();
+  const reload = () => client.invalidateQueries({ queryKey: ["runs", run.id] });
   const act = useMutation({
-    mutationFn: async (action: "cancel" | "resume" | boolean) => {
-      if (typeof action === "boolean") {
-        await api(`/runs/${run.id}/effects`, "POST", {
-          key: run.error!.key,
-          done: action,
-        });
-        action = "resume";
-      }
-      await api(`/runs/${run.id}/${action}`, "POST");
-    },
-    onSettled: () => client.invalidateQueries({ queryKey: ["runs", run.id] }),
+    mutationFn: (action: "cancel" | "resume") =>
+      api(`/runs/${run.id}/${action}`, "POST"),
+    onSettled: reload,
   });
-  const busy = act.isPending;
+  /** 動いたか分からない操作が、動いていたかを答えて、続きから動かす。 */
+  const resolve = useMutation({
+    mutationFn: async (done: boolean) => {
+      await api(`/runs/${run.id}/effects`, "POST", { key: run.error!.key, done });
+      await api(`/runs/${run.id}/resume`, "POST");
+    },
+    onSettled: reload,
+  });
+  const busy = act.isPending || resolve.isPending;
   return (
     <>
       {run.state === "running" && (
@@ -58,15 +55,21 @@ function Controls({ run }: { run: Run }) {
           <p>
             外に影響が残る操作が、動いたか分からないまま止まりました。相手先で確かめて答えると、続きから動かします。
           </p>
-          <VscodeButton disabled={busy} onClick={() => act.mutate(true)}>
-            動いていた
-          </VscodeButton>
-          <VscodeButton secondary disabled={busy} onClick={() => act.mutate(false)}>
-            動いていなかった
-          </VscodeButton>
+          <div className="buttons">
+            <VscodeButton disabled={busy} onClick={() => resolve.mutate(true)}>
+              動いていた
+            </VscodeButton>
+            <VscodeButton
+              secondary
+              disabled={busy}
+              onClick={() => resolve.mutate(false)}
+            >
+              動いていなかった
+            </VscodeButton>
+          </div>
         </div>
       )}
-      <Failure error={act.error} />
+      <Failure error={act.error ?? resolve.error} />
     </>
   );
 }
@@ -76,10 +79,11 @@ export function RunDetail({ id }: { id: string }) {
   const { data: run, error } = useRun(id);
   const events = useRunEvents(id);
   const [focus, setFocus] = useState<{ path: string }>();
-  const [copy, failure] = [run?.scenario, run?.error];
+  const copy = run?.scenario;
+  const failure = run?.error;
   const scenario = useMemo(() => pretty(copy), [copy]);
   const problems = useMemo(() => failure ? [failure] : [], [failure]);
-  if (error) return <div className="banner error">{error.message}</div>;
+  if (error) return <Failure error={error} />;
   if (!run) return null;
   const state = states[run.state];
   return (

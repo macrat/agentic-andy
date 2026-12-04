@@ -196,6 +196,14 @@ func TestRunLifecycle(t *testing.T) {
 	if got := strings.Join(types, ","); got != "state,start,done,start,done,start,done,state" {
 		t.Errorf("events = %s", got)
 	}
+
+	var runs []map[string]any
+	if e.do("GET", "/api/runs?task=demo", "", &runs); len(runs) != 1 {
+		t.Errorf("runs of demo = %v", runs)
+	}
+	if e.do("GET", "/api/runs?task=other", "", &runs); len(runs) != 0 {
+		t.Errorf("runs of other = %v", runs)
+	}
 }
 
 // events は Server-Sent Events の data を順に返す。

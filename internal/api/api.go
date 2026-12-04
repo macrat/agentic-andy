@@ -106,7 +106,7 @@ func New(s *service.Service, log *slog.Logger) http.Handler {
 		return ok(w, map[string]string{"id": id}, err)
 	})
 	route("GET /api/runs", func(w http.ResponseWriter, r *http.Request) error {
-		v, err := s.Runs(r.Context())
+		v, err := s.Runs(r.Context(), r.URL.Query().Get("task"))
 		return ok(w, v, err)
 	})
 	route("GET /api/runs/{id}", func(w http.ResponseWriter, r *http.Request) error {

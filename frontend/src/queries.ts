@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import {
   api,
@@ -24,6 +24,12 @@ export const useTask = (name: string) =>
   });
 export const useRuns = () =>
   useQuery({ queryKey: ["runs"], queryFn: () => api<RunSummary[]>("/runs") });
+/** タスクの実行。キーをタスクの下に置き、タスクを読み直すときに一緒に読み直す。 */
+export const useTaskRuns = (name: string) =>
+  useQuery({
+    queryKey: ["tasks", name, "runs"],
+    queryFn: () => api<RunSummary[]>(`/runs?task=${encodeURIComponent(name)}`),
+  });
 export const useRun = (id: string) =>
   useQuery({ queryKey: ["runs", id], queryFn: () => api<Run>(`/runs/${id}`) });
 export const useSecrets = () =>
@@ -35,21 +41,41 @@ export const useSettings = () =>
   });
 
 /**
- * すべての実行の経過を受け、変わった実行とタスクを読み直す。
+ * すべての実行の経過を受け、状態が変わった実行と、そのタスクと一覧を読み直す。
  * 定期起動で始まった実行もここで拾うので、画面は読み直しを待たずに今の状態を出す。
+ * ステップごとの経過は実行の詳細が自分で受けるので、ここでは読み直さない。
  */
 export function useLiveUpdates() {
   const client = useQueryClient();
   useEffect(() => {
     const events = new EventSource("/api/events");
     events.onmessage = (e) => {
-      const { run } = JSON.parse(e.data) as { run: string };
+      const { run, task, event } = JSON.parse(e.data) as {
+        run: string;
+        task: string;
+        event: { type: string };
+      };
+      if (event.type !== "state") return;
       client.invalidateQueries({ queryKey: ["runs", run] });
       client.invalidateQueries({ queryKey: ["runs"], exact: true });
-      client.invalidateQueries({ queryKey: ["tasks"] });
+      client.invalidateQueries({ queryKey: ["tasks"], exact: true });
+      client.invalidateQueries({ queryKey: ["tasks", task] });
     };
     return () => events.close();
   }, [client]);
+}
+
+/** タスクを有効か無効にする。止めるのは LLM が使えなくても効くよう、チャットを通さず直接行う。 */
+export function useSetEnabled(name: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (enabled: boolean) =>
+      api(`/tasks/${name}/enabled`, "PUT", { enabled }),
+    onSettled: () => {
+      client.invalidateQueries({ queryKey: ["tasks"], exact: true });
+      client.invalidateQueries({ queryKey: ["tasks", name] });
+    },
+  });
 }
 
 export const states: Record<RunState, { icon: string; label: string }> = {

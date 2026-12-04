@@ -108,10 +108,13 @@ export async function mockApi(
       state.tasks[m[1]].enabled = body.enabled;
       return none();
     }
-    if (key === "GET /runs") return json(state.runs);
+    if (key === "GET /runs") {
+      const task = new URL(request.url()).searchParams.get("task");
+      return json(state.runs.filter((r) => !task || r.task === task));
+    }
     if ((m = key.match(/^GET \/runs\/([^/]+)$/))) {
       const r = state.runs.find((r) => r.id === m![1])!;
-      return json({ ...r, scenario, params: { keyword: "請求書" }, journal: { open: null } } satisfies Run);
+      return json({ ...r, scenario } satisfies Run);
     }
     if ((m = key.match(/^POST \/runs\/([^/]+)\/(resume|cancel|effects)$/))) {
       const r = state.runs.find((r) => r.id === m![1])!;

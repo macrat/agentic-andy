@@ -1,39 +1,24 @@
 import { VscodeCheckbox } from "@vscode-elements/react-elements";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "wouter";
-import { api, type Problem, problemsOf, type RunSummary } from "./api.ts";
-import { states, when } from "./queries.ts";
+import { problemsOf, type RunSummary } from "./api.ts";
+import { states, useSetEnabled, when } from "./queries.ts";
 
 export const Icon = ({ name, slot }: { name: string; slot?: string }) => (
   <i className={`codicon codicon-${name}`} slot={slot} aria-hidden />
 );
 
-/** 誤りの一覧。onSelect があれば、押すとその位置を選ぶ。 */
-export function Problems(
-  { problems, onSelect }: {
-    problems: Problem[];
-    onSelect?: (problem: Problem) => void;
-  },
-) {
-  return problems.map((p, i) => (
-    <button
-      type="button"
-      key={i}
-      className="problem"
-      disabled={!onSelect}
-      onClick={() => onSelect?.(p)}
-    >
-      <Icon name="error" />
-      <span>{p.message}</span>
-      {p.path && <span className="path">{p.path}</span>}
-    </button>
-  ));
-}
-
-/** 失敗した操作の誤り。失敗していなければ何も出さない。 */
+/** 失敗した操作の誤り。位置があれば添える。失敗していなければ何も出さない。 */
 export const Failure = ({ error }: { error: unknown }) =>
-  error ? <Problems problems={problemsOf(error)} /> : null;
+  error
+    ? problemsOf(error).map((p, i) => (
+      <p key={i} className="problem">
+        <Icon name="error" />
+        <span>{p.message}</span>
+        {p.path && <span className="path">{p.path}</span>}
+      </p>
+    ))
+    : null;
 
 /** 画面の見出し。actions は右端に並べる。 */
 export const Header = (
@@ -60,19 +45,11 @@ export const RunLink = ({ run }: { run: RunSummary }) => (
   </Link>
 );
 
-/**
- * タスクを有効か無効にする。止めるのは LLM が使えなくても効くよう、チャットを通さず画面から直接行う。
- * 承認済みの版がなければ出さない。
- */
+/** タスクを有効か無効にするスイッチ。承認済みの版がなければ出さない。 */
 export function EnabledToggle(
   { task }: { task: { name: string; approved: boolean; enabled: boolean } },
 ) {
-  const client = useQueryClient();
-  const set = useMutation({
-    mutationFn: (enabled: boolean) =>
-      api(`/tasks/${task.name}/enabled`, "PUT", { enabled }),
-    onSettled: () => client.invalidateQueries({ queryKey: ["tasks"] }),
-  });
+  const set = useSetEnabled(task.name);
   if (!task.approved) return null;
   return (
     <>

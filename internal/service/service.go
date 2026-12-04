@@ -614,9 +614,9 @@ func (s *Service) LastEventSeq(ctx context.Context) (int64, error) {
 	return s.store.LastEventSeq(ctx)
 }
 
-// Runs はすべての実行を新しい順に返す。
-func (s *Service) Runs(ctx context.Context) ([]RunSummary, error) {
-	runs, err := s.store.Runs(ctx, store.RunFilter{})
+// Runs は実行を新しい順に返す。task が空でなければ、そのタスクの実行だけ。
+func (s *Service) Runs(ctx context.Context, task string) ([]RunSummary, error) {
+	runs, err := s.store.Runs(ctx, store.RunFilter{Task: task})
 	if err != nil {
 		return nil, err
 	}
@@ -721,11 +721,20 @@ func (s *Service) ResolveEffect(ctx context.Context, id, key string, done bool) 
 	return err
 }
 
+// secretOrigin は秘密情報の入力先を、保管庫と同じ形のオリジンにする。
+func secretOrigin(raw string) (string, error) {
+	o, err := origin.Of(raw)
+	if err != nil {
+		return "", diag.List{{Path: "/origin", Message: err.Error()}}
+	}
+	return o, nil
+}
+
 // SetSecret は秘密情報を、入力先のオリジンと名前で保管庫に置き、登録したことを覚える。
 func (s *Service) SetSecret(ctx context.Context, rawOrigin, name, value string) error {
-	o, err := origin.Of(rawOrigin)
+	o, err := secretOrigin(rawOrigin)
 	if err != nil {
-		return diag.List{{Path: "/origin", Message: err.Error()}}
+		return err
 	}
 	if err := s.secrets.Set(ctx, o, name, value); err != nil {
 		return err
@@ -735,9 +744,9 @@ func (s *Service) SetSecret(ctx context.Context, rawOrigin, name, value string) 
 
 // DeleteSecret は秘密情報を消し、登録したことを忘れる。
 func (s *Service) DeleteSecret(ctx context.Context, rawOrigin, name string) error {
-	o, err := origin.Of(rawOrigin)
+	o, err := secretOrigin(rawOrigin)
 	if err != nil {
-		return diag.List{{Path: "/origin", Message: err.Error()}}
+		return err
 	}
 	if err := s.secrets.Delete(ctx, o, name); err != nil {
 		return err

@@ -6,7 +6,14 @@ import { Link } from "wouter";
 import { api, type ChatMessage, pretty, type Ref, type Secret } from "./api.ts";
 import { Approval } from "./Review.tsx";
 import { SecretForm } from "./Settings.tsx";
-import { states, useRun, useSecrets, useTask, when } from "./queries.ts";
+import {
+  states,
+  useRun,
+  useSecrets,
+  useSetEnabled,
+  useTask,
+  when,
+} from "./queries.ts";
 import { EnabledToggle, Failure, Icon, RunLink } from "./ui.tsx";
 
 /** コーディネーターに話す。返ってきた会話で ["chat"] を置き換え、作ったり変えたりしたタスクを読み直す。 */
@@ -17,6 +24,7 @@ function useSend() {
       api<ChatMessage[]>("/chat", "POST", message),
     onSuccess: (messages) => {
       client.setQueryData(["chat"], messages);
+      // コーディネーターがタスクを作ったり変えたりしたかもしれない
       client.invalidateQueries({ queryKey: ["tasks"] });
     },
   });
@@ -25,7 +33,7 @@ function useSend() {
 /** タスク。承認を待つ下書きがあれば、その場で承認できる。 */
 function TaskCard({ name }: { name: string }) {
   const { data: task, error } = useTask(name);
-  if (error) return <p className="error">{error.message}</p>;
+  if (error) return <Failure error={error} />;
   if (!task) return null;
   if (task.draft) return <Approval task={{ ...task, draft: task.draft }} />;
   return (
@@ -43,12 +51,8 @@ function TaskCard({ name }: { name: string }) {
 function RunCard({ id }: { id: string }) {
   const { data: run, error } = useRun(id);
   const send = useSend();
-  const client = useQueryClient();
-  const stop = useMutation({
-    mutationFn: () => api(`/tasks/${run!.task}/enabled`, "PUT", { enabled: false }),
-    onSettled: () => client.invalidateQueries({ queryKey: ["tasks"] }),
-  });
-  if (error) return <p className="error">{error.message}</p>;
+  const stop = useSetEnabled(run?.task ?? "");
+  if (error) return <Failure error={error} />;
   if (!run) return null;
   return (
     <>
@@ -75,7 +79,7 @@ function RunCard({ id }: { id: string }) {
             >
               直してもらう
             </VscodeButton>
-            <VscodeButton secondary disabled={stop.isPending} onClick={() => stop.mutate()}>
+            <VscodeButton secondary disabled={stop.isPending} onClick={() => stop.mutate(false)}>
               タスクを止める
             </VscodeButton>
           </div>
@@ -86,11 +90,20 @@ function RunCard({ id }: { id: string }) {
   );
 }
 
+/** サーバーが秘密情報を置くときと同じ形のオリジン(ホストは小文字、パスなし)。 */
+function originOf(raw: string) {
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return raw;
+  }
+}
+
 /** コーディネーターが頼んだ秘密情報の入力。値はキーチェーンへ直接置き、会話には残らない。 */
 function SecretCard(secret: Secret) {
   const { data: secrets } = useSecrets();
   const registered = secrets?.some((s) =>
-    s.origin === secret.origin && s.name === secret.name
+    s.origin === originOf(secret.origin) && s.name === secret.name
   );
   if (registered) {
     return (
