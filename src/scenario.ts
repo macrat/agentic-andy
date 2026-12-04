@@ -211,7 +211,7 @@ export const ops = {
       tool: z.string(),
       args: z.record(PlainKey, Expr, plainKeyError).optional(),
     },
-    output: "ツールの結果",
+    output: "ツールの structuredContent。なければ content の配列",
   },
 };
 

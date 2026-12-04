@@ -4,9 +4,11 @@
     "@std/path": "jsr:@std/path@^1",
     "zod": "npm:zod@^4",
     "@std/encoding": "jsr:@std/encoding@^1",
-    "@std/csv": "jsr:@std/csv@^1"
+    "@std/csv": "jsr:@std/csv@^1",
+    "@std/streams": "jsr:@std/streams@^1",
+    "@ai-sdk/mcp": "npm:@ai-sdk/mcp@^2"
   },
   "tasks": {
-    "test": "deno test --allow-read --allow-write"
+    "test": "deno test --allow-read --allow-write --allow-run --allow-env"
   }
 }

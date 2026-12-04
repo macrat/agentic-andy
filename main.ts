@@ -2,6 +2,7 @@ import { z } from "zod";
 import { parse } from "./src/check.ts";
 import { flows } from "./src/flows.ts";
 import { openJournal } from "./src/journal.ts";
+import { mcpOps, mcpServersFromFile, mcpSession } from "./src/ops/mcp.ts";
 import { ops } from "./src/ops/mod.ts";
 import { pathSegment } from "./src/path_segment.ts";
 import { run } from "./src/runner.ts";
@@ -25,12 +26,17 @@ if (command === "flows") {
   const workdir = `data/work/${pathSegment(scenario.name)}`;
   await Deno.mkdir(workdir, { recursive: true });
   await Deno.mkdir("data/runs", { recursive: true });
-  await run(scenario, {
-    ops,
-    journal: await openJournal(`data/runs/${pathSegment(runId)}.jsonl`),
-    secrets: secretsFromFile("data/secrets.json"),
-    workdir,
-  });
+  const mcp = mcpSession(await mcpServersFromFile("data/mcp.json"));
+  try {
+    await run(scenario, {
+      ops: { ...ops, ...mcpOps(mcp) },
+      journal: await openJournal(`data/runs/${pathSegment(runId)}.jsonl`),
+      secrets: secretsFromFile("data/secrets.json"),
+      workdir,
+    });
+  } finally {
+    await mcp.close();
+  }
   console.log(runId);
 } else {
   throw new Error(usage);
