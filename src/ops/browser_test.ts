@@ -52,13 +52,14 @@ async function withSite(
   >,
 ) {
   const server = Deno.serve({ port: 0, onListen() {} }, site);
+  const base = `http://localhost:${server.addr.port}`;
   const workdir = await Deno.makeTempDir();
   const path = join(await Deno.makeTempDir(), "browser.json");
   const using = (browser: BrowserSession): Call => (op, args) =>
     browserOps[op](args, { workdir, browser });
-  const shared = browserSession(path);
+  const shared = browserSession(path, [base]);
   const restart: Call = async (op, args) => {
-    const browser = browserSession(path);
+    const browser = browserSession(path, [base]);
     try {
       return await using(browser)(op, args);
     } finally {
@@ -120,5 +121,13 @@ Deno.test("止まった後は、保存した URL と Cookie から入力をや�
     assertEquals(
       await restart("browser.read", { selector: "h1" }),
       "/detail/1",
+    );
+  }));
+
+Deno.test("origins の外へはページを移らない", () =>
+  withSite(async (base, _, call) => {
+    const outside = base.replace("localhost", "127.0.0.1");
+    await assertRejects(() =>
+      call("browser.open", { url: `${outside}/login` })
     );
   }));

@@ -19,17 +19,17 @@ export const browserOps: Record<string, Op> = {
     await browser.save();
   },
   "browser.read": async ({ selector, attribute, all }, { browser }) => {
-    const found = (await browser.page()).locator(String(selector));
-    if (attribute === undefined) {
-      return all ? await found.allInnerTexts() : await found.innerText();
-    }
-    const name = String(attribute);
-    return all
-      ? await found.evaluateAll(
-        (elements, name) => elements.map((e) => e.getAttribute(name)),
-        name,
-      )
-      : await found.getAttribute(name);
+    const page = await browser.page();
+    const values = await page.locator(String(selector)).evaluateAll(
+      (elements, name) =>
+        elements.map((e) =>
+          name === null
+            ? (e as unknown as { innerText: string }).innerText
+            : e.getAttribute(name)
+        ),
+      attribute === undefined ? null : String(attribute),
+    );
+    return all ? values : values[0] ?? null;
   },
   "browser.download": async ({ selector, path }, { browser, workdir }) => {
     const page = await browser.page();
@@ -45,6 +45,7 @@ export const browserOps: Record<string, Op> = {
 /**
  * 1 回の実行が使うブラウザ。ページの表示状態そのものは保存できないので、
  * 開いている URL と Cookie・ストレージをファイルに保存し、再開時はそこから開き直す。
+ * ページを移れるのは origins の中だけで、外へのページ遷移は送る前に止める。
  */
 export type BrowserSession = {
   /** ページを返す。最初に呼んだときにブラウザを起動し、保存したところから開き直す。 */
@@ -58,7 +59,11 @@ type Saved = {
   storage: Awaited<ReturnType<BrowserContext["storageState"]>>;
 };
 
-export function browserSession(path: string): BrowserSession {
+export function browserSession(
+  path: string,
+  origins: string[],
+): BrowserSession {
+  const allowed = new Set(origins.map((o) => new URL(o).origin));
   let opened: Promise<Page> | undefined;
   const open = async () => {
     const [saved, browser] = await Promise.all([
@@ -68,6 +73,11 @@ export function browserSession(path: string): BrowserSession {
       chromium.launch(),
     ]);
     const page = await browser.newPage({ storageState: saved?.storage });
+    await page.route("**", (route, request) =>
+      request.isNavigationRequest() &&
+        !allowed.has(new URL(request.url()).origin)
+        ? route.abort("blockedbyclient")
+        : route.continue());
     if (saved) await page.goto(saved.url);
     return page;
   };

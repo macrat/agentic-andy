@@ -27,7 +27,10 @@ if (command === "flows") {
   await Deno.mkdir(workdir, { recursive: true });
   await Deno.mkdir("data/runs", { recursive: true });
   const runPath = `data/runs/${pathSegment(runId)}`;
-  const browser = browserSession(`${runPath}.browser.json`);
+  const browser = browserSession(
+    `${runPath}.browser.json`,
+    scenario.origins ?? [],
+  );
   try {
     await run(scenario, {
       ops,

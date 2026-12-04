@@ -12,6 +12,19 @@ Deno.test("作業フォルダの中だけを読み書きする", async () => {
   );
 });
 
+Deno.test("JSON と CSV は読んだ値にして返す", async () => {
+  const context = { workdir: await Deno.makeTempDir() } as OpContext;
+  await fileOps["file.write"]({ path: "a.json", content: { n: 1 } }, context);
+  await fileOps["file.write"](
+    { path: "a.csv", content: "x,y\n1,2\n" },
+    context,
+  );
+  const read = (path: string, format: string) =>
+    fileOps["file.read"]({ path, format }, context);
+  assertEquals(await read("a.json", "json"), { n: 1 });
+  assertEquals(await read("a.csv", "csv"), [{ x: "1", y: "2" }]);
+});
+
 Deno.test("シンボリックリンクで作業フォルダの外へは出られない", async () => {
   const outside = await Deno.makeTempDir();
   await Deno.writeTextFile(join(outside, "secret.txt"), "secret");

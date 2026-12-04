@@ -5,15 +5,19 @@ z.config(z.locales.ja());
 /**
  * シナリオの書式。LLM が書き、実行器が解釈する JSON を定義する。
  * `z.toJSONSchema(Scenario)` が LLM に渡す JSON Schema になる。
+ *
+ * 値は書き換えない。ステップの出力と要素名を参照で受け渡すので、データの流れは
+ * 参照を辿るだけで分かる。
  */
 
-/** ステップ ID・引数・変数・要素の名前。同じシナリオ(関数)の中で重ならない。 */
-const Name = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
+/** ステップ ID・引数・要素の名前。同じシナリオ(関数)の中で重ならない。 */
+const name = "[A-Za-z_][A-Za-z0-9_]*";
+const Name = z.string().regex(new RegExp(`^${name}$`));
 
 const PlainKey = z.string().regex(/^[^$]/);
 const plainKeyError = {
   error:
-    "`$` で始まるキーは演算子だけ。$secret は browser.click の fill の値にだけ書ける",
+    "`$` で始まるキーは演算子だけ。JSON Schema の $ref・$defs も使えないので展開して書く。$secret は browser.click の fill の値にだけ書ける",
 };
 
 /** そのまま使う値。`$` で始まるキーを持たない JSON。 */
@@ -51,8 +55,7 @@ export type Expr =
 const operator = (key: string, arg: z.ZodType<Expr>, description: string) =>
   z.strictObject({ [key]: arg }).describe(description);
 
-const pair = (description: string) =>
-  z.tuple([Expr, Expr]).describe(description);
+const tuple = (n: number) => z.array(Expr).length(n);
 
 export const Expr: z.ZodType<Expr> = z.lazy(() =>
   z.union([
@@ -63,25 +66,46 @@ export const Expr: z.ZodType<Expr> = z.lazy(() =>
     z.array(Expr),
     operator(
       "$ref",
-      z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*(\.[^.]+)*$/),
-      "名前の値。`名前.プロパティ.0` のように中を辿れる。名前は引数・変数・要素名と、前にある op・call ステップの ID",
+      z.string().regex(new RegExp(`^${name}(\\.[^.$]+)*$`)),
+      "名前の値。`名前.プロパティ.0` のように中を辿る。ないプロパティはエラー",
     ),
-    operator("$eq", pair("a === b"), "等しい"),
-    operator("$ne", pair("a !== b"), "等しくない"),
-    operator("$lt", pair("a < b"), "数どうし・文字列どうしの比較"),
-    operator("$lte", pair("a <= b"), "数どうし・文字列どうしの比較"),
-    operator("$gt", pair("a > b"), "数どうし・文字列どうしの比較"),
-    operator("$gte", pair("a >= b"), "数どうし・文字列どうしの比較"),
-    operator("$and", z.array(Expr), "すべて true"),
-    operator("$or", z.array(Expr), "どれかが true"),
+    operator(
+      "$eq",
+      tuple(2),
+      "[a, b] が等しい(配列やオブジェクトは中身で比べる)",
+    ),
+    operator("$ne", tuple(2), "[a, b] が等しくない"),
+    operator("$lt", tuple(2), "[a, b] で a < b。数どうしか文字列どうし"),
+    operator("$lte", tuple(2), "[a, b] で a <= b"),
+    operator("$gt", tuple(2), "[a, b] で a > b"),
+    operator("$gte", tuple(2), "[a, b] で a >= b"),
+    operator(
+      "$and",
+      z.array(Expr),
+      "すべて true。false が出たら残りは評価しない",
+    ),
+    operator(
+      "$or",
+      z.array(Expr),
+      "どれかが true。true が出たら残りは評価しない",
+    ),
     operator("$not", Expr, "true と false を逆にする"),
+    operator(
+      "$if",
+      tuple(3),
+      "[条件, true のときの値, false のときの値]。選ばなかった方は評価しない",
+    ),
     operator("$add", z.array(Expr), "数の和"),
     operator(
       "$concat",
       z.array(Expr),
-      "最初が配列なら配列をつなぐ。そうでなければ文字列としてつなぐ(文字列以外は JSON にする)",
+      "文字列をつなぐ。文字列以外は JSON にする",
     ),
+    operator("$join", tuple(2), "[文字列の配列, 区切り] をつないだ文字列"),
+    operator("$flatten", z.array(Expr), "配列をつないで 1 つの配列にする"),
     operator("$len", Expr, "文字列か配列の長さ"),
+    operator("$at", tuple(2), "[配列, 添字] の要素。範囲外は null"),
+    operator("$urlencode", Expr, "URL の部品として文字列をエスケープする"),
     z.record(PlainKey, Expr, plainKeyError),
   ])
 ).meta({ id: "Expr" });
@@ -111,88 +135,128 @@ const Question = z.discriminatedUnion("type", [
   }),
 ]);
 
-/** 操作ごとの引数。データの送り先(MCP のサーバーとツール)は式にできない。 */
-export const opArgs = {
-  "file.read": { path: Expr },
-  "file.write": {
-    path: Expr,
-    content: Expr.describe("文字列はそのまま、それ以外は JSON にして書く"),
-    append: z.boolean().optional(),
+/**
+ * 操作ごとの引数と出力。データの送り先のうち、静的に決められるもの(MCP のサーバーと
+ * ツール)は式にできない。ブラウザで開けるのは Scenario.origins の中だけ。
+ */
+export const ops = {
+  "file.read": {
+    args: {
+      path: Expr,
+      format: z.enum(["text", "json", "csv"]).optional().describe(
+        "省くと text。csv は 1 行目を見出しにした行オブジェクトの配列",
+      ),
+    },
+    output: "ファイルの内容",
   },
-  "file.list": { pattern: Expr.describe("作業フォルダからの glob") },
-  "file.exists": { path: Expr },
-  "pdf.text": { path: Expr },
-  "browser.open": { url: Expr },
+  "file.write": {
+    args: {
+      path: Expr,
+      content: Expr.describe("文字列はそのまま、それ以外は JSON にして書く"),
+      append: z.boolean().optional(),
+    },
+    output: "null",
+  },
+  "file.list": {
+    args: { pattern: Expr.describe("作業フォルダからの glob") },
+    output: "一致したパスの配列",
+  },
+  "file.exists": { args: { path: Expr }, output: "true か false" },
+  "pdf.text": { args: { path: Expr }, output: "ページごとの文字列の配列" },
+  "browser.open": { args: { url: Expr }, output: "null" },
   "browser.click": {
-    selector: Expr,
-    fill: z.record(z.string(), z.union([Secret, Expr])).optional().describe(
-      "クリックの前に入力する。キーはセレクタ。再開時は入力からやり直す",
-    ),
+    args: {
+      selector: Expr,
+      fill: z.record(z.string(), z.union([Secret, Expr])).optional().describe(
+        "クリックの前に入力する、セレクタと値の組。入力と送信を 1 つの操作として記録する",
+      ),
+    },
+    output: "null",
   },
   "browser.read": {
-    selector: Expr,
-    attribute: z.string().optional().describe("省くとテキストを読む"),
-    all: z.boolean().optional().describe("true なら一致したすべてを配列で返す"),
+    args: {
+      selector: Expr,
+      attribute: z.string().optional().describe("省くとテキストを読む"),
+      all: z.boolean().optional(),
+    },
+    output:
+      "all が true なら一致したすべての値の配列、そうでなければ最初の値(なければ null)",
   },
   "browser.download": {
-    selector: Expr.describe("クリックするとダウンロードが始まる要素"),
-    path: Expr,
+    args: {
+      selector: Expr.describe("クリックするとダウンロードが始まる要素"),
+      path: Expr,
+    },
+    output: "保存したパス",
   },
   llm: {
-    prompt: Expr,
-    input: Expr.optional(),
-    schema: Json.optional().describe(
-      "出力の JSON Schema。省くと文字列を返す",
-    ),
-    model: z.string().optional(),
+    args: {
+      prompt: Expr,
+      input: Expr.optional(),
+      schema: Json.optional().describe("出力の JSON Schema"),
+      model: z.string().optional(),
+    },
+    output: "schema があればそれに合う値、なければ文字列",
   },
   jev: {
-    state: Expr.describe("判定する対象"),
-    questions: z.record(Name, Question).describe(
-      "出力の answers に同じキーで答えが入る",
-    ),
+    args: {
+      state: Expr.describe("判定する対象"),
+      questions: z.record(Name, Question),
+    },
+    output:
+      "{ answers: { キー: boolean なら { probability }、choice なら { choice }、score なら { score } } }",
   },
   mcp: {
-    server: z.string(),
-    tool: z.string(),
-    args: z.record(PlainKey, Expr, plainKeyError).optional(),
+    args: {
+      server: z.string(),
+      tool: z.string(),
+      args: z.record(PlainKey, Expr, plainKeyError).optional(),
+    },
+    output: "ツールの結果",
   },
 };
 
-export type OpName = keyof typeof opArgs;
+export type OpName = keyof typeof ops;
 
 const Id = Name.describe("ステップ ID。実行の記録とエラーの報告に使う");
 
 export const OpStep: z.ZodType<OpStep> = z.discriminatedUnion(
   "op",
-  Object.entries(opArgs).map(([op, args]) =>
+  Object.entries(ops).map(([op, { args, output }]) =>
     z.strictObject({ id: Id, op: z.literal(op), args: z.strictObject(args) })
+      .describe(`出力: ${output}`)
   ) as unknown as [z.ZodObject, ...z.ZodObject[]],
-  { error: `op は ${Object.keys(opArgs).join(", ")} のどれか` },
-).describe("操作を呼ぶ。出力は以降のステップから ID で参照できる") as never;
+  { error: `op は ${Object.keys(ops).join(", ")} のどれか` },
+).describe("操作を呼ぶ") as never;
 
 export type OpStep = {
   id: string;
   op: OpName;
-  args: Record<string, Expr | Secret>;
+  args: { [key: string]: Expr | { [key: string]: Expr | Secret } };
 };
 
 export type Step =
   | OpStep
-  | { id: string; if: Expr; then: Step[]; else?: Step[] }
+  | { id: string; if: Expr; then: Step[]; else?: Step[]; output?: Expr }
   | {
     id: string;
     foreach: Expr;
     as: string;
-    while?: Expr;
     concurrency?: number;
     steps: Step[];
+    output?: Expr;
   }
-  | { id: string; while: Expr; steps: Step[] }
-  | { id: string; set: Record<string, Expr> }
+  | {
+    id: string;
+    while: Expr;
+    state: Expr;
+    as: string;
+    steps: Step[];
+    next: Expr;
+  }
   | { id: string; wait: string }
   | { id: string; call: string; args?: Record<string, Expr> }
-  | { id: string; try: Step[]; as?: string; catch: Step[] }
+  | { id: string; try: Step[]; output?: Expr }
   | { id: string; fail: Expr };
 
 const Steps: z.ZodType<Step[]> = z.lazy(() =>
@@ -207,43 +271,44 @@ export const Step: z.ZodType<Step> = z.lazy(() =>
       if: Expr.describe("true か false"),
       then: Steps,
       else: Steps.optional(),
-    }),
+      output: Expr.optional().describe(
+        "動いた枝の最後に評価する値。動かなかった枝の名前は $if・$and・$or で避ける",
+      ),
+    }).describe("出力: output の値"),
     z.strictObject({
       id: Id,
       foreach: Expr.describe("配列"),
-      as: Name.describe("steps の中で要素を指す名前"),
-      while: Expr.optional().describe(
-        "各回の前に評価し、false なら残りの要素を飛ばして終える",
-      ),
+      as: Name.describe("steps と output の中で要素を指す名前"),
       concurrency: z.int().min(1).optional().describe(
-        "同時に動かす回数。省くと 1",
+        "同時に動かす回数。省くと 1。2 以上ならブラウザ操作は使えない",
       ),
       steps: Steps,
-    }),
+      output: Expr.optional().describe("各回の最後に評価する値"),
+    }).describe("出力: 各回の output の配列"),
     z.strictObject({
       id: Id,
       while: Expr.describe("各回の前に評価し、false なら終える"),
+      state: Expr.describe("状態の初期値"),
+      as: Name.describe("while・steps・next の中で状態を指す名前"),
       steps: Steps,
-    }),
-    z.strictObject({
-      id: Id,
-      set: z.record(Name, Expr).describe("変数に値を入れる"),
-    }),
+      next: Expr.describe("各回の最後に評価し、次の状態にする"),
+    }).describe("出力: 最後の状態"),
     z.strictObject({
       id: Id,
       wait: z.iso.duration().describe("待つ長さ。ISO 8601 の期間(例: P3D)"),
-    }),
+    }).describe("出力なし"),
     z.strictObject({
       id: Id,
       call: Name.describe("functions の名前"),
       args: z.record(Name, Expr).optional(),
-    }).describe("関数を呼ぶ。関数の output が出力になる"),
+    }).describe("出力: 関数の output"),
     z.strictObject({
       id: Id,
       try: Steps,
-      as: Name.optional().describe("catch の中でエラーメッセージを指す名前"),
-      catch: Steps.describe("try でエラーが起きたら動かす"),
-    }),
+      output: Expr.optional().describe("成功したときに最後に評価する値"),
+    }).describe(
+      "出力: 成功なら { ok: true, value: output の値 }、失敗なら { ok: false, error: メッセージ }",
+    ),
     z.strictObject({
       id: Id,
       fail: Expr.describe("エラーメッセージ"),
@@ -252,14 +317,13 @@ export const Step: z.ZodType<Step> = z.lazy(() =>
 ).meta({ id: "Step" });
 
 /**
- * シナリオと関数に共通する形。名前が見えるのは、引数・変数と、同じか外側のブロックで前にある
- * op・call ステップの出力。内側のブロックの結果を外で使うには変数に入れる。
+ * シナリオと関数に共通する形。名前が見えるのは、引数と、同じか外側のブロックで前にある
+ * ステップの出力と、囲んでいる foreach・while の as。
  */
 const procedure = {
   params: z.record(Name, Json).optional().describe(
     "引数の名前と JSON Schema",
   ),
-  vars: z.record(Name, Json).optional().describe("変数の名前と初期値"),
   steps: Steps,
   output: Expr.optional().describe("最後に評価して返す値"),
 };
@@ -271,9 +335,12 @@ export const Scenario = z.strictObject({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/).describe(
     "小文字・数字・ハイフン",
   ),
+  origins: z.array(z.url()).optional().describe(
+    "ブラウザで開けるオリジン(例: https://example.com)。ブラウザ操作を使うなら必須",
+  ),
   ...procedure,
   functions: z.record(Name, Procedure).optional().describe(
-    "関数。外の名前は見えず、引数で受け取る",
+    "関数。外の名前は見えず、引数で受け取る。再帰はできない",
   ),
 });
 export type Scenario = z.infer<typeof Scenario>;
@@ -281,7 +348,7 @@ export type Scenario = z.infer<typeof Scenario>;
 /** ステップの中のブロック。 */
 export function blocks(step: Step): Step[][] {
   if ("if" in step) return [step.then, step.else ?? []];
-  if ("try" in step) return [step.try, step.catch];
+  if ("try" in step) return [step.try];
   if ("steps" in step) return [step.steps];
   return [];
 }
