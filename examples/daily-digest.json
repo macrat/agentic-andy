@@ -1,45 +1,76 @@
 {
-  "name": "daily-digest",
-  "origins": ["https://news.example.com"],
-  "steps": [
-    {
-      "id": "open",
-      "op": "browser.open",
-      "args": { "url": "https://news.example.com/" }
-    },
-    {
-      "id": "headlines",
-      "op": "browser.read",
-      "args": { "selector": "article h2", "all": true }
-    },
-    {
-      "id": "has_news",
-      "if": { "$gt": [{ "$len": { "$ref": "headlines" } }, 0] },
-      "then": [
-        {
-          "id": "digest",
-          "op": "llm",
-          "args": {
-            "prompt": "見出しから重要な 5 件を選び、1 行ずつ日本語で要約する",
-            "input": { "$ref": "headlines" }
-          }
+  "trigger": {
+    "schedule": "CRON_TZ=Asia/Tokyo 0 8 * * *"
+  },
+  "scenario": {
+    "origins": [
+      "https://news.example.com"
+    ],
+    "steps": [
+      {
+        "id": "open",
+        "op": "browser.open",
+        "args": {
+          "url": "https://news.example.com/"
+        }
+      },
+      {
+        "id": "headlines",
+        "op": "browser.read",
+        "args": {
+          "selector": "article h2",
+          "all": true
+        }
+      },
+      {
+        "id": "has_news",
+        "if": {
+          "$gt": [
+            {
+              "$len": {
+                "$ref": "headlines"
+              }
+            },
+            0
+          ]
         },
-        {
-          "id": "post",
-          "op": "mcp",
-          "args": {
-            "server": "slack",
-            "tool": "send_message",
-            "args": { "channel": "#news", "text": { "$ref": "digest" } }
-          }
+        "then": {
+          "steps": [
+            {
+              "id": "digest",
+              "op": "llm",
+              "args": {
+                "prompt": "見出しから重要な 5 件を選び、1 行ずつ日本語で要約する",
+                "input": {
+                  "$ref": "headlines"
+                }
+              }
+            },
+            {
+              "id": "post",
+              "op": "mcp",
+              "args": {
+                "server": "slack",
+                "tool": "send_message",
+                "args": {
+                  "channel": "#news",
+                  "text": {
+                    "$ref": "digest"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "else": {
+          "steps": [
+            {
+              "id": "empty",
+              "fail": "見出しが見つからない。ページの構造が変わった可能性がある"
+            }
+          ]
         }
-      ],
-      "else": [
-        {
-          "id": "empty",
-          "fail": "見出しが見つからない。ページの構造が変わった可能性がある"
-        }
-      ]
-    }
-  ]
+      }
+    ]
+  }
 }
