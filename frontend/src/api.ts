@@ -1,38 +1,96 @@
-/** 常駐サーバーの API(`/api/...`)の型と呼び出し。Wails の窓でもヘッドレスのサーバーでも同じ。 */
+/** 常駐サーバーの API(`/api/...`)の型と呼び出し。窓でもブラウザでも同じオリジンで呼ぶ。 */
 
-/** 送った文書の中の位置(JSON Pointer。位置がなければ "")と、その誤り。 */
+/** 送った文書かシナリオの中の位置(JSON Pointer。位置がなければ "")と、その誤り。 */
 export type Problem = { path: string; message: string };
 
-export type Scenario = { name: string; schedule?: string } & Record<
-  string,
-  unknown
->;
+export type Scenario = {
+  origins?: string[];
+  params?: Record<string, unknown>;
+} & Record<string, unknown>;
 
-/** どのステップが、どこから来たデータを、どこへ渡すか。 */
-export type Flow = { step: string; to: string; from: string[] };
+export type Trigger = { schedule: string; args?: Record<string, unknown> };
 
-/** 確認画面に出すもの。承認待ちの下書きだけが、承認するときに送り返す version を持つ。 */
-export type Review = { scenario: Scenario; flows: Flow[]; version?: string };
+/** タスクの書き出しと読み込みに使う形。PUT /tasks/{name}/draft の本文と同じ。 */
+export type TaskDocument = { trigger?: Trigger; scenario: Scenario };
 
-export type RunState = "running" | "stopped" | "done";
+/** どのステップ(path はシナリオの中の位置)が、どこから来たデータを、どこへ渡すか。 */
+export type Flow = { step: string; path: string; to: string; from: string[] };
+
+/** タスクの 1 つの版。承認するときは version を送り返す。 */
+export type Revision = TaskDocument & { version: string; flows: Flow[] };
+
+export type RunState = "running" | "failed" | "done" | "cancelled";
+
+/** 実行のエラー。key があれば、外に影響が残る操作が動いたか分からないまま止まった。 */
+export type RunError = Problem & { key?: string };
 
 export type RunSummary = {
   id: string;
-  scenario: string;
+  task: string;
   state: RunState;
-  error?: Problem;
+  error?: RunError;
+  createdAt: string;
+  updatedAt: string;
 };
 
-export type Run = {
+export type TaskSummary = {
+  name: string;
+  /** 承認済みの版がある。なければ承認を待つ新しいタスク。 */
+  approved: boolean;
+  trigger?: Trigger;
+  enabled: boolean;
+  next?: string;
+  last?: RunSummary;
+  /** 承認を待つ下書き(新しいタスクか変更)がある。 */
+  pending: boolean;
+};
+
+export type Task = TaskSummary & { current?: Revision; draft?: Revision };
+
+export type Run = RunSummary & {
   scenario: Scenario;
-  params: Record<string, unknown>;
+  params: Record<string, unknown> | null;
   output?: unknown;
-  error?: Problem;
-  state: RunState;
   journal: Record<string, unknown>;
 };
 
-export type ChatMessage = { role: "user" | "assistant"; text: string };
+/** 実行の経過。 */
+export type RunEvent = {
+  time: string;
+  type: "start" | "done" | "error" | "state";
+  key?: string;
+  path?: string;
+  error?: string;
+  until?: string;
+  state?: RunState;
+};
+
+export type Secret = { origin: string; name: string };
+
+/** 発言が指すもの。カードとして、そのときの状態で描く。secret は値の入力の依頼。 */
+export type Ref =
+  | { kind: "task"; id: string }
+  | { kind: "run"; id: string }
+  | ({ kind: "secret" } & Secret);
+
+export type ChatMessage = {
+  role: "user" | "assistant";
+  text: string;
+  refs?: Ref[];
+};
+
+export type Settings = Record<string, unknown> & {
+  llm?: {
+    model?: string;
+    providers?: Record<string, Provider>;
+  } & Record<string, unknown>;
+};
+
+export type Provider = {
+  type: string;
+  baseURL?: string;
+  apiKey?: { $secret: string };
+} & Record<string, unknown>;
 
 /** API が断った理由。problems はサーバーが返した誤りの一覧。 */
 export class ApiError extends Error {
@@ -56,6 +114,7 @@ export async function api<T>(
 ): Promise<T> {
   const response = await fetch(`/api${path}`, {
     method,
+    // 本文がなくても JSON の要求として送る(サーバーはそれ以外の書き込みを断る)
     headers: { "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });

@@ -31,36 +31,30 @@ const useTheme = () =>
 
 const none: Problem[] = [];
 
-const options = (readOnly: boolean) => ({
-  readOnly,
+const options = {
+  readOnly: true,
   // 読むだけのエディターでも誤りの印を描く
   renderValidationDecorations: "on" as const,
   minimap: { enabled: false },
   fontSize: 13,
   scrollBeyondLastLine: false,
   automaticLayout: true,
-});
-const editable = options(false);
-const readable = options(true);
+};
 
 /**
- * JSON を見せて書き換えさせ、problems の位置に印を付ける。focus が変わるとその位置を選ぶ。
- * path はエディターのモデルの名前で、JSON Schema はこの名前で当てる(useScenarioSchema)。
+ * JSON を読ませ、problems の位置に印を付ける。focus が変わるとその位置を選ぶ。
+ * 人はシナリオを書かないので、読むだけにする。path はエディターのモデルの名前。
  */
 export function JsonEditor({
   path,
   value,
-  onChange,
   problems = none,
   focus,
-  readOnly = false,
 }: {
   path: string;
   value: string;
-  onChange?: (value: string) => void;
   problems?: Problem[];
   focus?: { path: string };
-  readOnly?: boolean;
 }) {
   const editor = useRef<monaco.editor.IStandaloneCodeEditor>(null);
   const api = useRef<Monaco>(null);
@@ -119,9 +113,8 @@ export function JsonEditor({
       language="json"
       theme={theme}
       value={value}
-      onChange={(v) => onChange?.(v ?? "")}
       onMount={mount}
-      options={readOnly ? readable : editable}
+      options={options}
     />
   );
 }

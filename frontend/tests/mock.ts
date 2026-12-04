@@ -1,141 +1,153 @@
 import type { Page, Route } from "@playwright/test";
 import type {
   ChatMessage,
-  Review,
+  Ref,
+  Revision,
   Run,
   RunSummary,
-  Scenario,
+  Secret,
+  Settings,
+  Task,
 } from "../src/api.ts";
 
-/** 画面のテスト用に、常駐サーバーの API を手元の値で真似る。 */
-export async function mockApi(page: Page) {
-  const login = {
-    name: "daily-report",
-    schedule: "0 9 * * 1-5",
-    params: { keyword: { type: "string" } },
-    steps: [
-      {
-        id: "open",
-        op: "browser.open",
-        args: { url: "https://example.com/login" },
-      },
-      {
-        id: "post",
-        op: "browser.fill",
-        args: { selector: "#q", value: { $ref: "keyword" } },
-      },
-    ],
-  };
+const scenario = {
+  origins: ["https://example.com"],
+  params: { keyword: { type: "string" } },
+  steps: [
+    { id: "open", op: "browser.open", args: { url: "https://example.com/login" } },
+    {
+      id: "post",
+      op: "browser.click",
+      args: { selector: "#q", fill: { "#q": { $ref: "keyword" } } },
+    },
+  ],
+};
+const revision = (version: string, extra: Partial<Revision> = {}): Revision => ({
+  version,
+  scenario,
+  trigger: { schedule: "0 9 * * 1-5", args: { keyword: "請求書" } },
+  flows: [{
+    step: "post",
+    path: "/steps/1",
+    to: "browser.click:https://example.com",
+    from: ["param:keyword"],
+  }],
+  ...extra,
+});
+
+/** 画面のテスト用に、常駐サーバーの API を手元の値で真似る。chat は POST /chat への返事を決める。 */
+export async function mockApi(
+  page: Page,
+  { settings = { llm: { model: "anthropic/claude-sonnet-5-5" } } as Settings, reply = (_text: string): Ref[] => [] } = {},
+) {
   const state = {
-    drafts: [{
-      scenario: { ...login, name: "invoice-inbox" },
-      version: "v1",
-      flows: [{
-        step: "post",
-        to: "browser:https://example.com",
-        from: ["param:keyword", "secret:password"],
-      }],
-    }] as Review[],
-    scenarios: [login] as Scenario[],
+    tasks: {
+      "daily-report": {
+        name: "daily-report",
+        approved: true,
+        enabled: true,
+        pending: false,
+        current: revision("v1"),
+        next: "2026-12-07T00:00:00Z",
+      },
+    } as Record<string, Task>,
     runs: [{
-      id: "3f1c2a4e-0000-4000-8000-000000000001",
-      scenario: "daily-report",
-      state: "stopped",
-      error: { path: "/steps/1", message: "セレクタ #q が見つかりません" },
+      id: "run-1",
+      task: "daily-report",
+      state: "failed",
+      error: { path: "/steps/1", message: "セレクタ #q が見つかりません", key: "post" },
+      createdAt: "2026-12-04T00:00:00Z",
+      updatedAt: "2026-12-04T00:01:00Z",
     }] as RunSummary[],
+    calls: [] as string[],
     chat: [] as ChatMessage[],
-    secrets: [] as unknown[],
-    settings: { models: { default: "anthropic:claude-sonnet-5-5" } } as unknown,
+    secrets: [] as (Secret & { value?: string })[],
+    settings,
   };
-  const run = (id: string): Run => {
-    const summary = state.runs.find((r) => r.id === id)!;
-    return {
-      scenario: state.scenarios.find((s) => s.name === summary.scenario)!,
-      params: { keyword: "請求書" },
-      state: summary.state,
-      error: summary.error,
-      journal: { open: null },
-    };
+  const summary = (t: Task) => {
+    const { current, draft, ...rest } = t;
+    return { ...rest, trigger: current?.trigger, pending: !!draft, last: state.runs.find((r) => r.task === t.name) };
   };
 
   await page.route("**/api/**", async (route: Route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace(/^\/api/, "");
     const body = request.postDataJSON();
+    const key = `${request.method()} ${path}`;
+    state.calls.push(key);
     const json = (value: unknown, status = 200) =>
       route.fulfill({ status, json: value });
+    const none = () => route.fulfill({ status: 204 });
     const errors = (path: string, message: string, status = 400) =>
       json({ errors: [{ path, message }] }, status);
-    const key = `${request.method()} ${path}`;
-    let match;
+    let m;
 
-    if (key === "GET /schema") return json({ type: "object" });
-    if (key === "GET /drafts") return json(state.drafts);
-    if (key === "POST /drafts") {
-      const index = body.steps?.findIndex((s: { op?: string }) =>
-        s.op === "unknown"
-      );
-      if (index >= 0) {
-        return errors(`/steps/${index}/op`, "操作 unknown はありません");
-      }
-      const review = { scenario: body, version: "v2", flows: [] };
-      state.drafts = [
-        ...state.drafts.filter((d) => d.scenario.name !== body.name),
-        review,
-      ];
-      return json(review);
+    if (key === "GET /tasks") return json(Object.values(state.tasks).map(summary));
+    if ((m = key.match(/^GET \/tasks\/([^/]+)$/))) {
+      const t = state.tasks[m[1]];
+      return t ? json({ ...t, ...summary(t) }) : errors("", "ありません", 404);
     }
-    if ((match = key.match(/^POST \/drafts\/(.+)\/approve$/))) {
-      const draft = state.drafts.find((d) => d.scenario.name === match![1])!;
-      if (draft.version !== body.version) {
-        return errors("", "下書きが承認画面で見たものから変わっています");
-      }
-      state.drafts = state.drafts.filter((d) => d !== draft);
-      state.scenarios.push(draft.scenario);
-      return route.fulfill({ status: 204 });
+    if ((m = key.match(/^PUT \/tasks\/([^/]+)\/draft$/))) {
+      if (!body.scenario) return errors("/scenario", "シナリオが要る");
+      const t = state.tasks[m[1]] ??= { name: m[1], approved: false, enabled: false, pending: true };
+      t.draft = revision("v2", { trigger: body.trigger, scenario: body.scenario });
+      return json(t.draft);
     }
-    if (key === "GET /scenarios") return json(state.scenarios);
-    if ((match = key.match(/^GET \/scenarios\/([^/]+)$/))) {
-      const scenario = state.scenarios.find((s) => s.name === match![1]);
-      return scenario
-        ? json({ scenario, flows: [] })
-        : errors("", "ありません", 404);
+    if ((m = key.match(/^DELETE \/tasks\/([^/]+)\/draft$/))) {
+      delete state.tasks[m[1]].draft;
+      return none();
     }
-    if ((match = key.match(/^POST \/scenarios\/(.+)\/runs$/))) {
-      if (typeof body.keyword !== "string") {
-        return errors("/keyword", "文字列で指定する");
-      }
-      const id = "3f1c2a4e-0000-4000-8000-000000000002";
-      state.runs.push({ id, scenario: match[1], state: "running" });
-      return json({ id });
+    if ((m = key.match(/^POST \/tasks\/([^/]+)\/approve$/))) {
+      const t = state.tasks[m[1]];
+      if (t.draft?.version !== body.version) return errors("/version", "版が違います");
+      if (!t.approved) t.enabled = true;
+      Object.assign(t, { current: t.draft, approved: true, draft: undefined });
+      return none();
+    }
+    if ((m = key.match(/^PUT \/tasks\/([^/]+)\/enabled$/))) {
+      state.tasks[m[1]].enabled = body.enabled;
+      return none();
     }
     if (key === "GET /runs") return json(state.runs);
-    if ((match = key.match(/^GET \/runs\/([^/]+)$/))) return json(run(match[1]));
-    if (key.match(/^GET \/runs\/.+\/events$/)) {
+    if ((m = key.match(/^GET \/runs\/([^/]+)$/))) {
+      const r = state.runs.find((r) => r.id === m![1])!;
+      return json({ ...r, scenario, params: { keyword: "請求書" }, journal: { open: null } } satisfies Run);
+    }
+    if ((m = key.match(/^POST \/runs\/([^/]+)\/(resume|cancel|effects)$/))) {
+      const r = state.runs.find((r) => r.id === m![1])!;
+      if (m[2] === "resume") Object.assign(r, { state: "running", error: undefined });
+      return none();
+    }
+    if (key.endsWith("/events")) {
       return route.fulfill({
         headers: { "content-type": "text/event-stream" },
-        body: "",
+        body: path === "/events" ? "" : `data: ${
+          JSON.stringify({ time: "2026-12-04T00:00:30Z", type: "error", key: "post", path: "/steps/1", error: "セレクタ #q が見つかりません" })
+        }\n\n`,
       });
     }
     if (key === "GET /chat") return json(state.chat);
     if (key === "POST /chat") {
       state.chat.push(
-        { role: "user", text: body.text },
-        { role: "assistant", text: `**${body.text}** のシナリオを作ります。` },
+        { role: "user", text: body.text, refs: body.refs },
+        { role: "assistant", text: `**${body.text}** を受けました。`, refs: reply(body.text) },
       );
       return json(state.chat);
     }
+    if (key === "GET /secrets") return json(state.secrets.map(({ origin, name }) => ({ origin, name })));
     if (key === "PUT /secrets") {
-      state.secrets.push(body);
-      return route.fulfill({ status: 204 });
+      if (!body.value) return errors("/value", "値が要る");
+      state.secrets = [...state.secrets.filter((s) => s.origin !== body.origin || s.name !== body.name), body];
+      return none();
+    }
+    if (key === "DELETE /secrets") {
+      state.secrets = state.secrets.filter((s) => s.origin !== body.origin || s.name !== body.name);
+      return none();
     }
     if (key === "GET /settings") return json(state.settings);
     if (key === "PUT /settings") {
-      if (typeof body.models?.default !== "string") {
-        return errors("/models/default", "モデル名を指定する");
-      }
       state.settings = body;
-      return route.fulfill({ status: 204 });
+      return none();
     }
     return errors("", `未対応: ${key}`, 404);
   });

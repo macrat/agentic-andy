@@ -18,9 +18,10 @@ self.MonacoEnvironment = {
 };
 loader.config({ monaco });
 
-// 書き換えたときは各画面が読み直しを頼むので、開き直すたびには読まない
+// 書き換えたときと実行の経過が届いたときに読み直すので、開き直すたびには読まない
 const client = new QueryClient({
-  defaultOptions: { queries: { staleTime: 30_000 } },
+  // 手元のサーバーなので、断られた読み込みは繰り返さずにすぐ理由を出す
+  defaultOptions: { queries: { staleTime: 30_000, retry: false } },
 });
 
 createRoot(document.getElementById("root")!).render(

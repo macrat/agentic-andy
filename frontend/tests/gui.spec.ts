@@ -1,101 +1,168 @@
 import { expect, type Page, test } from "@playwright/test";
 import { mockApi } from "./mock.ts";
 
-/** エディターの中身を text に置き換える。打鍵ではなく貼り付けで、括弧の自動補完を通さない。 */
-async function replaceEditor(page: Page, text: string, editor = ".monaco-editor") {
-  await page.evaluate((t) => navigator.clipboard.writeText(t), text);
-  await page.locator(editor).first().click();
-  await page.keyboard.press("ControlOrMeta+A");
-  await page.keyboard.press("ControlOrMeta+V");
+const field = (page: Page, label: string) =>
+  page.locator(`vscode-textfield[aria-label="${label}"] input`).first();
+
+async function say(page: Page, text: string) {
+  const chat = page.getByRole("region", { name: "コーディネーター" });
+  await chat.locator("vscode-textarea textarea").fill(text);
+  await page.keyboard.press("Enter");
+  return chat;
 }
 
-test("下書きの誤りを位置つきで示し、直したものを承認する", async ({ page }) => {
-  const state = await mockApi(page);
-  await page.goto("/#/scenarios");
-  await page.getByRole("link", { name: "invoice-inbox" }).click();
-  await expect(page.getByRole("heading", { name: "invoice-inbox" }))
-    .toBeVisible();
-
-  await page.getByText("データの流れ").click();
-  await expect(page.getByText("引数 keyword、秘密情報 password")).toBeVisible();
-
-  const scenario = { ...state.drafts[0].scenario };
-  const broken = { ...scenario, steps: [{ id: "x", op: "unknown" }] };
-  await replaceEditor(page, JSON.stringify(broken, null, 2));
-  await page.getByRole("button", { name: "下書きとして保存" }).click();
-  const problem = page.getByRole("button", { name: /操作 unknown はありません/ });
-  await expect(problem).toBeVisible();
-  await expect(problem).toContainText("/steps/0/op");
-  await expect(page.locator(".editor .squiggly-error")).toBeVisible();
-  await expect(page.getByRole("button", { name: "承認する" }))
-    .toHaveAttribute("disabled");
-
-  await replaceEditor(page, JSON.stringify(scenario, null, 2));
-  await page.getByRole("button", { name: "下書きとして保存" }).click();
-  await expect(page.getByText("問題はありません。")).toBeVisible();
-  await page.getByRole("button", { name: "承認する" }).click();
-  await expect(page).toHaveURL(/#\/scenarios\/invoice-inbox$/);
-  await expect(page.getByText("承認済み", { exact: false }).first())
-    .toBeVisible();
-  expect(state.drafts).toHaveLength(0);
-});
-
-test("承認済みのシナリオを引数を渡して動かす", async ({ page }) => {
-  await mockApi(page);
-  await page.goto("/#/scenarios/daily-report");
-  await page.getByText("実行", { exact: true }).last().click();
-  await replaceEditor(page, '{"keyword": 1}', ".panel .monaco-editor");
-  await page.getByRole("button", { name: "動かす" }).click();
-  await expect(page.getByRole("button", { name: /文字列で指定する/ }))
-    .toBeVisible();
-
-  await replaceEditor(page, '{"keyword": "請求書"}', ".panel .monaco-editor");
-  await page.getByRole("button", { name: "動かす" }).click();
-  await expect(page).toHaveURL(/#\/runs\/3f1c2a4e-0000-4000-8000-000000000002$/);
-});
-
-test("止まった実行の、エラーの位置をシナリオの中で示す", async ({ page }) => {
-  await mockApi(page);
-  await page.goto("/#/runs");
-  await page.getByRole("link", { name: /daily-report/ }).click();
-  await expect(page.getByText("セレクタ #q が見つかりません")).toBeVisible();
-  await page.getByRole("link", { name: "止まった位置を見る" }).click();
-  await expect(page.locator(".monaco-editor .squiggly-error").first())
-    .toBeVisible();
-  await expect(page.locator(".monaco-editor .selected-text").first())
-    .toBeVisible();
-});
-
-test("コーディネーターと 1 本の会話をする", async ({ page }) => {
-  await mockApi(page);
+test("初めてなら LLM の接続先を入れてからチャットを開く", async ({ page }) => {
+  const state = await mockApi(page, { settings: {} });
   await page.goto("/");
-  const chat = page.getByRole("complementary", { name: "コーディネーター" });
-  await chat.locator("vscode-textarea textarea").fill("請求書をまとめたい");
-  await page.keyboard.press("Enter");
-  await expect(chat.locator(".message.user", { hasText: "請求書をまとめたい" }))
-    .toBeVisible();
-  await expect(chat.locator("strong", { hasText: "請求書をまとめたい" }))
-    .toBeVisible();
-});
-
-test("設定の誤りを位置つきで示し、秘密情報を登録する", async ({ page }) => {
-  const state = await mockApi(page);
-  await page.goto("/#/settings");
-  await replaceEditor(page, '{"models": {"default": 1}}');
+  await expect(page.getByRole("heading", { name: "はじめに" })).toBeVisible();
+  await field(page, "モデル").fill("claude-sonnet-5-5");
+  await field(page, "API キー").fill("sk-test");
   await page.getByRole("button", { name: "保存する" }).click();
-  await expect(page.getByRole("button", { name: /モデル名を指定する/ }))
-    .toBeVisible();
 
-  const field = (label: string) =>
-    page.locator(`vscode-textfield[aria-label="${label}"] input`);
-  await field("入力先のオリジン(例: https://example.com)")
-    .fill("https://example.com");
-  await field("名前").fill("password");
-  await field("値").fill("secret");
-  await page.getByRole("button", { name: "登録する" }).click();
-  await expect(page.getByText("https://example.com の password を登録しました。"))
+  await expect(page.getByRole("region", { name: "コーディネーター" }))
     .toBeVisible();
   expect(state.secrets).toEqual([
-    { origin: "https://example.com", name: "password", value: "secret" },
+    { origin: "https://api.anthropic.com/", name: "api-key", value: "sk-test" },
   ]);
+  expect(state.settings).toEqual({
+    llm: {
+      model: "anthropic/claude-sonnet-5-5",
+      providers: {
+        anthropic: {
+          type: "anthropic",
+          baseURL: "https://api.anthropic.com/",
+          apiKey: { $secret: "api-key" },
+        },
+      },
+    },
+  });
+});
+
+test("チャットで頼んだタスクを、その場のカードで承認する", async ({ page }) => {
+  const state = await mockApi(page, {
+    reply: () => {
+      state.tasks["invoice-inbox"] = {
+        name: "invoice-inbox",
+        approved: false,
+        enabled: false,
+        pending: true,
+        draft: { ...state.tasks["daily-report"].current!, version: "v9" },
+      };
+      return [{ kind: "task", id: "invoice-inbox" }];
+    },
+  });
+  await page.goto("/");
+  const chat = await say(page, "請求書をまとめたい");
+  await expect(chat.locator(".message.user", { hasText: "請求書をまとめたい" }))
+    .toBeVisible();
+  const card = chat.getByRole("region", { name: "invoice-inbox の承認" });
+  await expect(card.getByText("スケジュール 0 9 * * 1-5")).toBeVisible();
+  await expect(card.getByText("引数 keyword")).toBeVisible();
+  await card.getByRole("button", { name: "承認する" }).click();
+
+  await expect(chat.getByRole("link", { name: "invoice-inbox" })).toBeVisible();
+  expect(state.tasks["invoice-inbox"]).toMatchObject({ approved: true, enabled: true });
+});
+
+test("頼まれた秘密情報は、会話を通さずキーチェーンへ置く", async ({ page }) => {
+  const state = await mockApi(page, {
+    reply: () => [{ kind: "secret", origin: "https://example.com", name: "password" }],
+  });
+  await page.goto("/");
+  const chat = await say(page, "ログインして");
+  await field(page, "https://example.com の password").fill("hunter2");
+  await chat.getByRole("button", { name: "登録する" }).click();
+  await expect(chat.getByText("https://example.com の password は登録済みです。"))
+    .toBeVisible();
+  expect(state.secrets).toEqual([
+    { origin: "https://example.com", name: "password", value: "hunter2" },
+  ]);
+  expect(JSON.stringify(state.chat)).not.toContain("hunter2");
+});
+
+test("失敗の報告から、直してもらうかタスクを止める", async ({ page }) => {
+  const state = await mockApi(page, {
+    reply: (text) => text === "失敗" ? [{ kind: "run", id: "run-1" }] : [],
+  });
+  await page.goto("/");
+  const chat = await say(page, "失敗");
+  await expect(chat.getByText("セレクタ #q が見つかりません")).toBeVisible();
+  await chat.getByRole("button", { name: "タスクを止める" }).click();
+  await expect.poll(() => state.tasks["daily-report"].enabled).toBe(false);
+
+  await chat.getByRole("button", { name: "直してもらう" }).click();
+  await expect(chat.locator(".message.user", { hasText: "この失敗を直してください。" }))
+    .toBeVisible();
+  expect(state.chat.at(-2)?.refs).toEqual([{ kind: "run", id: "run-1" }]);
+});
+
+test("タスクの一覧で、いつ動くかと前回の結果を見て、止める", async ({ page }) => {
+  const state = await mockApi(page);
+  await page.goto("/#/tasks");
+  const row = page.getByRole("row", { name: /daily-report/ });
+  await expect(row.getByText("0 9 * * 1-5")).toBeVisible();
+  await expect(row.getByRole("link", { name: /失敗/ })).toBeVisible();
+  await row.locator("vscode-checkbox").click();
+  await expect.poll(() => state.tasks["daily-report"].enabled).toBe(false);
+});
+
+test("タスクを書き出し、読み込んだものは承認するまで動かない", async ({ page }) => {
+  const state = await mockApi(page);
+  await page.goto("/#/tasks/daily-report");
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "書き出す" }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe("daily-report.json");
+  const exported = JSON.parse(
+    await new Response(await file.createReadStream() as unknown as ReadableStream).text(),
+  );
+  const { trigger, scenario } = state.tasks["daily-report"].current!;
+  expect(exported).toEqual({ trigger, scenario });
+
+  await page.goto("/#/tasks");
+  await page.getByLabel("読み込むタスクのファイル").setInputFiles({
+    name: "weekly-report.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(exported)),
+  });
+  await expect(page).toHaveURL(/#\/tasks\/weekly-report$/);
+  await expect(page.getByRole("heading", { name: "承認を待っています" }))
+    .toBeVisible();
+  expect(state.tasks["weekly-report"]).toMatchObject({ approved: false, enabled: false });
+});
+
+test("読み込めないファイルは理由を示す", async ({ page }) => {
+  await mockApi(page);
+  await page.goto("/#/tasks");
+  await page.getByLabel("読み込むタスクのファイル").setInputFiles({
+    name: "broken.json",
+    mimeType: "application/json",
+    buffer: Buffer.from("{"),
+  });
+  await expect(page.getByText("broken.json は JSON ではありません")).toBeVisible();
+});
+
+test("止まった実行の位置を示し、動いたか分からない操作に答えて続ける", async ({ page }) => {
+  const state = await mockApi(page);
+  await page.goto("/#/runs/run-1");
+  await expect(page.locator(".banner", { hasText: "セレクタ #q が見つかりません" }))
+    .toBeVisible();
+  await page.getByRole("button", { name: "止まった位置を見る" }).click();
+  await expect(page.locator(".monaco-editor .squiggly-error").first()).toBeVisible();
+  await expect(page.locator(".monaco-editor .selected-text").first()).toBeVisible();
+
+  await page.getByRole("button", { name: "動いていた" }).click();
+  await expect.poll(() => state.calls).toContain("POST /runs/run-1/resume");
+  expect(state.calls).toContain("POST /runs/run-1/effects");
+});
+
+test("登録した秘密情報を名前だけ並べ、消せる", async ({ page }) => {
+  const state = await mockApi(page);
+  state.secrets.push({ origin: "https://example.com", name: "password", value: "x" });
+  await page.goto("/#/settings");
+  await expect(page.getByRole("cell", { name: "password", exact: true })).toBeVisible();
+  await expect(page.getByText("x", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "https://example.com の password を消す" })
+    .click();
+  await expect(page.getByText("まだありません。")).toBeVisible();
 });
