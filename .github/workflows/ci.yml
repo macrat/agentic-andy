@@ -1,16 +1,26 @@
 name: CI
 
+# プライベートリポジトリの Actions は無料枠(金額)を使い切ると止まる。
+# main への push では動かさず(PR で同じものを確かめている)、同じ PR の古い実行は新しい push で打ち切る。
+# macOS は分単価が Linux の約 10 倍なので、手動実行(workflow_dispatch)のときだけ動かす。
 on:
-  push:
-    branches: [main]
   pull_request:
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  # テストとビルドに加え、Linux 以外では実行ファイルだけを起動してトレイに常駐させ、2 つ目の起動がすぐ終わること、
+  # API でシナリオを登録して動かせること、OS のキーチェーンに書けることまで確かめる。Linux は画面なし(andy serve)。
   test:
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
@@ -36,50 +46,26 @@ jobs:
         run: go test -race ./...
       - if: runner.os != 'Linux'
         run: go test ./...
-
-  # Windows は cgo なしでクロスビルドする。macOS の画面は cgo が要るので macOS で作る。Linux は画面なし(andy serve)。
-  build:
-    strategy:
-      matrix:
-        target:
-          - { goos: windows, goarch: amd64, os: ubuntu-latest, cgo: "0", ldflags: -H windowsgui, ext: .exe }
-          - { goos: darwin, goarch: arm64, os: macos-latest, cgo: "1" }
-          - { goos: linux, goarch: amd64, os: ubuntu-latest, cgo: "0" }
-    runs-on: ${{ matrix.target.os }}
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-      - run: go build -trimpath -ldflags "-s -w ${{ matrix.target.ldflags }}" -o dist/andy${{ matrix.target.ext }} ./cmd/andy
-        env:
-          GOOS: ${{ matrix.target.goos }}
-          GOARCH: ${{ matrix.target.goarch }}
-          CGO_ENABLED: ${{ matrix.target.cgo }}
-      - uses: actions/upload-artifact@v5
-        with:
-          name: andy-${{ matrix.target.goos }}-${{ matrix.target.goarch }}
-          path: dist/
-
-  # 実行ファイルだけを各 OS に置いてトレイに常駐させ、2 つ目の起動がすぐ終わること、
-  # API でシナリオを登録して動かせること、OS のキーチェーンに書けることまで確かめる。
-  smoke:
-    needs: build
-    strategy:
-      matrix:
-        include:
-          - { artifact: andy-windows-amd64, os: windows-latest }
-          - { artifact: andy-darwin-arm64, os: macos-latest }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/download-artifact@v6
-        with:
-          name: ${{ matrix.artifact }}
+      # macOS の画面は cgo が要る。Windows と Linux は cgo なし。
       - shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows) CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -H windowsgui" -o dist/andy.exe ./cmd/andy ;;
+            macOS)   CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o dist/andy ./cmd/andy ;;
+            Linux)   CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o dist/andy ./cmd/andy ;;
+          esac
+      - if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v5
+        with:
+          name: andy-${{ runner.os }}
+          path: dist/
+          retention-days: 7
+      - if: runner.os != 'Linux'
+        shell: bash
+        working-directory: dist
         timeout-minutes: 5
         run: |
           trap 'cat andy.log' ERR
-          chmod +x andy*
           (./andy -data ./data > andy.log 2>&1 &)
           api() { curl -sf --retry 30 --retry-delay 1 --retry-connrefused -H 'content-type: application/json' "http://localhost:7391/api$@"; }
           version=$(api /tasks/smoke/draft -X PUT -d '{"scenario":{"steps":[
