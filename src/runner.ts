@@ -1,6 +1,6 @@
 import { encodeHex } from "@std/encoding/hex";
 import type { Journal } from "./journal.ts";
-import type { Op, SecretInput } from "./ops/op.ts";
+import type { Op, OpContext, SecretInput } from "./ops/op.ts";
 import {
   type Expr,
   type OpName,
@@ -16,7 +16,7 @@ export type RunOptions = {
   ops: Partial<Record<OpName, Op>>;
   journal: Journal;
   secrets: Secrets;
-  workdir: string;
+  context: OpContext;
 };
 
 type Context = {
@@ -76,8 +76,15 @@ async function runStep(
     return await once(journal, `${key}:${hash}`, async () => {
       const op = context.options.ops[step.op];
       if (!op) throw new Error(`未実装の操作です: ${step.op}`);
-      const resolved = withSecrets(step.args, args, secrets) as Scope;
-      return await op(resolved, { workdir: context.options.workdir });
+      const revealed: string[] = [];
+      const resolved = withSecrets(step.args, args, async (origin, name) => {
+        const value = await secrets(origin, name);
+        revealed.push(value);
+        return value;
+      }) as Scope;
+      return await op(resolved, context.options.context).catch((error) => {
+        throw new Error(redact(String(error?.message ?? error), revealed));
+      });
     }, "effect" in ops[step.op]);
   }
   if ("if" in step) {
@@ -157,6 +164,11 @@ async function forEach(
 
 function result(expr: Expr | undefined, scope: Scope): unknown {
   return expr === undefined ? null : evaluate(expr, scope);
+}
+
+/** 記録に残るエラーメッセージから、操作が引いた秘密情報の値を伏せる。 */
+function redact(message: string, revealed: string[]): string {
+  return revealed.reduce((m, value) => m.replaceAll(value, "***"), message);
 }
 
 /**

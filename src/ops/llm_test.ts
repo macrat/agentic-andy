@@ -2,7 +2,9 @@ import { assertEquals, assertStringIncludes } from "@std/assert";
 import { MockLanguageModelV4 } from "ai/test";
 import { llmOps, type Models } from "./llm.ts";
 
-const context = { workdir: "." };
+import type { OpContext } from "./op.ts";
+
+const context = { workdir: "." } as OpContext;
 
 const decision: Models["decision"] = {
   specificationVersion: "v4",

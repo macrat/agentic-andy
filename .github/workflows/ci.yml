@@ -16,4 +16,9 @@ jobs:
       - run: deno fmt --check
       - run: deno lint
       - run: deno check main.ts
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ hashFiles('deno.lock') }}
+      - run: deno task browser
       - run: deno task test

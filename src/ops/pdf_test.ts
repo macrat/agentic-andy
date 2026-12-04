@@ -1,8 +1,9 @@
 import { assertEquals, assertRejects } from "@std/assert";
+import type { OpContext } from "./op.ts";
 import { pdfOps } from "./pdf.ts";
 
 Deno.test("PDF の文字をページごとに取り出す", async () => {
-  const context = { workdir: await Deno.makeTempDir() };
+  const context = { workdir: await Deno.makeTempDir() } as OpContext;
   await Deno.writeTextFile(`${context.workdir}/a.pdf`, pdf(["Hello", "World"]));
   assertEquals(await pdfOps["pdf.text"]({ path: "a.pdf" }, context), [
     "Hello",

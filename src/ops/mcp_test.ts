@@ -1,6 +1,7 @@
 import { assertEquals, assertRejects } from "@std/assert";
 import { fromFileUrl } from "@std/path";
 import { mcpOps, mcpSession } from "./mcp.ts";
+import type { OpContext } from "./op.ts";
 
 Deno.test("設定した名前のサーバーを秘密情報を渡して起動し、ツールの結果を返す", async () => {
   const mcp = mcpSession({
@@ -16,7 +17,7 @@ Deno.test("設定した名前のサーバーを秘密情報を渡して起動し
     },
   }, (origin, name) => Promise.resolve(`${name}@${origin}`));
   const call = (args: Record<string, unknown>) =>
-    mcpOps(mcp).mcp(args, { workdir: "." });
+    mcpOps(mcp).mcp(args, { workdir: "." } as OpContext);
   try {
     assertEquals(
       await call({ server: "test", tool: "echo", args: { n: 1 } }),

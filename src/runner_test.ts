@@ -1,6 +1,6 @@
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { memoryJournal } from "./journal.ts";
-import type { Op } from "./ops/op.ts";
+import type { Op, OpContext, SecretInput } from "./ops/op.ts";
 import { deadline, run } from "./runner.ts";
 import type { Scenario } from "./scenario.ts";
 
@@ -220,6 +220,26 @@ Deno.test("日や月の単位の期間も期限にできる", () => {
   assertEquals(deadline("PT1H30M", now), "2026-01-31T01:30:00Z");
 });
 
+Deno.test("操作のエラーメッセージから、引いた秘密情報の値を伏せる", async () => {
+  const { options } = setup();
+  options.ops["browser.click"] = async ({ fill }) => {
+    const input = (fill as Record<string, SecretInput>)["#pw"];
+    throw new Error(`failed: ${await input("https://a.example")}`);
+  };
+  const error = await assertRejects(() =>
+    run({
+      name: "leak",
+      origins: ["https://a.example"],
+      steps: [{
+        id: "send",
+        op: "browser.click",
+        args: { selector: "#a", fill: { "#pw": { $secret: "pw" } } },
+      }],
+    }, options)
+  );
+  assertEquals((error as Error).message, "send: failed: ***");
+});
+
 function setup() {
   const calls: { op: string; args: unknown }[] = [];
   const rows = [{ name: "a", urgent: true }, { name: "b", urgent: false }];
@@ -242,7 +262,7 @@ function setup() {
     journal: memoryJournal(),
     secrets: (origin: string, name: string) =>
       Promise.resolve(`${name}@${origin}`),
-    workdir: ".",
+    context: { workdir: "." } as OpContext,
   };
   return { calls, options };
 }

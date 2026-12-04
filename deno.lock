@@ -20,6 +20,7 @@
     "npm:@ai-sdk/typesafe-ai@3": "3.0.46_zod@4.6.7",
     "npm:@napi-rs/keyring@2": "2.1.2",
     "npm:ai@7": "7.0.188_zod@4.6.7",
+    "npm:playwright@1.63.0": "1.63.0",
     "npm:unpdf@^2.2.3": "2.2.3",
     "npm:zod@4": "4.6.7"
   },
@@ -262,6 +263,17 @@
     "pkce-challenge@5.0.2": {
       "integrity": "sha512-vCc54+qyIfKC5e2UN28AZKElwqjLINgiIV3RKI8pDu93TjaAJoB3QrgMzEBouy8yOKsXVXdAinO1QArJf9x5WA=="
     },
+    "playwright-core@1.63.0": {
+      "integrity": "sha512-rYCsBF/M5HjUch52bbtVONEFjv6Xu8sm8h72dNlR5bzIE1fvC/bxgspzkjSfU+MweEMmPM8KJebG6nnyxo5mCg==",
+      "bin": true
+    },
+    "playwright@1.63.0": {
+      "integrity": "sha512-+7ziBLidS4NaNCdt57SUDT+wYmmd5fmiQejUic/kb+YsYSCPyOOE9sebzMjNmQrsnNpDJqd4WHvV/8lfKfUDUg==",
+      "dependencies": [
+        "playwright-core"
+      ],
+      "bin": true
+    },
     "shebang-command@2.0.0": {
       "integrity": "sha512-kHxr2zZpYtdmrN1qDjrrX/Z1rR1kG8Dx+gkpK1G4eXmvXswmcE1hTWBWYUzlraYw1/yZp6YuDY77YtvbN0dmDA==",
       "dependencies": [
@@ -301,6 +313,7 @@
       "npm:@ai-sdk/typesafe-ai@3",
       "npm:@napi-rs/keyring@2",
       "npm:ai@7",
+      "npm:playwright@1.63.0",
       "npm:unpdf@^2.2.3",
       "npm:zod@4"
     ]

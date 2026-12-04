@@ -9,7 +9,7 @@ import { Scenario } from "./scenario.ts";
  */
 export function runs(
   dir: string,
-  execute: (scenario: Scenario, journal: Journal) => Promise<void>,
+  execute: (scenario: Scenario, journal: Journal, id: string) => Promise<void>,
 ) {
   const active = join(dir, "active");
   const copy = (id: string) => `${pathSegment(id)}.json`;
@@ -17,7 +17,7 @@ export function runs(
     const scenario = Scenario.parse(
       JSON.parse(await Deno.readTextFile(join(active, copy(id)))),
     );
-    await execute(scenario, await openJournal(join(dir, `${id}.jsonl`)));
+    await execute(scenario, await openJournal(join(dir, `${id}.jsonl`)), id);
     await Deno.rename(join(active, copy(id)), join(dir, copy(id)));
   };
   return {
