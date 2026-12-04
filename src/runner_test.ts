@@ -39,10 +39,11 @@ Deno.test("記録済みのステップは再開時に飛ばす", async () => {
   assertEquals(sent.length, 1);
 });
 
+const rows = [{ name: "a", urgent: true }, { name: "b", urgent: false }];
+
 function options(sent: unknown[], journal: Journal) {
   const ops: Record<string, Op> = {
-    list: () =>
-      Promise.resolve([{ name: "a", urgent: true }, { name: "b", urgent: false }]),
+    list: () => Promise.resolve(rows),
     send: (args) => {
       sent.push(args);
       return Promise.resolve("ok");
@@ -56,7 +57,9 @@ function memoryJournal(): Journal {
   const entries = new Map<string, unknown>();
   return {
     get: (key) =>
-      Promise.resolve(entries.has(key) ? { output: entries.get(key) } : undefined),
+      Promise.resolve(
+        entries.has(key) ? { output: entries.get(key) } : undefined,
+      ),
     put: (key, output) => {
       entries.set(key, output);
       return Promise.resolve();

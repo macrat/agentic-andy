@@ -21,7 +21,9 @@ export async function openJournal(path: string): Promise<Journal> {
   }
   return {
     get: (key) =>
-      Promise.resolve(entries.has(key) ? { output: entries.get(key) } : undefined),
+      Promise.resolve(
+        entries.has(key) ? { output: entries.get(key) } : undefined,
+      ),
     async put(key, output) {
       entries.set(key, output);
       const line = JSON.stringify({ key, output }) + "\n";

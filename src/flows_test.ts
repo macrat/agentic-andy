@@ -9,7 +9,11 @@ Deno.test("操作ごとに渡すデータの参照を一覧にする", () => {
         id: "each",
         foreach: [1, 2],
         as: "n",
-        steps: [{ id: "save", op: "file.write", args: { text: { $ref: "n" } } }],
+        steps: [{
+          id: "save",
+          op: "file.write",
+          args: { text: { $ref: "n" } },
+        }],
       },
     ]),
     [
