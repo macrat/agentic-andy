@@ -16,9 +16,54 @@ jobs:
       - run: deno fmt --check
       - run: deno lint
       - run: deno check main.ts
-      - uses: actions/cache@v5
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ hashFiles('deno.lock') }}
-      - run: deno task browser
       - run: deno task test
+
+  compile:
+    strategy:
+      matrix:
+        target:
+          - x86_64-pc-windows-msvc
+          - x86_64-apple-darwin
+          - aarch64-apple-darwin
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - run: deno compile -A --target ${{ matrix.target }} -o dist/andy main.ts
+      - uses: actions/upload-artifact@v5
+        with:
+          name: andy-${{ matrix.target }}
+          path: dist/
+
+  # 実行ファイルだけを各 OS に置き、ブラウザの起動とキーチェーンのネイティブモジュールの読み込みまで通す。
+  smoke:
+    needs: compile
+    strategy:
+      matrix:
+        include:
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: andy-${{ matrix.target }}
+      - run: |
+          chmod +x andy*
+          mkdir site
+          echo '<input id="p"><button id="b">go</button>' > site/index.html
+          echo '{"name":"smoke","origins":["http://127.0.0.1:8000"],"steps":[
+            {"id":"open","op":"browser.open","args":{"url":"http://127.0.0.1:8000/"}},
+            {"id":"login","op":"browser.click","args":{"selector":"#b","fill":{"#p":{"$secret":"pw"}}}}
+          ]}' > smoke.json
+          (cd site && python3 -m http.server 8000 &) && sleep 2
+          ./andy run smoke.json 2>&1 | tee out.txt || true
+          grep "秘密情報 pw がありません" out.txt
