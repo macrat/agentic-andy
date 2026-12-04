@@ -16,6 +16,13 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      # PDFium の WebAssembly を機械語にした結果。なければテストのたびに変換に数十秒かかる。
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/agentic-andy/wazero
+            ~/AppData/Local/agentic-andy/wazero
+          key: wazero-${{ runner.os }}-${{ hashFiles('go.sum') }}
       - if: runner.os == 'Linux'
         run: test -z "$(gofmt -l .)"
       - run: go vet ./...
