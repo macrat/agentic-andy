@@ -1,6 +1,12 @@
 import { z } from "zod";
-import { blocks, type Procedure, Scenario, type Step } from "./scenario.ts";
-import { refsIn } from "./value.ts";
+import { refsIn } from "./expr.ts";
+import {
+  blocks,
+  type Procedure,
+  Scenario,
+  type Step,
+  walkSteps,
+} from "./scenario.ts";
 
 /** JSON をシナリオとして読む。誤りは、LLM が直せるように場所付きの文で返す。 */
 export function parse(
@@ -77,6 +83,16 @@ export function check(scenario: Scenario): string[] {
   if (recursive.length) {
     return [...errors, ...recursive.map((f) => `${f}: 関数は自分を呼べない`)];
   }
+  for (const [name, schema] of Object.entries(scenario.params ?? {})) {
+    try {
+      z.fromJSONSchema(schema as z.core.JSONSchema.JSONSchema);
+    } catch (error) {
+      errors.push(`params.${name}: JSON Schema として読めない: ${error}`);
+    }
+  }
+  if (scenario.schedule && Object.keys(scenario.params ?? {}).length) {
+    errors.push("schedule: 定期起動するシナリオは params を持てない");
+  }
   return [...errors, ...checkOrigins(scenario, procedures)];
 }
 
@@ -127,10 +143,9 @@ function checkProcedure(
       reads(cond, inner, step.id);
       if ("call" in step) {
         const fn = functions[step.call];
-        const want = Object.keys(fn?.params ?? {}).sort().join();
-        const got = Object.keys(step.args ?? {}).sort().join();
         if (!fn) error(step.id, `未定義の関数です: ${step.call}`);
-        else if (want !== got) error(step.id, `引数は ${want || "なし"} です`);
+        const wrong = fn && checkArgs(fn, step.args ?? {});
+        if (wrong) error(step.id, wrong);
       }
       const after = new Set(inner);
       for (const block of blocks(step)) {
@@ -146,6 +161,30 @@ function checkProcedure(
   walk(procedure.steps, visible);
   reads(procedure.output, visible, "output");
   return errors;
+}
+
+/** 渡す引数の名前が、シナリオや関数の params と合わなければ、その誤りを返す。 */
+export function checkArgs(
+  procedure: Procedure,
+  args: Record<string, unknown>,
+): string | undefined {
+  const want = Object.keys(procedure.params ?? {}).sort().join();
+  const got = Object.keys(args).sort().join();
+  if (want !== got) return `引数は ${want || "なし"} です`;
+}
+
+/** シナリオに渡す引数の値を params の JSON Schema で確かめ、誤りを返す。 */
+export function checkParams(
+  scenario: Scenario,
+  values: Record<string, unknown>,
+): string[] {
+  const wrong = checkArgs(scenario, values);
+  if (wrong) return [wrong];
+  return Object.entries(scenario.params ?? {}).flatMap(([name, schema]) => {
+    const result = z.fromJSONSchema(schema as z.core.JSONSchema.JSONSchema)
+      .safeParse(values[name]);
+    return result.success ? [] : explain(result.error.issues, [name], values);
+  });
 }
 
 /** 関数 from から呼び出しを辿って to に着くか。 */
@@ -199,9 +238,4 @@ function checkOrigins(
     }
   }
   return errors;
-}
-
-/** ブロックの中も含めたすべてのステップ。 */
-export function walkSteps(steps: Step[]): Step[] {
-  return steps.flatMap((s) => [s, ...blocks(s).flatMap(walkSteps)]);
 }

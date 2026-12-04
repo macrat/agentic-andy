@@ -1,5 +1,7 @@
-import { blocks, type OpStep, type Scenario, type Step } from "./scenario.ts";
-import { refsIn, secretsIn } from "./value.ts";
+import { refsIn, secretsIn } from "./expr.ts";
+import { ops } from "./ops/mod.ts";
+import type { Op } from "./ops/op.ts";
+import { blocks, type Scenario, type Step } from "./scenario.ts";
 
 /**
  * 承認画面に出す、どの操作がどこへ、どこから来たデータを渡すかの一覧。
@@ -34,7 +36,8 @@ export function flows(scenario: Scenario): Flow[] {
       const id = prefix + step.id;
       if ("op" in step) {
         const sources = from(step.args);
-        const to = destination(step);
+        const to = (ops[step.op] as Op<never>).destination?.(step.args) ??
+          step.op;
         const flow = found.get(id + to) ??
           found.set(id + to, { step: id, to, from: new Set() }).get(id + to)!;
         sources.forEach((s) => flow.from.add(s));
@@ -86,13 +89,4 @@ export function flows(scenario: Scenario): Flow[] {
   );
   walk(scenario.steps, env, new Set(), "");
   return [...found.values()].map((f) => ({ ...f, from: [...f.from].sort() }));
-}
-
-/** 操作の送り先。静的に決まる部分を添える。 */
-function destination({ op, args }: OpStep): string {
-  if (op === "mcp") return `mcp:${args.server}/${args.tool}`;
-  if (op === "browser.open" && typeof args.url === "string") {
-    return `browser.open:${args.url}`;
-  }
-  return op;
 }

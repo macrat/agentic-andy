@@ -1,51 +1,70 @@
-import {
-  basename,
-  dirname,
-  isAbsolute,
-  join,
-  relative,
-  resolve,
-  SEPARATOR,
-} from "@std/path";
 import { parse } from "@std/csv";
-import { text } from "../value.ts";
-import type { Op } from "./op.ts";
+import { expandGlob } from "@std/fs";
+import { isAbsolute, relative, SEPARATOR_PATTERN } from "@std/path";
+import { z } from "zod";
+import { Expr, text } from "../expr.ts";
+import { inside } from "../paths.ts";
+import type { Op, Workdir } from "./op.ts";
 
-export const fileOps: Record<string, Op> = {
-  "file.read": async ({ path, format }, { workdir }) => {
-    const raw = await Deno.readTextFile(await inside(workdir, String(path)));
-    if (format === "json") return JSON.parse(raw);
-    if (format === "csv") return parse(raw, { skipFirstRow: true });
-    return raw;
+export const fileOps = {
+  "file.read": {
+    args: {
+      path: Expr,
+      format: z.enum(["text", "json", "csv"]).optional().describe(
+        "省くと text。csv は 1 行目を見出しにした行オブジェクトの配列",
+      ),
+    },
+    output: "ファイルの内容",
+    async run({ path, format }, { workdir }) {
+      const raw = await Deno.readTextFile(await inside(workdir, String(path)));
+      if (format === "json") return JSON.parse(raw);
+      if (format === "csv") return parse(raw, { skipFirstRow: true });
+      return raw;
+    },
   },
-  "file.write": async ({ path, content, append }, { workdir }) => {
-    const target = await inside(workdir, String(path));
-    await Deno.writeTextFile(target, text(content), {
-      append: append === true,
-    });
+  "file.write": {
+    args: {
+      path: Expr,
+      content: Expr.describe("文字列はそのまま、それ以外は JSON にして書く"),
+      append: z.boolean().optional(),
+    },
+    output: "null",
+    effect: true,
+    async run({ path, content, append }, { workdir }) {
+      await Deno.writeTextFile(
+        await inside(workdir, String(path)),
+        text(content),
+        { append: append === true },
+      );
+      return null;
+    },
   },
-};
-
-/** シンボリックリンクを辿った先が作業フォルダの中にあるときだけ、その実パスを返す。 */
-export async function inside(workdir: string, path: string): Promise<string> {
-  const root = await Deno.realPath(workdir);
-  const real = await realPath(resolve(root, path));
-  const rel = relative(root, real);
-  if (rel === ".." || rel.startsWith(".." + SEPARATOR) || isAbsolute(rel)) {
-    throw new Error(`作業フォルダの外です: ${path}`);
-  }
-  return real;
-}
-
-/** まだないファイルは、親フォルダの実パスに名前を付けて返す。 */
-async function realPath(path: string): Promise<string> {
-  try {
-    return await Deno.realPath(path);
-  } catch (error) {
-    if (!(error instanceof Deno.errors.NotFound)) throw error;
-    if (await Deno.lstat(path).then(() => true, () => false)) {
-      throw new Error(`リンク先がありません: ${path}`);
-    }
-    return join(await Deno.realPath(dirname(path)), basename(path));
-  }
-}
+  "file.list": {
+    args: { pattern: Expr.describe("作業フォルダからの glob") },
+    output: "一致したファイルのパスの配列",
+    async run({ pattern }, { workdir }) {
+      const glob = String(pattern);
+      if (isAbsolute(glob) || glob.split(SEPARATOR_PATTERN).includes("..")) {
+        throw new Error(`作業フォルダの外です: ${glob}`);
+      }
+      const root = await Deno.realPath(workdir);
+      const found = await Array.fromAsync(
+        expandGlob(glob, { root, includeDirs: false }),
+      );
+      return found.map((f) => relative(root, f.path)).sort();
+    },
+  },
+  "file.exists": {
+    args: { path: Expr },
+    output: "true か false",
+    async run({ path }, { workdir }) {
+      try {
+        await Deno.stat(await inside(workdir, String(path)));
+        return true;
+      } catch (error) {
+        if (error instanceof Deno.errors.NotFound) return false;
+        throw error;
+      }
+    },
+  },
+} satisfies Record<string, Op<Workdir>>;

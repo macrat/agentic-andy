@@ -112,3 +112,19 @@ Deno.test("形の誤りは、意図したらしい形の誤りだけを場所付
   );
   assertEquals(errors({ id: "a", op: "shell", args: {} }).length, 1);
 });
+
+Deno.test("params は JSON Schema として読め、定期起動するシナリオは持てない", () => {
+  assertEquals(
+    check({
+      name: "x",
+      schedule: "0 9 * * *",
+      params: { n: { type: "number" } },
+      steps: [],
+    }),
+    ["schedule: 定期起動するシナリオは params を持てない"],
+  );
+  assertEquals(
+    check({ name: "x", params: { n: { type: 1 } }, steps: [] }).length,
+    1,
+  );
+});
