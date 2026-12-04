@@ -52,6 +52,11 @@ Deno.test("下書きを検証し、見せた版だけを承認して、引数を
   assertEquals((await call("GET", "/scenarios")).body, [scenario]);
 
   assertEquals((await call("POST", "/scenarios/echo/runs", {})).status, 400);
+  assertEquals(
+    (await call("POST", "/scenarios/echo/runs", { n: "2" })).body.errors
+      .length,
+    1,
+  );
   const { id } = (await call("POST", "/scenarios/echo/runs", { n: 2 })).body;
   await service.settled(id);
   const run = await call("GET", `/runs/${id}`);

@@ -83,6 +83,13 @@ export function check(scenario: Scenario): string[] {
   if (recursive.length) {
     return [...errors, ...recursive.map((f) => `${f}: 関数は自分を呼べない`)];
   }
+  for (const [name, schema] of Object.entries(scenario.params ?? {})) {
+    try {
+      z.fromJSONSchema(schema as z.core.JSONSchema.JSONSchema);
+    } catch (error) {
+      errors.push(`params.${name}: JSON Schema として読めない: ${error}`);
+    }
+  }
   if (scenario.schedule && Object.keys(scenario.params ?? {}).length) {
     errors.push("schedule: 定期起動するシナリオは params を持てない");
   }
@@ -164,6 +171,20 @@ export function checkArgs(
   const want = Object.keys(procedure.params ?? {}).sort().join();
   const got = Object.keys(args).sort().join();
   if (want !== got) return `引数は ${want || "なし"} です`;
+}
+
+/** シナリオに渡す引数の値を params の JSON Schema で確かめ、誤りを返す。 */
+export function checkParams(
+  scenario: Scenario,
+  values: Record<string, unknown>,
+): string[] {
+  const wrong = checkArgs(scenario, values);
+  if (wrong) return [wrong];
+  return Object.entries(scenario.params ?? {}).flatMap(([name, schema]) => {
+    const result = z.fromJSONSchema(schema as z.core.JSONSchema.JSONSchema)
+      .safeParse(values[name]);
+    return result.success ? [] : explain(result.error.issues, [name], values);
+  });
 }
 
 /** 関数 from から呼び出しを辿って to に着くか。 */

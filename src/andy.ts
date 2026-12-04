@@ -1,6 +1,6 @@
 import { join } from "@std/path";
 import { z } from "zod";
-import { checkArgs, parse } from "./check.ts";
+import { checkParams, parse } from "./check.ts";
 import { flows } from "./flows.ts";
 import { browserSession } from "./ops/browser.ts";
 import { mcpServersFromFile, mcpSession } from "./ops/mcp.ts";
@@ -154,8 +154,8 @@ export async function andy(
     /** 承認済みのシナリオを引数を渡して動かし始め、実行 ID を返す。 */
     async start(name: string, params: Record<string, unknown>) {
       const scenario = await read(name);
-      const wrong = checkArgs(scenario, params);
-      if (wrong) throw new Rejected([wrong]);
+      const errors = checkParams(scenario, params);
+      if (errors.length) throw new Rejected(errors);
       return { id: launch(scenario, params) };
     },
 
