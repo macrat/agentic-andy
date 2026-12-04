@@ -204,7 +204,7 @@ export const ops = {
       questions: z.record(Name, Question),
     },
     output:
-      "{ answers: { キー: boolean なら { probability }、choice なら { choice }、score なら { score } } }",
+      '{ answers: { キー: boolean なら { probability }、choice なら { choice, probabilities? }、score なら { score, probabilities? }。答えられないと { type: "refusal" } } }',
   },
   mcp: {
     args: {
