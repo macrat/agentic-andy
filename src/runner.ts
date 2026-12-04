@@ -1,12 +1,12 @@
 import { encodeHex } from "@std/encoding/hex";
 import type { Journal } from "./journal.ts";
 import type { Op } from "./ops/op.ts";
-import type { Expr, Procedure, Scenario, Step } from "./scenario.ts";
+import type { Expr, OpName, Procedure, Scenario, Step } from "./scenario.ts";
 import type { Secrets } from "./secrets.ts";
 import { boolean, evaluate, type Scope } from "./value.ts";
 
 export type RunOptions = {
-  ops: Record<string, Op>;
+  ops: Partial<Record<OpName, Op>>;
   journal: Journal;
   secrets: Secrets;
   workdir: string;
@@ -39,9 +39,7 @@ async function call(
 ): Promise<unknown> {
   const scope = { ...params };
   await runSteps(procedure.steps, scope, prefix, context);
-  const output = procedure.output;
-  if (output === undefined) return null;
-  return await at(`${prefix}output`, () => evaluate(output, scope));
+  return await at(`${prefix}output`, () => result(procedure.output, scope));
 }
 
 async function runSteps(
@@ -64,71 +62,47 @@ async function runStep(
   key: string,
   context: Context,
 ): Promise<unknown> {
-  const value = (expr: Expr, s = scope) => evaluate(expr, s);
   const { journal, secrets } = context.options;
   if ("op" in step) {
-    const recordKey = `${key}:${await digest(
-      JSON.stringify(value(step.args)),
-    )}`;
-    return await once(journal, recordKey, async () => {
+    const args = evaluate(step.args, scope);
+    const hash = await digest(JSON.stringify(args));
+    return await once(journal, `${key}:${hash}`, async () => {
       const op = context.options.ops[step.op];
       if (!op) throw new Error(`未実装の操作です: ${step.op}`);
-      const args = value(await withSecrets(step.args, secrets)) as Scope;
-      return await op(args, { workdir: context.options.workdir });
+      const resolved = await withSecrets(step.args, args, secrets) as Scope;
+      return await op(resolved, { workdir: context.options.workdir });
     });
   }
   if ("if" in step) {
-    const branch = boolean(value(step.if)) ? step.then : step.else ?? [];
+    const branch = boolean(evaluate(step.if, scope)) ? step.then : step.else;
     const inner = { ...scope };
-    await runSteps(branch, inner, `${key}.`, context);
-    return step.output === undefined ? null : value(step.output, inner);
-  } else if ("foreach" in step) {
-    const items = value(step.foreach);
-    if (!Array.isArray(items)) throw new Error("foreach が配列ではありません");
-    const keys = await itemKeys(key, items);
-    const outputs: unknown[] = [];
-    let next = 0;
-    let failed = false;
-    const worker = async () => {
-      while (next < items.length && !failed) {
-        const i = next++;
-        const inner = { ...scope, [step.as]: items[i] };
-        try {
-          await runSteps(step.steps, inner, keys[i], context);
-          outputs[i] = step.output === undefined
-            ? null
-            : value(step.output, inner);
-        } catch (error) {
-          failed = true;
-          throw error;
-        }
-      }
-    };
-    const workers = Array.from({ length: step.concurrency ?? 1 }, worker);
-    const rejected = (await Promise.allSettled(workers))
-      .find((r) => r.status === "rejected");
-    if (rejected) throw rejected.reason;
-    return outputs;
-  } else if ("while" in step) {
-    let state = value(step.state);
+    await runSteps(branch ?? [], inner, `${key}.`, context);
+    return result(step.output, inner);
+  }
+  if ("foreach" in step) return await forEach(step, scope, key, context);
+  if ("while" in step) {
+    let state = evaluate(step.state, scope);
     for (let i = 0;; i++) {
       const inner = { ...scope, [step.as]: state };
-      if (!boolean(value(step.while, inner))) return state;
+      if (!boolean(evaluate(step.while, inner))) return state;
       await runSteps(step.steps, inner, `${key}[${i}].`, context);
-      state = value(step.next, inner);
+      state = evaluate(step.next, inner);
     }
-  } else if ("wait" in step) {
-    const until = await once(
-      journal,
-      key,
-      () => Promise.resolve(deadline(step.wait, Temporal.Now.instant())),
+  }
+  if ("wait" in step) {
+    const now = Temporal.Now.instant();
+    await sleepUntil(
+      String(await once(journal, key, () => deadline(step.wait, now))),
     );
-    await sleepUntil(until as string);
-  } else if ("call" in step) {
+    return undefined;
+  }
+  if ("call" in step) {
     const fn = context.functions[step.call];
     if (!fn) throw new Error(`未定義の関数です: ${step.call}`);
-    return await call(fn, value(step.args ?? {}) as Scope, `${key}.`, context);
-  } else if ("try" in step) {
+    const args = evaluate(step.args ?? {}, scope) as Scope;
+    return await call(fn, args, `${key}.`, context);
+  }
+  if ("try" in step) {
     return await once(journal, key, async () => {
       const inner = { ...scope };
       try {
@@ -136,29 +110,72 @@ async function runStep(
       } catch (error) {
         return { ok: false, error: (error as Error).message };
       }
-      const output = step.output === undefined
-        ? null
-        : value(step.output, inner);
-      return { ok: true, value: output };
+      return { ok: true, value: result(step.output, inner) };
     });
-  } else {
-    throw new Error(String(value(step.fail)));
   }
+  throw new Error(String(evaluate(step.fail, scope)));
 }
 
-/** 引数の中の `{ "$secret": 名前 }` を保管庫の値に置き換える。 */
-async function withSecrets(value: Expr, secrets: Secrets): Promise<Expr> {
-  if (Array.isArray(value)) {
-    return await Promise.all(value.map((v) => withSecrets(v, secrets)));
-  }
-  if (value === null || typeof value !== "object") return value;
-  if ("$secret" in value) return await secrets(value.$secret as string);
-  const entries = await Promise.all(
-    Object.entries(value).map(async (
-      [k, v],
-    ) => [k, await withSecrets(v, secrets)]),
-  );
-  return Object.fromEntries(entries);
+/** 各回を concurrency 個まで同時に動かす。失敗したら新しい回は始めない。 */
+async function forEach(
+  step: Extract<Step, { foreach: unknown }>,
+  scope: Scope,
+  key: string,
+  context: Context,
+): Promise<unknown[]> {
+  const items = evaluate(step.foreach, scope);
+  if (!Array.isArray(items)) throw new Error("foreach が配列ではありません");
+  const keys = await itemKeys(key, items);
+  const outputs: unknown[] = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      const inner = { ...scope, [step.as]: items[i] };
+      try {
+        await runSteps(step.steps, inner, keys[i], context);
+      } catch (error) {
+        next = items.length;
+        throw error;
+      }
+      outputs[i] = result(step.output, inner);
+    }
+  };
+  const workers = Array.from({ length: step.concurrency ?? 1 }, worker);
+  const rejected = (await Promise.allSettled(workers))
+    .find((r) => r.status === "rejected");
+  if (rejected) throw rejected.reason;
+  return outputs;
+}
+
+function result(expr: Expr | undefined, scope: Scope): unknown {
+  return expr === undefined ? null : evaluate(expr, scope);
+}
+
+/**
+ * 評価済みの引数のうち、シナリオに `{ "$secret": 名前 }` と書いた場所だけを保管庫の値に
+ * 置き換える。データの中に紛れた `$secret` は置き換えない。
+ */
+async function withSecrets(
+  written: unknown,
+  value: unknown,
+  secrets: Secrets,
+): Promise<unknown> {
+  if (written === null || typeof written !== "object") return value;
+  if ("$secret" in written) return await secrets(String(written.$secret));
+  const keys = Object.keys(written);
+  if (keys[0]?.startsWith("$")) return value;
+  const entries = await Promise.all(keys.map(async (k) => [
+    k,
+    await withSecrets(
+      (written as Record<string, unknown>)[k],
+      (value as Record<string, unknown>)[k],
+      secrets,
+    ),
+  ]));
+  return Array.isArray(written)
+    ? entries.map(([, v]) => v)
+    : Object.fromEntries(entries);
 }
 
 /** foreach の各回の記録のキー。添字ではなく要素の中身で決める。 */
@@ -199,7 +216,7 @@ async function sleepUntil(time: string) {
 async function once(
   journal: Journal,
   key: string,
-  act: () => Promise<unknown>,
+  act: () => unknown,
 ): Promise<unknown> {
   const done = await journal.get(key);
   if (done) return done.output;

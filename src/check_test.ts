@@ -93,7 +93,10 @@ Deno.test("ブラウザは origins の中だけ、並列の foreach の中では
 });
 
 Deno.test("形の誤りは、意図したらしい形の誤りだけを場所付きで返す", () => {
-  const errors = (step: unknown) => parse({ name: "x", steps: [step] }).errors;
+  const errors = (step: unknown) => {
+    const result = parse({ name: "x", steps: [step] });
+    return "errors" in result ? result.errors : [];
+  };
   assertEquals(errors({ id: "a", op: "file.read", args: { pth: "a" } }), [
     "steps[0].args.path: 無効な入力: stringが期待されましたが、undefinedが入力されました",
     'steps[0].args: 認識されていないキー: "pth"',
