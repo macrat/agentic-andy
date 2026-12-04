@@ -138,6 +138,7 @@ const Question = z.discriminatedUnion("type", [
 /**
  * 操作ごとの引数と出力。データの送り先のうち、静的に決められるもの(MCP のサーバーと
  * ツール)は式にできない。ブラウザで開けるのは Scenario.origins の中だけ。
+ * effect は、2 回動かすと外に影響が残りうる操作。
  */
 export const ops = {
   "file.read": {
@@ -156,6 +157,7 @@ export const ops = {
       append: z.boolean().optional(),
     },
     output: "null",
+    effect: true,
   },
   "file.list": {
     args: { pattern: Expr.describe("作業フォルダからの glob") },
@@ -172,6 +174,7 @@ export const ops = {
       ),
     },
     output: "null",
+    effect: true,
   },
   "browser.read": {
     args: {
@@ -213,6 +216,7 @@ export const ops = {
       args: z.record(PlainKey, Expr, plainKeyError).optional(),
     },
     output: "ツールの結果",
+    effect: true,
   },
 };
 
