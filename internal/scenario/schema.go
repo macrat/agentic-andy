@@ -158,8 +158,7 @@ func Schema(catalog *op.Catalog) map[string]any {
 			obj{"type": "array", "items": ref("Json")},
 			obj{"type": "object", "propertyNames": obj{"pattern": "^[^$]"}, "additionalProperties": ref("Json")},
 		}, "description": "`$` で始まるキーを持たない JSON"},
-		"Secret": describe(strict(obj{"$secret": obj{"type": "string", "minLength": 1}}, "$secret"),
-			"保管庫の秘密情報の名前。値は入力先のオリジンで引く"),
+		"Secret": op.SecretSchema,
 	}
 	return s
 }
