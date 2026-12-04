@@ -66,7 +66,8 @@ const (
 	// Literal は書いたままの JSON。式は使えず、読み込むときに Schema で確かめる。
 	// 承認画面に出す送り先のように、実行せずに決まる必要があるものに使う。
 	Literal
-	// Fill は、値が式か `{"$secret": 名前}` のオブジェクト。秘密情報を渡せるのはここだけ。
+	// Fill は、`{"selector": 入力先, "value": 式か {"$secret": 名前}}` を入力する順に並べた配列。秘密情報を渡せるのはここだけ。
+	// 評価した値は FillFields で読む。
 	Fill
 )
 
@@ -136,10 +137,9 @@ func (s *Spec) CheckArgs(args map[string]any) error {
 			continue
 		}
 		if a.Kind == Fill {
-			fields, _ := v.(map[string]any)
-			for k, f := range fields {
-				if _, secret := f.(expr.Secret); !secret {
-					errs = append(errs, sch.Validate(f, diag.Pointer("", a.Name, k))...)
+			for i, f := range FillFields(v) {
+				if _, secret := f.Value.(expr.Secret); !secret {
+					errs = append(errs, sch.Validate(f.Value, diag.Pointer("", a.Name, i, "value"))...)
 				}
 			}
 			continue
@@ -226,6 +226,25 @@ func (c *Catalog) CheckSettings(settings map[string]json.RawMessage) diag.List {
 		errs = append(errs, sch.Validate(v, path)...)
 	}
 	return errs
+}
+
+// FillField は Fill の 1 つの組。
+type FillField struct {
+	Selector string
+	// Value は評価した値。秘密情報は expr.Secret のまま。
+	Value any
+}
+
+// FillFields は評価した Fill の引数を、書いた順に読む。
+func FillFields(v any) []FillField {
+	items, _ := v.([]any)
+	fields := make([]FillField, 0, len(items))
+	for _, item := range items {
+		m, _ := item.(map[string]any)
+		sel, _ := m["selector"].(string)
+		fields = append(fields, FillField{Selector: sel, Value: m["value"]})
+	}
+	return fields
 }
 
 // Call は 1 回の操作の呼び出し。

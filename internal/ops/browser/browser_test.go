@@ -123,6 +123,15 @@ func site(t *testing.T) (base, outside string, outsideHits *atomic.Int32) {
 	return srv.URL, out, outsideHits
 }
 
+// fill は、セレクタと値を交互に並べたものを、評価した Fill の引数にする。
+func fill(pairs ...any) []any {
+	var out []any
+	for i := 0; i < len(pairs); i += 2 {
+		out = append(out, map[string]any{"selector": pairs[i], "value": pairs[i+1]})
+	}
+	return out
+}
+
 type harness struct {
 	t   *testing.T
 	env *op.Env
@@ -187,10 +196,10 @@ func TestLoginReadDownload(t *testing.T) {
 	h := newHarness(t, base, workdir, t.TempDir(), store)
 
 	h.must("browser.open", map[string]any{"url": base + "/login"})
-	h.must("browser.click", map[string]any{"selector": "button", "fill": map[string]any{
-		"[name=id]": "me",
-		"[name=pw]": expr.Secret{Name: "pw"},
-	}})
+	h.must("browser.click", map[string]any{"selector": "button", "fill": fill(
+		"[name=id]", "me",
+		"[name=pw]", expr.Secret{Name: "pw"},
+	)})
 	if got := h.must("browser.read", map[string]any{"selector": "a.r", "attribute": "href", "all": true}); !reflect.DeepEqual(got, []any{"/detail/1", "/detail/2"}) {
 		t.Errorf("hrefs = %v", got)
 	}
@@ -225,7 +234,7 @@ func TestResume(t *testing.T) {
 	state := t.TempDir()
 	first := newHarness(t, base, t.TempDir(), state, nil)
 	first.must("browser.open", map[string]any{"url": base + "/login"})
-	first.must("browser.click", map[string]any{"selector": "button", "fill": map[string]any{"[name=id]": "me", "[name=pw]": "pw"}})
+	first.must("browser.click", map[string]any{"selector": "button", "fill": fill("[name=id]", "me", "[name=pw]", "pw")})
 	first.must("browser.open", map[string]any{"url": "/detail/1"})
 	if err := first.env.Close(); err != nil {
 		t.Fatal(err)
@@ -268,7 +277,7 @@ func TestWaitsUntilActionable(t *testing.T) {
 			h.must("browser.open", map[string]any{"url": base + "/never"})
 			args := map[string]any{"selector": c.sel}
 			if c.fill != "" {
-				args = map[string]any{"selector": "#nothing", "fill": map[string]any{c.fill: "x"}}
+				args = map[string]any{"selector": "#nothing", "fill": fill(c.fill, "x")}
 			}
 			h.fails("browser.click", args, c.want)
 		})
@@ -280,17 +289,17 @@ func TestFill(t *testing.T) {
 	base, _, _ := site(t)
 	h := newHarness(t, base, t.TempDir(), t.TempDir(), nil)
 	h.must("browser.open", map[string]any{"url": base + "/form"})
-	h.fails("browser.click", map[string]any{"selector": "#log", "fill": map[string]any{"#date": "tomorrow"}}, "入力した値になりませんでした")
-	h.must("browser.click", map[string]any{"selector": "#log", "fill": map[string]any{
-		"#text": "ab", "#date": "2026-12-04", "#area": "x\ny", "#edit": "e",
-	}})
+	h.fails("browser.click", map[string]any{"selector": "#log", "fill": fill("#date", "tomorrow")}, "入力した値になりませんでした")
+	h.must("browser.click", map[string]any{"selector": "#log", "fill": fill(
+		"#text", "ab", "#date", "2026-12-04", "#area", "x\ny", "#edit", "e",
+	)})
 	if got := h.must("browser.read", map[string]any{"selector": "#log"}); got != `["ab","2026-12-04","x\ny","e"]` {
 		t.Errorf("values = %v", got)
 	}
-	if got := h.must("browser.read", map[string]any{"selector": "#events"}); got != "date area area area date edit text" {
+	if got := h.must("browser.read", map[string]any{"selector": "#events"}); got != "date text date area area area edit" {
 		t.Errorf("events = %q", got)
 	}
-	h.must("browser.click", map[string]any{"selector": "#log", "fill": map[string]any{"#text": ""}})
+	h.must("browser.click", map[string]any{"selector": "#log", "fill": fill("#text", "")})
 	if got := h.must("browser.read", map[string]any{"selector": "#log"}); got != `["","2026-12-04","x\ny","e"]` {
 		t.Errorf("values = %v", got)
 	}
@@ -303,7 +312,7 @@ func TestSecretOnlyForItsOrigin(t *testing.T) {
 	store.Set(context.Background(), outside, "pw", "leaked")
 	h := newHarness(t, base, t.TempDir(), t.TempDir(), store)
 	h.must("browser.open", map[string]any{"url": base + "/login"})
-	_, err := h.call("browser.click", map[string]any{"selector": "button", "fill": map[string]any{"[name=pw]": expr.Secret{Name: "pw"}}})
+	_, err := h.call("browser.click", map[string]any{"selector": "button", "fill": fill("[name=pw]", expr.Secret{Name: "pw"})})
 	if !errors.Is(err, secrets.ErrNotFound) && (err == nil || !strings.Contains(err.Error(), secrets.ErrNotFound.Error())) {
 		t.Errorf("err = %v", err)
 	}
@@ -311,7 +320,7 @@ func TestSecretOnlyForItsOrigin(t *testing.T) {
 		t.Errorf("filled = %v", got)
 	}
 	h.must("browser.open", map[string]any{"url": "/disguised"})
-	_, err = h.call("browser.click", map[string]any{"selector": "button", "fill": map[string]any{"[name=pw]": expr.Secret{Name: "pw"}}})
+	_, err = h.call("browser.click", map[string]any{"selector": "button", "fill": fill("[name=pw]", expr.Secret{Name: "pw"})})
 	if err == nil || !strings.Contains(err.Error(), secrets.ErrNotFound.Error()) {
 		t.Errorf("disguised: err = %v", err)
 	}

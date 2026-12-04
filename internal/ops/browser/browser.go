@@ -8,11 +8,9 @@ import (
 	"context"
 	"errors"
 	"io"
-	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 
 	"github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/chromedp"
@@ -43,7 +41,7 @@ var Family = op.Family{
 			Args: []*op.Arg{
 				{Name: "selector", Schema: str, Description: "クリックする要素の CSS セレクタ。ただ 1 つの要素に一致すること"},
 				{Name: "fill", Kind: op.Fill, Optional: true, Schema: map[string]any{"type": "string"},
-					Description: "クリックの前に入力する、CSS セレクタと値の組。セレクタの名前の順に入力する。入力と送信を 1 つの操作として記録する。秘密情報は入力するページのオリジンで引く"},
+					Description: "クリックの前に、書いた順に入力する。selector は入力する欄の CSS セレクタ(ただ 1 つの要素に一致すること)。入力と送信を 1 つの操作として記録する。秘密情報は入力するページのオリジンで引く"},
 			},
 			Run: click,
 		},
@@ -101,10 +99,9 @@ func click(ctx context.Context, c *op.Call) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	fields, _ := c.Args["fill"].(map[string]any)
 	return nil, s.do(ctx, func(ctx context.Context) error {
-		for _, sel := range slices.Sorted(maps.Keys(fields)) {
-			if err := s.fill(ctx, c, sel, fields[sel]); err != nil {
+		for _, f := range op.FillFields(c.Args["fill"]) {
+			if err := s.fill(ctx, c, f.Selector, f.Value); err != nil {
 				return err
 			}
 		}

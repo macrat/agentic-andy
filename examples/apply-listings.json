@@ -27,14 +27,20 @@
             "op": "browser.click",
             "args": {
               "selector": "button[type=submit]",
-              "fill": {
-                "#user": {
-                  "$secret": "example_user"
+              "fill": [
+                {
+                  "selector": "#user",
+                  "value": {
+                    "$secret": "example_user"
+                  }
                 },
-                "#password": {
-                  "$secret": "example_password"
+                {
+                  "selector": "#password",
+                  "value": {
+                    "$secret": "example_password"
+                  }
                 }
-              }
+              ]
             }
           }
         ]
@@ -167,11 +173,14 @@
                         "op": "browser.click",
                         "args": {
                           "selector": "button.send",
-                          "fill": {
-                            "textarea[name=message]": {
-                              "$ref": "message"
+                          "fill": [
+                            {
+                              "selector": "textarea[name=message]",
+                              "value": {
+                                "$ref": "message"
+                              }
                             }
-                          }
+                          ]
                         }
                       },
                       {
