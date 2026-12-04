@@ -240,11 +240,13 @@ func summary(r store.Run) RunSummary {
 
 // TaskSummary はタスクの一覧の 1 行。
 type TaskSummary struct {
-	Name    string          `json:"name"`
-	Trigger json.RawMessage `json:"trigger,omitempty"`
-	Enabled bool            `json:"enabled"`
-	Next    *time.Time      `json:"next,omitempty"`
-	Last    *RunSummary     `json:"last,omitempty"`
+	Name string `json:"name"`
+	// Approved なら承認済みの版がある。なければ承認を待つ新しいタスク。
+	Approved bool            `json:"approved"`
+	Trigger  json.RawMessage `json:"trigger,omitempty"`
+	Enabled  bool            `json:"enabled"`
+	Next     *time.Time      `json:"next,omitempty"`
+	Last     *RunSummary     `json:"last,omitempty"`
 	// Pending なら、承認を待つ下書き(新しいタスクか変更)がある。
 	Pending bool `json:"pending"`
 }
@@ -294,7 +296,7 @@ func (s *Service) Tasks(ctx context.Context) ([]TaskSummary, error) {
 }
 
 func (s *Service) summarize(d store.Document) *TaskSummary {
-	row := &TaskSummary{Name: d.Name, Enabled: d.Enabled}
+	row := &TaskSummary{Name: d.Name, Approved: true, Enabled: d.Enabled}
 	rev, err := s.revision(d)
 	if err != nil {
 		s.log.Error("承認済みのタスクが読めません", "task", d.Name, "error", err)
