@@ -10,8 +10,6 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"path"
-	"path/filepath"
 	"sort"
 
 	"github.com/bmatcuk/doublestar/v4"
@@ -106,10 +104,8 @@ func readCSV(data []byte) (any, error) {
 func write(_ context.Context, c *op.Call) (any, error) {
 	p, content := c.String("path"), expr.Text(c.Args["content"])
 	root := c.Env.Workdir
-	if dir := path.Dir(filepath.ToSlash(p)); dir != "." {
-		if err := root.MkdirAll(dir, 0o755); err != nil {
-			return nil, err
-		}
+	if err := op.MkdirParent(root, p); err != nil {
+		return nil, err
 	}
 	if c.Args["append"] != true {
 		return nil, root.WriteFile(p, []byte(content), 0o644)
