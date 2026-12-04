@@ -45,6 +45,8 @@ type Arg struct {
 	Description string
 	// Schema は値の JSON Schema。Fill では各値(秘密情報を除く)の JSON Schema。
 	Schema map[string]any
+	// Check は Literal の値を、Schema では書けない決まりで読み込むときに確かめる。
+	Check func(v any) error
 
 	once     sync.Once
 	compiled *schema.Schema
@@ -209,13 +211,18 @@ func (c *Call) String(name string) string {
 }
 
 // Reveal は Fill の値を文字列にする。秘密情報なら、入力先のオリジンで保管庫から引く。
-// 引いた値は、操作のエラーメッセージから伏せる。
 func (c *Call) Reveal(ctx context.Context, value any, origin string) (string, error) {
 	s, ok := value.(expr.Secret)
 	if !ok {
 		return expr.Text(value), nil
 	}
-	v, err := c.Env.Secrets.Get(ctx, origin, s.Name)
+	return c.Secret(ctx, origin, s.Name)
+}
+
+// Secret は、送り先のオリジンに登録した秘密情報を保管庫から引く。
+// 引いた値は、操作のエラーメッセージから伏せる。
+func (c *Call) Secret(ctx context.Context, origin, name string) (string, error) {
+	v, err := c.Env.Secrets.Get(ctx, origin, name)
 	if err != nil {
 		return "", err
 	}
