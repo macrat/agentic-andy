@@ -22,10 +22,9 @@ import (
 	"github.com/macrat/agentic-andy/internal/service"
 )
 
-// IsLocalHost は host(ポートを除く)が手元を指すか。wails.localhost と wails は GUI の窓の中のページ。
+// IsLocalHost は host(ポートを除く)が手元を指すか。
 func IsLocalHost(host string) bool {
-	switch host {
-	case "localhost", "wails.localhost", "wails":
+	if host == "localhost" {
 		return true
 	}
 	ip := net.ParseIP(host)
