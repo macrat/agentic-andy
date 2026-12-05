@@ -3,13 +3,15 @@ package investigate
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io/fs"
+	"strings"
 )
 
 // Input は調査の材料。
 type Input struct {
 	Task string
-	Run  string
 	// Scenario と Params は、失敗した実行が始めたときのシナリオと引数の写し。
 	Scenario json.RawMessage
 	Params   json.RawMessage
@@ -54,4 +56,30 @@ type Report struct {
 	Action Action `json:"action"`
 	// Proposal は直したタスク({trigger?, scenario})。Action が Edit のときだけある。
 	Proposal json.RawMessage `json:"proposal,omitempty"`
+}
+
+// Validate は結果を確かめて整える。edit なら current(今の承認済みのタスク)があり、直したタスクが check を通ること。
+// edit でなければ直したタスクを捨てる。
+func (r *Report) Validate(current json.RawMessage, check func(task []byte) error) error {
+	r.Cause, r.Fix = strings.TrimSpace(r.Cause), strings.TrimSpace(r.Fix)
+	if r.Cause == "" || r.Fix == "" {
+		return errors.New("cause と fix を書いてください")
+	}
+	switch r.Action {
+	case Edit:
+		if current == nil {
+			return errors.New("タスクが消されているので edit にはできません。manual か retry にしてください")
+		}
+		if len(r.Proposal) == 0 || string(r.Proposal) == "null" {
+			return errors.New("edit なら proposal に直したタスク全体を入れてください")
+		}
+		if err := check(r.Proposal); err != nil {
+			return fmt.Errorf("直したタスクに誤りがあります(位置はタスクの JSON の中): %w", err)
+		}
+	case Retry, Manual:
+		r.Proposal = nil
+	default:
+		return errors.New("action は edit・retry・manual のどれか")
+	}
+	return nil
 }

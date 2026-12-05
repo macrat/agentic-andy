@@ -53,9 +53,9 @@ type Options struct {
 	Sleep func(ctx context.Context, until time.Time) error
 	// Investigate は失敗した実行を調べる。nil なら調べない。
 	Investigate func(ctx context.Context, in investigate.Input) (investigate.Report, error)
-	// OnInvestigated は調査が終わったことを受け取る(コーディネーターがユーザーに直すかを聞く)。
-	// 同じ失敗を前に調べていて結果を使い回したとき(RepeatOf がある)にも呼ぶ。nil なら知らせない。
-	OnInvestigated func(ctx context.Context, v Investigation)
+	// Announce は終わった調査を、コーディネーターとの会話に足す発言(利用者に直すかを聞くもの)にする。
+	// 同じ失敗を前に調べていて結果を使い回したとき(RepeatOf がある)にも呼ぶ。nil なら会話に足さない。
+	Announce func(v Investigation) (json.RawMessage, error)
 }
 
 // retention は保持期間の設定の節。
@@ -108,8 +108,8 @@ type Service struct {
 	sleep   func(ctx context.Context, until time.Time) error
 	cron    *cron.Cron
 
-	investigator   func(ctx context.Context, in investigate.Input) (investigate.Report, error)
-	onInvestigated func(ctx context.Context, v Investigation)
+	investigator func(ctx context.Context, in investigate.Input) (investigate.Report, error)
+	announcer    func(v Investigation) (json.RawMessage, error)
 	// investigations は動いている調査の数を maxInvestigations までに抑える。
 	investigations chan struct{}
 
@@ -169,7 +169,7 @@ func Open(opts Options) (*Service, error) {
 		sleep:   opts.Sleep,
 
 		investigator:   opts.Investigate,
-		onInvestigated: opts.OnInvestigated,
+		announcer:      opts.Announce,
 		investigations: make(chan struct{}, maxInvestigations),
 		cron:           cron.New(cron.WithParser(scenario.CronParser)),
 		ctx:            ctx,
@@ -772,7 +772,7 @@ func (s *Service) execute(ctx context.Context, r store.Run) (any, map[string]str
 	}
 	output, err := run.Run(ctx, params)
 	var pages map[string]string
-	if err != nil && ctx.Err() == nil {
+	if err != nil && ctx.Err() == nil && s.needsEvidence(ctx, r, err) {
 		pages = env.Inspect(ctx)
 	}
 	return output, pages, err

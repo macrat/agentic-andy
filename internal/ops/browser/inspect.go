@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/chromedp/cdproto/dom"
 	"github.com/chromedp/chromedp"
@@ -14,20 +15,18 @@ import (
 // maxAttr は、書き出す属性の値の長さの上限。data: URL などの長い値で HTML が埋まらないようにする。
 const maxAttr = 200
 
-// Inspect は、開いているページの URL・タイトルと、セレクタを考える材料になるよう整えた HTML を書き出す。
+// inspectTimeout は、ページの様子を書き出すのを待つ長さ。失敗した実行の終わりを長く待たせない。
+var inspectTimeout = 10 * time.Second
+
+// Inspect は、開いているページの URL と、セレクタを考える材料になるよう整えた HTML を書き出す。
 func (s *session) Inspect(ctx context.Context) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, loadTimeout)
+	ctx, cancel := context.WithTimeout(ctx, inspectTimeout)
 	defer cancel()
-	tab, cancelTab := context.WithCancel(s.ctx)
+	tab, cancelTab := s.tab(ctx)
 	defer cancelTab()
-	defer context.AfterFunc(ctx, cancelTab)()
 	u, err := chromedp.Run(tab, chromedp.Location())
-	if err != nil {
-		return "", err
-	}
-	title, err := chromedp.Run(tab, chromedp.Title())
 	if err != nil {
 		return "", err
 	}
@@ -43,7 +42,7 @@ func (s *session) Inspect(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("URL: %s\nタイトル: %s\nHTML:\n%s", u, title, cleaned), nil
+	return fmt.Sprintf("URL: %s\nHTML:\n%s", u, cleaned), nil
 }
 
 // cleanHTML は、ページの構造と文章とセレクタに使える属性だけを残す。

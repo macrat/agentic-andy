@@ -200,14 +200,23 @@ func (s *session) Close() error {
 	return err
 }
 
+// tab は、ctx が切れると切れるタブのコンテキストを返す。終わったら cancel を呼ぶ。
+func (s *session) tab(ctx context.Context) (tab context.Context, cancel func()) {
+	tab, cancelTab := context.WithCancel(s.ctx)
+	stop := context.AfterFunc(ctx, cancelTab)
+	return tab, func() {
+		stop()
+		cancelTab()
+	}
+}
+
 // do は操作を 1 つずつ動かし、終わったら開いている URL と Cookie を保存する。
 // 操作の途中で origins の外へ移ろうとしたら、操作が終わっていてもエラーにする。
 func (s *session) do(ctx context.Context, f func(ctx context.Context) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tab, cancel := context.WithCancel(s.ctx)
+	tab, cancel := s.tab(ctx)
 	defer cancel()
-	defer context.AfterFunc(ctx, cancel)()
 	err := s.settle(tab)
 	if err == nil {
 		err = f(tab)

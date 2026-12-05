@@ -53,149 +53,69 @@ cause と fix は、プログラムを書かない人が読んで分かる日本
 func (i Investigator) Run(ctx context.Context, in Input) (Report, error) {
 	var report *Report
 	agent := llm.Agent{Settings: in.Settings, Secrets: i.Secrets}
+	nothing := llm.Object([]any{}, map[string]any{})
+	paging := func(name string) map[string]any {
+		return llm.Object([]any{name}, map[string]any{
+			name:     map[string]any{"type": "string"},
+			"offset": map[string]any{"type": "integer", "minimum": 0},
+		})
+	}
 	tools := []llm.Tool{
-		{
-			Name:        "report",
-			Description: "調べた結果を渡す。最後に 1 度だけ呼ぶ。誤りがあれば理由を返すので、直してもう一度呼ぶ",
-			Schema: map[string]any{
-				"type": "object", "required": []any{"cause", "fix", "action"},
-				"properties": map[string]any{
-					"cause":    map[string]any{"type": "string", "description": "失敗の原因"},
-					"fix":      map[string]any{"type": "string", "description": "直し方"},
-					"action":   map[string]any{"enum": []any{string(Edit), string(Retry), string(Manual)}},
-					"proposal": map[string]any{"type": "object", "description": "action が edit のときだけ、直したタスク全体"},
-				},
-			},
-			Run: func(ctx context.Context, args json.RawMessage) (any, error) {
-				r, err := i.accept(in, args)
-				if err != nil {
+		llm.NewTool("report", "調べた結果を渡す。最後に 1 度だけ呼ぶ。誤りがあれば理由を返すので、直してもう一度呼ぶ",
+			llm.Object([]any{"cause", "fix", "action"}, map[string]any{
+				"cause":    map[string]any{"type": "string", "description": "失敗の原因"},
+				"fix":      map[string]any{"type": "string", "description": "直し方"},
+				"action":   map[string]any{"enum": []any{string(Edit), string(Retry), string(Manual)}},
+				"proposal": map[string]any{"type": "object", "description": "action が edit のときだけ、直したタスク全体"},
+			}),
+			func(ctx context.Context, r Report) (any, error) {
+				if err := r.Validate(in.Current, in.Check); err != nil {
 					return nil, err
 				}
 				report = &r
 				return "受け取りました。これで調査は終わりです。", nil
-			},
-		},
-		{
-			Name:        "read_schema",
-			Description: "タスクの JSON Schema を読む。直したタスクを書く前に読む",
-			Schema:      map[string]any{"type": "object", "properties": map[string]any{}},
-			Run: func(ctx context.Context, args json.RawMessage) (any, error) {
-				return in.Schema, nil
-			},
-		},
-		{
-			Name:        "read_page",
-			Description: fmt.Sprintf("失敗したときに開いていたもの(name)の様子を、offset 文字目から %d 文字読む", chunk),
-			Schema:      pagingSchema("name"),
-			Run: func(ctx context.Context, args json.RawMessage) (any, error) {
-				name, offset, err := paging(args, "name")
-				if err != nil {
-					return nil, err
-				}
-				page, ok := in.Pages[name]
+			}),
+		llm.NewTool("read_schema", "タスクの JSON Schema を読む。直したタスクを書く前に読む", nothing,
+			func(ctx context.Context, _ struct{}) (any, error) { return in.Schema, nil }),
+		llm.NewTool("read_page", fmt.Sprintf("失敗したときに開いていたもの(name)の様子を、offset 文字目から %d 文字読む", chunk), paging("name"),
+			func(ctx context.Context, p struct {
+				Name   string
+				Offset int
+			}) (any, error) {
+				page, ok := in.Pages[p.Name]
 				if !ok {
-					return nil, fmt.Errorf("%s はありません。あるのは %s です", name, strings.Join(slices.Sorted(maps.Keys(in.Pages)), ", "))
+					return nil, fmt.Errorf("%s はありません。あるのは %s です", p.Name, strings.Join(slices.Sorted(maps.Keys(in.Pages)), ", "))
 				}
-				return slice(page, offset), nil
-			},
-		},
-		{
-			Name:        "list_files",
-			Description: "実行の作業フォルダのファイルを、パスと大きさ(バイト)で並べる",
-			Schema:      map[string]any{"type": "object", "properties": map[string]any{}},
-			Run: func(ctx context.Context, args json.RawMessage) (any, error) {
-				return listFiles(in.Files)
-			},
-		},
-		{
-			Name:        "read_file",
-			Description: fmt.Sprintf("実行の作業フォルダのファイル(path)を、文章として offset 文字目から %d 文字読む", chunk),
-			Schema:      pagingSchema("path"),
-			Run: func(ctx context.Context, args json.RawMessage) (any, error) {
-				name, offset, err := paging(args, "path")
-				if err != nil {
-					return nil, err
-				}
-				return readFile(in.Files, name, offset)
-			},
-		},
-		{
-			Name:        "read_journal",
-			Description: fmt.Sprintf("記録の key の値(JSON)を、offset 文字目から %d 文字読む", chunk),
-			Schema:      pagingSchema("key"),
-			Run: func(ctx context.Context, args json.RawMessage) (any, error) {
-				key, offset, err := paging(args, "key")
-				if err != nil {
-					return nil, err
-				}
-				v, ok := in.Journal[key]
+				return slice(page, p.Offset), nil
+			}),
+		llm.NewTool("list_files", "実行の作業フォルダのファイルを、パスと大きさ(バイト)で並べる", nothing,
+			func(ctx context.Context, _ struct{}) (any, error) { return listFiles(in.Files) }),
+		llm.NewTool("read_file", fmt.Sprintf("実行の作業フォルダのファイル(path)を、文章として offset 文字目から %d 文字読む", chunk), paging("path"),
+			func(ctx context.Context, p struct {
+				Path   string
+				Offset int
+			}) (any, error) {
+				return readFile(in.Files, p.Path, p.Offset)
+			}),
+		llm.NewTool("read_journal", fmt.Sprintf("記録の key の値(JSON)を、offset 文字目から %d 文字読む", chunk), paging("key"),
+			func(ctx context.Context, p struct {
+				Key    string
+				Offset int
+			}) (any, error) {
+				v, ok := in.Journal[p.Key]
 				if !ok {
-					return nil, fmt.Errorf("記録に %s はありません", key)
+					return nil, fmt.Errorf("記録に %s はありません", p.Key)
 				}
-				return slice(string(v), offset), nil
-			},
-		},
+				return slice(string(v), p.Offset), nil
+			}),
 	}
-	_, err := agent.Run(ctx, system, []llm.Turn{{Role: llm.User, Text: material(in)}}, tools)
-	if err != nil {
+	if _, err := agent.Run(ctx, system, []llm.Turn{{Role: llm.User, Text: material(in)}}, tools); err != nil {
 		return Report{}, err
 	}
 	if report == nil {
 		return Report{}, errors.New("調査係が結果を渡さずに終わりました")
 	}
 	return *report, nil
-}
-
-// accept は report の引数を読んで確かめる。
-func (i Investigator) accept(in Input, args json.RawMessage) (Report, error) {
-	var r Report
-	if err := json.Unmarshal(args, &r); err != nil {
-		return r, fmt.Errorf("引数が読めません: %w", err)
-	}
-	r.Cause, r.Fix = strings.TrimSpace(r.Cause), strings.TrimSpace(r.Fix)
-	if r.Cause == "" || r.Fix == "" {
-		return r, errors.New("cause と fix を書いてください")
-	}
-	switch r.Action {
-	case Edit:
-		if in.Current == nil {
-			return r, errors.New("タスクが消されているので edit にはできません。manual か retry にしてください")
-		}
-		if len(r.Proposal) == 0 || string(r.Proposal) == "null" {
-			return r, errors.New("edit なら proposal に直したタスク全体を入れてください")
-		}
-		if err := in.Check(r.Proposal); err != nil {
-			return r, fmt.Errorf("直したタスクに誤りがあります(位置はタスクの JSON の中): %w", err)
-		}
-	case Retry, Manual:
-		r.Proposal = nil
-	default:
-		return r, errors.New("action は edit・retry・manual のどれか")
-	}
-	return r, nil
-}
-
-func pagingSchema(name string) map[string]any {
-	return map[string]any{
-		"type": "object", "required": []any{name},
-		"properties": map[string]any{
-			name:     map[string]any{"type": "string"},
-			"offset": map[string]any{"type": "integer", "minimum": 0},
-		},
-	}
-}
-
-func paging(args json.RawMessage, name string) (string, int, error) {
-	var v map[string]any
-	if err := json.Unmarshal(args, &v); err != nil {
-		return "", 0, fmt.Errorf("引数が読めません: %w", err)
-	}
-	s, _ := v[name].(string)
-	offset, _ := v["offset"].(float64)
-	if offset < 0 {
-		return "", 0, errors.New("offset は 0 以上")
-	}
-	return s, int(offset), nil
 }
 
 // slice は text の offset 文字目から chunk 文字を、続きがあればその位置を添えて返す。
@@ -231,10 +151,9 @@ func material(in Input) string {
 	section("エラー", indent(in.Error))
 	section("実行したシナリオ", indent(in.Scenario))
 	section("引数", indent(in.Params))
-	switch {
-	case in.Current == nil:
+	if in.Current == nil {
 		section("今の承認済みのタスク", "消されています。直したタスクは出せません。")
-	default:
+	} else {
 		section("今の承認済みのタスク(直すときはこれを元にする)", indent(in.Current))
 	}
 	var journal strings.Builder

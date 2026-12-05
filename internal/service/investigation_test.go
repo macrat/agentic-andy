@@ -56,8 +56,9 @@ func (f *failing) open(investigator func(context.Context, investigate.Input) (in
 	s, err := Open(Options{Dir: f.dir, TempDir: f.tmp, Secrets: &secrets.Memory{}, Families: []op.Family{failingFamily},
 		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Investigate: investigator,
-		OnInvestigated: func(ctx context.Context, v Investigation) {
+		Announce: func(v Investigation) (json.RawMessage, error) {
 			f.notified <- v
+			return json.Marshal(v.Run)
 		}})
 	if err != nil {
 		f.t.Fatal(err)
@@ -107,7 +108,7 @@ func TestFailedRunIsInvestigatedAndFixed(t *testing.T) {
 	if v.Run != id || v.Task != "a" || v.State != store.InvestigationDone || v.Cause != "原因" || v.Action != investigate.Edit || v.RepeatOf != "" {
 		t.Fatalf("investigation = %+v", v)
 	}
-	if got.Task != "a" || got.Run != id || !strings.Contains(string(got.Error), "見つかりません") ||
+	if got.Task != "a" || !strings.Contains(string(got.Error), "見つかりません") ||
 		!strings.Contains(string(got.Error), `"/steps/0"`) || got.Current == nil || got.Schema == nil || len(got.Events) == 0 || got.Files == nil {
 		t.Errorf("input = %+v", got)
 	}
@@ -122,13 +123,17 @@ func TestFailedRunIsInvestigatedAndFixed(t *testing.T) {
 		t.Errorf("repeat = %+v, calls = %d", v, calls.Load())
 	}
 
-	rev, err := f.s.ApplyFix(ctx, again)
+	task, rev, err := f.s.ApplyFix(ctx, again)
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := f.s.Task(ctx, "a")
-	if err != nil || task.Draft == nil || task.Draft.Version != rev.Version {
-		t.Fatalf("Task = %+v, %v", task, err)
+	detail, err := f.s.Task(ctx, "a")
+	if err != nil || task != "a" || detail.Draft == nil || detail.Draft.Version != rev.Version {
+		t.Fatalf("Task = %s, %+v, %v", task, detail, err)
+	}
+	// 知らせは会話に足してある
+	if chat, err := f.s.Chat(ctx); err != nil || len(chat) != 2 || string(chat[1]) != `"`+again+`"` {
+		t.Errorf("Chat = %s, %v", chat, err)
 	}
 }
 
@@ -148,7 +153,7 @@ func TestInvestigationFailureCanBeRetried(t *testing.T) {
 	if v.State != store.InvestigationFailed || v.Error != "LLM の設定がありません" {
 		t.Fatalf("investigation = %+v", v)
 	}
-	if _, err := f.s.ApplyFix(ctx, id); !errors.Is(err, ErrConflict) {
+	if _, _, err := f.s.ApplyFix(ctx, id); !errors.Is(err, ErrConflict) {
 		t.Errorf("ApplyFix without proposal: %v", err)
 	}
 	fail.Store(false)

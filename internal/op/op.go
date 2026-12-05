@@ -380,27 +380,27 @@ type Inspector interface {
 // この実行で引いた秘密情報は伏せる。書き出せなかったものは、その理由を書く。
 func (env *Env) Inspect(ctx context.Context) map[string]string {
 	env.mu.Lock()
-	var inspectors []string
+	inspectors := map[string]*session{}
 	for key, s := range env.sessions {
 		if _, ok := s.value.(Inspector); ok {
-			inspectors = append(inspectors, key)
+			inspectors[key] = s
 		}
 	}
 	env.mu.Unlock()
 	out := map[string]string{}
-	for _, key := range inspectors {
-		env.mu.Lock()
-		s := env.sessions[key]
-		env.mu.Unlock()
+	for key, s := range inspectors {
 		s.mu.Lock()
 		text, err := s.value.(Inspector).Inspect(ctx)
 		s.mu.Unlock()
 		if err != nil {
 			text = "書き出せませんでした: " + err.Error()
 		}
-		env.mu.Lock()
+		out[key] = text
+	}
+	env.mu.Lock()
+	defer env.mu.Unlock()
+	for key, text := range out {
 		out[key] = env.redact(text)
-		env.mu.Unlock()
 	}
 	return out
 }

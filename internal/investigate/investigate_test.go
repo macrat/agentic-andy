@@ -18,7 +18,6 @@ import (
 func input() Input {
 	return Input{
 		Task:     "apply",
-		Run:      "r1",
 		Scenario: json.RawMessage(`{"steps":[{"id":"go","op":"browser.click","args":{"selector":"#old"}}]}`),
 		Params:   json.RawMessage(`{}`),
 		Error:    json.RawMessage(`{"path":"/steps/0","message":"#old がありません"}`),

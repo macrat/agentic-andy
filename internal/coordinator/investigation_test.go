@@ -49,25 +49,18 @@ func TestFailureIsInvestigatedAndFixedThroughChat(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	keyring := &secrets.Memory{}
-	var coord *Coordinator
-	ready := make(chan struct{})
-	notified := make(chan error, 1)
 	svc, err := service.Open(service.Options{
 		Dir: t.TempDir(), TempDir: t.TempDir(), Secrets: keyring,
 		Families:    []op.Family{file.Family, llm.Family},
 		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Investigate: investigate.Investigator{Secrets: keyring}.Run,
-		OnInvestigated: func(ctx context.Context, v service.Investigation) {
-			<-ready
-			notified <- coord.Investigated(ctx, v)
-		},
+		Announce:    Announcement,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { svc.Close() })
-	coord = New(svc, keyring)
-	close(ready)
+	coord := New(svc, keyring)
 	settings, _ := json.Marshal(map[string]any{
 		"model":     "fake/m",
 		"providers": map[string]any{"fake": map[string]any{"type": "openai", "baseURL": srv.URL + "/v1"}},
@@ -85,18 +78,14 @@ func TestFailureIsInvestigatedAndFixedThroughChat(t *testing.T) {
 	if runID, err = svc.Start(ctx, "copy", nil); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case err := <-notified:
-		if err != nil {
+	var messages []Message
+	for deadline := time.Now().Add(10 * time.Second); len(messages) == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("調査の知らせが来ません")
+		}
+		if messages, err = coord.Messages(ctx); err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("調査の知らせが来ません")
-	}
-
-	messages, err := coord.Messages(ctx)
-	if err != nil || len(messages) != 1 {
-		t.Fatalf("Messages = %+v, %v", messages, err)
 	}
 	m := messages[0]
 	if m.Role != llm.Assistant || !strings.Contains(m.Text, "読むファイルがありません") || !strings.Contains(m.Text, "「直して」") ||

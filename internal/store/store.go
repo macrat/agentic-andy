@@ -103,7 +103,6 @@ var migrations = []string{
 	);`,
 	`CREATE TABLE investigations (
 		run_id TEXT PRIMARY KEY REFERENCES runs (id) ON DELETE CASCADE,
-		task TEXT NOT NULL,
 		key TEXT NOT NULL,
 		state TEXT NOT NULL,
 		evidence TEXT NOT NULL,

@@ -121,24 +121,15 @@ func start(c config, log *slog.Logger) (*server, error) {
 		return nil, err
 	}
 	keyring := secrets.Keyring{}
-	// コーディネーターはサービスを使うのでサービスの後に作る。それまでに終わった調査の知らせは、作るまで待たせる。
-	var coord *coordinator.Coordinator
-	ready := make(chan struct{})
 	svc, err := service.Open(service.Options{Dir: c.dir, Secrets: keyring, Families: ops.Families, Logger: log,
 		Investigate: investigate.Investigator{Secrets: keyring}.Run,
-		OnInvestigated: func(ctx context.Context, v service.Investigation) {
-			<-ready
-			if err := coord.Investigated(ctx, v); err != nil {
-				log.Error("調査の結果をチャットに書けません", "run", v.Run, "error", err)
-			}
-		},
+		Announce:    coordinator.Announcement,
 	})
 	if err != nil {
 		l.Close()
 		return nil, err
 	}
-	coord = coordinator.New(svc, keyring)
-	close(ready)
+	coord := coordinator.New(svc, keyring)
 	mux := http.NewServeMux()
 	mux.Handle("/api/", api.New(svc, coord, log))
 	mux.Handle("/", http.FileServerFS(frontend.Files))

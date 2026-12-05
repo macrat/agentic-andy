@@ -1,19 +1,20 @@
 package coordinator
 
 import (
-	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/macrat/agentic-andy/internal/investigate"
+	"github.com/macrat/agentic-andy/internal/ops/llm"
 	"github.com/macrat/agentic-andy/internal/service"
 	"github.com/macrat/agentic-andy/internal/store"
 )
 
-// Investigated は、失敗した実行の調査の結果を、どうするかを聞く発言として、実行のカードを添えて会話に足す。
-// service.Options.OnInvestigated から呼ぶ。
-func (c *Coordinator) Investigated(ctx context.Context, v service.Investigation) error {
-	return c.Post(ctx, investigationText(v), []Ref{{Kind: KindRun, ID: v.Run}})
+// Announcement は、失敗した実行の調査の結果を、どうするかを聞くコーディネーターの発言にする。実行のカードを添える。
+// service.Options.Announce に渡す。
+func Announcement(v service.Investigation) (json.RawMessage, error) {
+	return json.Marshal(Message{Role: llm.Assistant, Text: investigationText(v), Refs: []Ref{{Kind: KindRun, ID: v.Run}}})
 }
 
 func investigationText(v service.Investigation) string {

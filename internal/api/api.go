@@ -165,7 +165,7 @@ func New(s *service.Service, c *coordinator.Coordinator, log *slog.Logger) http.
 		return noContent(w, s.Reinvestigate(r.Context(), r.PathValue("id")))
 	})
 	route("POST /api/runs/{id}/investigation/fix", func(w http.ResponseWriter, r *http.Request) error {
-		v, err := s.ApplyFix(r.Context(), r.PathValue("id"))
+		_, v, err := s.ApplyFix(r.Context(), r.PathValue("id"))
 		return ok(w, v, err)
 	})
 	route("POST /api/runs/{id}/resume", func(w http.ResponseWriter, r *http.Request) error {

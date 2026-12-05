@@ -359,7 +359,7 @@ func TestInspectWritesCleanedPage(t *testing.T) {
 	)})
 	pages := h.env.Inspect(context.Background())
 	page := pages["browser"]
-	for _, want := range []string{"URL: " + base + "/disguised", "タイトル: t", `<input name="pw" type="password"/>`, "<button>login</button>"} {
+	for _, want := range []string{"URL: " + base + "/disguised", "<title>t</title>", `<input name="pw" type="password"/>`, "<button>login</button>"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("missing %q in\n%s", want, page)
 		}
