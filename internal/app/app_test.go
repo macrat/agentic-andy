@@ -463,7 +463,7 @@ func callTool(t *testing.T, tools []*agent.Tool, name string, args any) (string,
 }
 
 // コーディネーターと調査セッションのツールは同じで、調査セッションは承認が要る操作だけを断る。
-func TestInvestigatorRefusesOnlyWhatNeedsApproval(t *testing.T) {
+func TestInvestigatorRefusesApprovalsAndTaskChanges(t *testing.T) {
 	a, _ := openApp(t)
 	names := func(ts []*agent.Tool) []string {
 		var out []string
@@ -494,21 +494,17 @@ func TestInvestigatorRefusesOnlyWhatNeedsApproval(t *testing.T) {
 	refused("add_task", sp)
 	refused("delete_task", map[string]any{"id": id})
 	refused("set_task_enabled", map[string]any{"id": id, "enabled": false})
-	changed := spec(`[{"id": "a", "op": "store.set", "args": {"key": "a"}, "with": {"value": "1"}}, {"id": "b", "op": "artifact.save", "args": {"name": "x", "content": "y"}}]`)
-	refused("update_task", UpdateTaskArgs{ID: id, TaskSpec: changed})
+	same := spec(`[{"id": "a", "op": "store.set", "args": {"key": "a"}, "with": {"value": "2"}}]`)
+	refused("update_task", UpdateTaskArgs{ID: id, TaskSpec: same})
 	if v, _ := a.TaskView(id); v.Pending != nil || v.ActiveVersion != 1 {
 		t.Fatalf("断った変更が残っている: %+v", v)
 	}
 
-	same := spec(`[{"id": "a", "op": "store.set", "args": {"key": "a"}, "with": {"value": "2"}}]`)
-	if _, err := callTool(t, inv, "update_task", UpdateTaskArgs{ID: id, TaskSpec: same}); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := callTool(t, inv, "set_task_enabled", map[string]any{"id": id, "enabled": true}); err != nil {
 		t.Fatal(err)
 	}
-	if v, _ := a.TaskView(id); v.ActiveVersion != 2 || v.Pending != nil {
-		t.Fatalf("承認の要らない変更ができない: %+v", v)
+	if v, _ := a.TaskView(id); !v.Enabled {
+		t.Fatalf("有効にできない: %+v", v)
 	}
 }
 

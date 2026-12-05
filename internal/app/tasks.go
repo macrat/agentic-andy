@@ -125,11 +125,6 @@ type SaveResult struct {
 // SaveTask はタスクを作る(id が空のとき)か変える。人が書いたものはすぐ有効になる。
 // AI が登録したもの・インポートしたものと、AI の変更で読むもの・送り先と送るデータの組み合わせが変わったものは承認を待つ。
 func (a *App) SaveTask(author, id string, spec TaskSpec) (*SaveResult, error) {
-	return a.saveTask(author, id, spec, true)
-}
-
-// saveTask は SaveTask の中身。mayAsk が偽なら、承認が要る保存を errRefused で断る(何も変えない)。
-func (a *App) saveTask(author, id string, spec TaskSpec, mayAsk bool) (*SaveResult, error) {
 	if strings.TrimSpace(spec.Title) == "" {
 		return nil, errors.New("タイトルが空です")
 	}
@@ -156,9 +151,6 @@ func (a *App) saveTask(author, id string, spec TaskSpec, mayAsk bool) (*SaveResu
 			}
 			pending = err != nil || cur.Signature != v.Signature
 		}
-	}
-	if pending && !mayAsk {
-		return nil, errRefused
 	}
 	if pending {
 		v.Status = store.VersionPending

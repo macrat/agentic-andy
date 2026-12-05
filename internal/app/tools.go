@@ -49,10 +49,10 @@ type (
 	}
 )
 
-// errRefused は、調査セッションが承認の要る操作を求めたときの誤り。
-var errRefused = errors.New("調査セッションでは、利用者の承認が要る操作はできません")
+// errRefused は、調査セッションが承認の要る操作かタスクの変更を求めたときの誤り。
+var errRefused = errors.New("調査セッションでは、利用者の承認が要る操作とタスクの変更はできません")
 
-// tools はコーディネーターと調査セッションのツール。調査セッションは同じツールを持つが、承認が要る操作は断る。
+// tools はコーディネーターと調査セッションのツール。調査セッションは同じツールを持つが、承認が要る操作とタスクの変更は断る。
 func (a *App) tools(r role) []*agent.Tool {
 	mayAsk := r != roleInvestigator
 	// scenarioTool はシナリオを受け取るツールに、シナリオの書き方を添える。
@@ -84,7 +84,10 @@ func (a *App) tools(r role) []*agent.Tool {
 			})),
 		scenarioTool(agent.NewTool("update_task", "タスクを変える。id のタスクを、渡した内容に置き換える(項目はすべて渡す)。シナリオに誤りがあれば誤りを返す。読むもの・送り先と送るデータの組み合わせが変わるときは、利用者の承認を待つ。",
 			func(ctx context.Context, in UpdateTaskArgs) (string, error) {
-				res, err := a.saveTask(AuthorAI, in.ID, in.TaskSpec, mayAsk)
+				if !mayAsk {
+					return "", errRefused
+				}
+				res, err := a.SaveTask(AuthorAI, in.ID, in.TaskSpec)
 				if err != nil {
 					return "", err
 				}
