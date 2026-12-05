@@ -111,9 +111,5 @@ func (s *Service) SetSchedulerPaused(ctx context.Context, paused bool) error {
 
 // startAutomatic は、日時で起動する承認済みのタスクを動かし始める。
 func (s *Service) startAutomatic(name string, params map[string]any) (string, error) {
-	d, err := s.store.Document(s.ctx, store.Tasks, name)
-	if err != nil {
-		return "", err
-	}
-	return s.startRun(s.ctx, d, params, automatic)
+	return s.startTask(s.ctx, name, params, automatic)
 }

@@ -55,8 +55,8 @@ type Options struct {
 	// Announce は終わった調査を、コーディネーターとの会話に足す発言(利用者に直すかを聞くもの)にする。
 	// 同じ失敗を前に調べていて結果を使い回したとき(RepeatOf がある)にも呼ぶ。nil なら会話に足さない。
 	Announce func(v Investigation) (json.RawMessage, error)
-	// Report は、自動の起動で始めて終わり切った実行を、結果を知らせるコーディネーターの発言にする。nil なら会話に足さない。
-	Report func(r RunSummary) (json.RawMessage, error)
+	// Report は、自動の起動で始めたタスク task の実行 run が終わり切ったことを、結果を知らせるコーディネーターの発言にする。nil なら会話に足さない。
+	Report func(task, run string) (json.RawMessage, error)
 	// Notify は、利用者に知らせたいこと(失敗と承認待ち)を OS の通知などで知らせる。待たずに返す。nil なら知らせない。
 	Notify func(n Notice)
 }
@@ -94,7 +94,7 @@ type Service struct {
 	schema  map[string]any
 	log     *slog.Logger
 	sleep   func(ctx context.Context, until time.Time) error
-	report  func(r RunSummary) (json.RawMessage, error)
+	report  func(task, run string) (json.RawMessage, error)
 	notify  func(n Notice)
 	// slots は動いている実行の数を MaxRuns までに抑える。動かす間は 1 つ入れ、待つステップの間は空ける。
 	slots chan struct{}

@@ -52,11 +52,7 @@ func (s *Service) Probe(ctx context.Context, name string, raw []byte, params map
 	}()
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	if err := s.acquire(ctx); err != nil {
-		return out, err
-	}
 	output, pages, err := s.execute(ctx, r, true)
-	s.release()
 	out.Pages = pages
 	if err != nil {
 		re := runError(err)

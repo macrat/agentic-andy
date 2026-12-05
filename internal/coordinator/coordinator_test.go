@@ -196,7 +196,7 @@ func TestDeleteTaskAsksForConfirmation(t *testing.T) {
 // 自動の起動で終わった実行の報告は、実行のカードを添えた発言にする。
 func TestReport(t *testing.T) {
 	t.Parallel()
-	raw, err := Report(service.RunSummary{ID: "r1", Task: "greet"})
+	raw, err := Report("greet", "r1")
 	if err != nil {
 		t.Fatal(err)
 	}

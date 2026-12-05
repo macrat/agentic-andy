@@ -39,8 +39,8 @@ func openReporting(t *testing.T, sleep func(context.Context, time.Time) error) *
 	r := &reporting{}
 	s, err := Open(Options{Dir: t.TempDir(), TempDir: t.TempDir(), Secrets: &secrets.Memory{}, Families: []op.Family{{Specs: valueSpecs}},
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Sleep: sleep,
-		Report: func(run RunSummary) (json.RawMessage, error) {
-			return json.Marshal(map[string]any{"report": run.ID, "state": run.State, "automatic": run.Automatic})
+		Report: func(task, run string) (json.RawMessage, error) {
+			return json.Marshal(map[string]any{"report": run, "task": task})
 		},
 		Notify: func(n Notice) {
 			r.mu.Lock()
@@ -79,7 +79,7 @@ func TestAutomaticRunIsReported(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(chat) != 1 || string(chat[0]) != `{"automatic":true,"report":"`+auto+`","state":"done"}` {
+	if len(chat) != 1 || string(chat[0]) != `{"report":"`+auto+`","task":"a"}` {
 		t.Errorf("会話 = %s", chat)
 	}
 }

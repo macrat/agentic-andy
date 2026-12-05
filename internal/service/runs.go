@@ -108,11 +108,16 @@ func (rs *runSet) cancel(id string) *active {
 // Start は承認済みのタスクを引数を渡して動かし始め、実行 ID を返す。params が nil なら自動の起動の引数を使う。
 // 引数の誤りは本文の params の位置付きの diag.List で返す。
 func (s *Service) Start(ctx context.Context, name string, params map[string]any) (string, error) {
+	return s.startTask(ctx, name, params, manual)
+}
+
+// startTask は承認済みのタスクを動かし始める。
+func (s *Service) startTask(ctx context.Context, name string, params map[string]any, o startedBy) (string, error) {
 	d, err := s.store.Document(ctx, store.Tasks, name)
 	if err != nil {
 		return "", fmt.Errorf("承認済みのタスク %s が%w", name, err)
 	}
-	return s.startRun(ctx, d, params, manual)
+	return s.startRun(ctx, d, params, o)
 }
 
 // Trial はタスクを試しに動かし始め、実行 ID を返す。承認を待つ下書きがあればそれを、なければ承認済みの版を動かす。
@@ -216,13 +221,7 @@ func (s *Service) launch(r store.Run) {
 	s.wg.Go(func() {
 		defer close(a.done)
 		defer cancel()
-		var output any
-		var pages map[string]string
-		err := s.acquire(ctx)
-		if err == nil {
-			output, pages, err = s.execute(ctx, r, false)
-			s.release()
-		}
+		output, pages, err := s.execute(ctx, r, false)
 		cancelled := s.runs.remove(r.ID)
 		if err != nil && !cancelled && s.ctx.Err() != nil {
 			// 終了するときは running のまま残し、次に開いたときに続ける
@@ -233,36 +232,41 @@ func (s *Service) launch(r store.Run) {
 	})
 }
 
+// slot は、1 つの実行が同時に動かす実行の数の上限のうちの 1 つを数えているか。
+type slot struct {
+	slots chan struct{}
+	held  bool
+}
+
 // acquire は、動いている実行が上限より少なくなるまで待ち、1 つ数える。
-func (s *Service) acquire(ctx context.Context) error {
+func (sl *slot) acquire(ctx context.Context) error {
 	select {
-	case s.slots <- struct{}{}:
+	case sl.slots <- struct{}{}:
+		sl.held = true
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-// release は acquire で数えた実行を 1 つ減らす。
-func (s *Service) release() { <-s.slots }
-
-// sleepFreeingSlot は待つステップの待ち方。数日待つこともあるので、待つ間はほかの実行に順番を譲る。
-func (s *Service) sleepFreeingSlot(ctx context.Context, until time.Time) error {
-	s.release()
-	err := s.sleep(ctx, until)
-	if err := s.acquire(ctx); err != nil {
-		// 数えていないまま返ると、呼んだ側の release が数を狂わせるので、数えてから返す
-		s.slots <- struct{}{}
-		return err
+// release は数えていれば 1 つ減らす。
+func (sl *slot) release() {
+	if sl.held {
+		<-sl.slots
+		sl.held = false
 	}
-	return err
 }
 
-// wait は実行 run の待つステップで until まで待つ。待つ間は待ち終わる日時を置いて知らせ、ほかの実行に順番を譲る。
-func (s *Service) wait(ctx context.Context, run string, until time.Time) error {
+// wait は実行 run の待つステップで until まで待つ。待つ間は待ち終わる日時を置いて知らせる。
+// 数日待つこともあるので、待つ間は sl を返してほかの実行に順番を譲る。
+func (s *Service) wait(ctx context.Context, run string, sl *slot, until time.Time) error {
 	bg := context.WithoutCancel(ctx)
 	s.setWaitUntil(bg, run, until)
-	err := s.sleepFreeingSlot(ctx, until)
+	sl.release()
+	err := s.sleep(ctx, until)
+	if err == nil {
+		err = sl.acquire(ctx)
+	}
 	if err == nil {
 		s.setWaitUntil(bg, run, time.Time{})
 	}
@@ -304,9 +308,7 @@ func (s *Service) finish(ctx context.Context, r store.Run, output any, pages map
 	state := store.State(event.State)
 	var chat []json.RawMessage
 	if state == store.Done && r.Automatic && s.report != nil {
-		done := r
-		done.State, done.Output, done.Updated = state, rawOutput, time.Now()
-		if msg, err := s.report(summary(done)); err != nil {
+		if msg, err := s.report(r.Task, r.ID); err != nil {
 			s.log.Error("実行の結果を会話にできません", "run", r.ID, "error", err)
 		} else {
 			chat = append(chat, msg)
@@ -330,8 +332,13 @@ func (s *Service) finish(ctx context.Context, r store.Run, output any, pages map
 	}
 }
 
-// execute は実行を動かす。失敗したとき(inspect なら終わったときにいつも)は、調べる材料として開いていたもの(ブラウザのページなど)の様子も返す。
+// execute は、同時に動かす実行の数の上限に空きができるのを待ってから、実行を動かす。失敗したとき(inspect なら終わったときにいつも)は、調べる材料として開いていたもの(ブラウザのページなど)の様子も返す。
 func (s *Service) execute(ctx context.Context, r store.Run, inspect bool) (any, map[string]string, error) {
+	sl := &slot{slots: s.slots}
+	if err := sl.acquire(ctx); err != nil {
+		return nil, nil, err
+	}
+	defer sl.release()
 	sc, err := scenario.Load(r.Body, s.catalog)
 	if err != nil {
 		return nil, nil, err
@@ -370,7 +377,7 @@ func (s *Service) execute(ctx context.Context, r store.Run, inspect bool) (any, 
 		Env:      env,
 		Trial:    r.Trial,
 		Event:    func(e runner.Event) { s.publish(context.WithoutCancel(ctx), r.ID, e) },
-		Sleep:    func(ctx context.Context, until time.Time) error { return s.wait(ctx, r.ID, until) },
+		Sleep:    func(ctx context.Context, until time.Time) error { return s.wait(ctx, r.ID, sl, until) },
 	}
 	output, err := run.Run(ctx, params)
 	var pages map[string]string
