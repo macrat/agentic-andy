@@ -5,7 +5,7 @@ import { Link } from "wouter";
 import { api, pretty, type Run, type RunEvent } from "./api.ts";
 import { Artifacts } from "./Artifacts.tsx";
 import { JsonEditor } from "./JsonEditor.tsx";
-import { runLabel, states, useRun, when } from "./queries.ts";
+import { runIcon, runLabel, states, useRun, when } from "./queries.ts";
 import { Failure, Header, Icon } from "./ui.tsx";
 
 /** 実行の経過。始めにこれまでの経過が届き、そのあと新しい経過が届く。 */
@@ -26,6 +26,8 @@ const eventLabels = {
   skip: "動かさずに記録",
   state: "状態",
   investigation: "調査",
+  wait: "待機",
+  report: "報告",
 };
 
 /** 実行を止める、続ける、動いたか分からない操作に答える。どれもチャットを通さずに効く。 */
@@ -33,7 +35,7 @@ function Controls({ run }: { run: Run }) {
   const client = useQueryClient();
   const reload = () => client.invalidateQueries({ queryKey: ["runs", run.id] });
   const act = useMutation({
-    mutationFn: (action: "cancel" | "resume") =>
+    mutationFn: (action: "cancel" | "resume" | "skip") =>
       api(`/runs/${run.id}/${action}`, "POST"),
     onSettled: reload,
   });
@@ -46,6 +48,7 @@ function Controls({ run }: { run: Run }) {
     onSettled: reload,
   });
   const busy = act.isPending || resolve.isPending;
+  const stopped = run.state === "failed" || run.state === "cancelled";
   return (
     <>
       {run.state === "running" && (
@@ -53,9 +56,14 @@ function Controls({ run }: { run: Run }) {
           <Icon name="debug-stop" slot="content-before" /> 中止する
         </VscodeButton>
       )}
-      {run.state !== "running" && run.state !== "done" && !run.error?.key && (
+      {stopped && !run.error?.key && (
         <VscodeButton secondary disabled={busy} onClick={() => act.mutate("resume")}>
           <Icon name="debug-continue" slot="content-before" /> 続きから動かす
+        </VscodeButton>
+      )}
+      {stopped && (
+        <VscodeButton secondary disabled={busy} onClick={() => act.mutate("skip")}>
+          <Icon name="debug-step-over" slot="content-before" /> 今回は見送る
         </VscodeButton>
       )}
       {run.error?.key && (
@@ -93,11 +101,10 @@ export function RunDetail({ id }: { id: string }) {
   const problems = useMemo(() => failure ? [failure] : [], [failure]);
   if (error) return <Failure error={error} />;
   if (!run) return null;
-  const state = states[run.state];
   return (
     <>
       <Header
-        icon={state.icon}
+        icon={runIcon(run)}
         title={run.task}
         detail={`${runLabel(run)} · ${when(run.createdAt)} に開始`}
       >
@@ -151,6 +158,7 @@ export function RunDetail({ id }: { id: string }) {
                       </button>
                     )}
                     {e.state && states[e.state].label}
+                    {e.until && `${when(e.until)} まで`}
                     {e.error && <span className="error"> {e.error}</span>}
                   </td>
                 </tr>

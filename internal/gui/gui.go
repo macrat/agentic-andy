@@ -1,4 +1,4 @@
-//go:build windows || darwin
+//go:build windows || darwin || linux
 
 // Package gui は、システムトレイに常駐して画面の窓を出す。窓を閉じても動き続け、トレイの「終了」で止まる。
 package gui
@@ -13,9 +13,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync/atomic"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 )
 
 //go:embed icon.png
@@ -26,6 +29,57 @@ type App struct {
 	log    *slog.Logger
 	app    *application.App
 	window *application.WebviewWindow
+	// url は窓が開く画面の URL。
+	url string
+	// notifier は OS の通知。使えるようになるまで nil。
+	notifier atomic.Pointer[notifications.NotificationService]
+}
+
+// Notify は OS の通知を出す。待たずに返す。窓が前に出ていれば、見えているので出さない。
+// OS の通知が使えない(macOS で .app に入っていない、Linux で通知を出す側がいないなど)ときや、使えるようになる前は出さない。
+func (a *App) Notify(n Notice) { go a.notify(n) }
+
+func (a *App) notify(n Notice) {
+	ns := a.notifier.Load()
+	if ns == nil {
+		a.log.Info("OS の通知を使えないので知らせません", "title", n.Title)
+		return
+	}
+	if focused := application.InvokeSyncWithResult(func() bool { return a.window.IsVisible() && a.window.IsFocused() }); focused {
+		return
+	}
+	err := ns.SendNotification(notifications.NotificationOptions{ID: n.ID, Title: n.Title, Body: n.Body, Data: map[string]any{"path": n.Path}})
+	if err != nil {
+		a.log.Warn("OS の通知を出せません", "title", n.Title, "error", err)
+	}
+}
+
+// startNotifier は OS の通知を使い始める。使えなくてもアプリは動かす。
+func (a *App) startNotifier(ctx context.Context) {
+	ns := notifications.New()
+	if err := ns.ServiceStartup(ctx, application.ServiceOptions{}); err != nil {
+		a.log.Warn("OS の通知を使えません", "error", err)
+		return
+	}
+	ns.OnNotificationResponse(func(r notifications.NotificationResult) {
+		if r.Error != nil {
+			a.log.Warn("通知への応答を読めません", "error", r.Error)
+			return
+		}
+		path, _ := r.Response.UserInfo["path"].(string)
+		a.open(path)
+	})
+	a.notifier.Store(ns)
+}
+
+// open は窓を出して、画面の path を開く。
+func (a *App) open(path string) {
+	a.show()
+	if !strings.HasPrefix(path, "/") {
+		return
+	}
+	// 画面は道筋をハッシュに持つ。画面は Wails の部品を読まないので、スクリプトを流し込まずに開き直す
+	a.window.SetURL(a.url + "#" + path)
 }
 
 // New はアプリを作る。すでに動いていれば、そちらの窓を前に出してこのプロセスを終える。
@@ -68,19 +122,30 @@ func New(log *slog.Logger) (*App, error) {
 	return a, nil
 }
 
-func (a *App) show() { a.window.Show().Focus() }
+// show と、窓を閉じたときに隠すのは、どちらもメインのスレッドで行う。
+// Wails は Show と Hide で窓の状態を鍵なしに書き換えるので、トレイ(Linux では D-Bus の受け手)から直に呼ぶと競合する。
+func (a *App) show() { application.InvokeSync(func() { a.window.Show().Focus() }) }
 
 // Run は url を開く窓とトレイを出し、終了を選ぶか Quit を呼ぶまで戻らない。
 func (a *App) Run(url string, sched Scheduler) error {
+	a.url = url
 	a.window = a.app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:  "Agentic Andy",
 		Width:  1280,
 		Height: 800,
 		URL:    url,
 	})
+	// 窓を閉じても止めない。トレイが出ていなければ隠すと戻せなくなるので、最小化にとどめる
 	a.window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-		a.window.Hide()
 		e.Cancel()
+		shown := trayShown()
+		application.InvokeSync(func() {
+			if shown {
+				a.window.Hide()
+			} else {
+				a.window.Minimise()
+			}
+		})
 	})
 
 	menu := a.app.NewMenu()
@@ -122,6 +187,16 @@ func (a *App) Run(url string, sched Scheduler) error {
 	tray.SetMenu(menu)
 	tray.OnClick(a.show)
 
+	a.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+		go a.startNotifier(context.Background())
+	})
+	defer func() {
+		if ns := a.notifier.Swap(nil); ns != nil {
+			if err := ns.ServiceShutdown(); err != nil {
+				a.log.Warn("OS の通知を止められません", "error", err)
+			}
+		}
+	}()
 	return a.app.Run()
 }
 

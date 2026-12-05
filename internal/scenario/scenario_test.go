@@ -84,6 +84,10 @@ func TestLoadErrors(t *testing.T) {
 		{"origins", `{"steps":[{"id":"s","op":"browser.open","args":{"url":"https://a.example"}}]}`, "/steps/0/op", "origins が要る", false},
 		{"outside origin", `{"origins":["https://a.example"],"steps":[{"id":"s","op":"browser.open","args":{"url":"https://b.example/x"}}]}`, "/steps/0/args/url", "origins の外", false},
 		{"bad origin", `{"origins":["file:///x"],"steps":[]}`, "/origins/0", "http か https", false},
+		{"login function missing", `{"login":{"when":"#pw","call":"f"},"steps":[]}`, "/login/call", "未定義の関数です: f", false},
+		{"login function params", `{"login":{"when":"#pw","call":"f"},"functions":{"f":{"params":{"x":{}},"steps":[]}},"steps":[]}`, "/login/call", "引数を取れない", false},
+		{"login function called", `{"login":{"when":"#pw","call":"f"},"functions":{"f":{"steps":[]}},"steps":[{"id":"s","call":"f"}]}`, "/steps/0/call", "自動で呼ぶ", false},
+		{"login when empty", `{"login":{"when":"","call":"f"},"functions":{"f":{"steps":[]}},"steps":[]}`, "/login/when", "空", true},
 		{"browser in parallel", `{"origins":["https://a.example"],"functions":{"f":{"steps":[{"id":"s","op":"browser.read","args":{"selector":"a"}}]}},"steps":[{"id":"s","foreach":[1],"as":"x","concurrency":2,"steps":[{"id":"c","call":"f"}]}]}`, "/steps/0/concurrency", "ブラウザを使えない", false},
 	}
 	for _, tt := range tests {
@@ -217,6 +221,31 @@ func TestFlows(t *testing.T) {
 	}
 }
 
+// ログインし直す関数の操作も承認画面に出し、読むためのものなら試しでも動かす。
+func TestFlowsShowLogin(t *testing.T) {
+	t.Parallel()
+	s, err := scenario.Load([]byte(`{
+		"origins": ["https://a.example"],
+		"login": {"when": "#pw", "call": "login"},
+		"functions": {"login": {"steps": [
+			{"id": "open", "op": "browser.open", "args": {"url": "https://a.example/login"}},
+			{"id": "submit", "op": "browser.click", "args": {"selector": "b", "navigate": true, "fill": [{"selector": "#pw", "value": {"$secret": "pw"}}]}}
+		]}},
+		"steps": [{"id": "page", "op": "browser.open", "args": {"url": "https://a.example/"}}]
+	}`), ops.Catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []scenario.Flow{
+		{Step: "page", Path: "/steps/0", To: "browser.open:https://a.example/", From: []string{}, Trial: true},
+		{Step: "login.open", Path: "/functions/login/steps/0", To: "browser.open:https://a.example/login", From: []string{}, Trial: true},
+		{Step: "login.submit", Path: "/functions/login/steps/1", To: "browser.click", From: []string{"secret:pw"}, Trial: true},
+	}
+	if got := scenario.Flows(s, nil); !reflect.DeepEqual(got, want) {
+		t.Errorf("Flows =\n%+v\nwant\n%+v", got, want)
+	}
+}
+
 func TestDuration(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 1, 31, 12, 0, 0, 0, time.UTC)
@@ -244,5 +273,24 @@ func TestDuration(t *testing.T) {
 		if _, err := scenario.ParseDuration(bad); err == nil {
 			t.Errorf("%q: no error", bad)
 		}
+	}
+}
+
+// LLM に直接見せるファイルは、作業フォルダのファイルとして出どころに出す。式で決めるパスは * にする。
+func TestFlowsShowFilesRead(t *testing.T) {
+	t.Parallel()
+	s, err := scenario.Load([]byte(`{
+		"params": {"path": {"type": "string"}},
+		"steps": [
+			{"id": "read", "op": "llm", "args": {"prompt": "読んで", "files": ["in/scan.pdf", {"$ref": "path"}]}}
+		]
+	}`), ops.Catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := scenario.Flows(s, nil)
+	want := []scenario.Flow{{Step: "read", Path: "/steps/0", To: "llm", From: []string{"file:*", "file:in/scan.pdf", "param:path"}, Trial: true}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Flows =\n%+v\nwant\n%+v", got, want)
 	}
 }

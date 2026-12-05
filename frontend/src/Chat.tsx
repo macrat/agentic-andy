@@ -3,16 +3,25 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { memo, useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import { Link } from "wouter";
-import { api, type ChatMessage, pretty, type Ref, type Secret } from "./api.ts";
+import {
+  api,
+  artifactUrl,
+  base64,
+  type ChatMessage,
+  pretty,
+  type Ref,
+  type Secret,
+} from "./api.ts";
 import { Artifacts } from "./Artifacts.tsx";
 import { Approval } from "./Review.tsx";
 import { SecretForm } from "./Settings.tsx";
 import {
+  runIcon,
   runLabel,
-  states,
   useRun,
   useSecrets,
   useSetEnabled,
+  useSkip,
   useTask,
   when,
 } from "./queries.ts";
@@ -22,8 +31,15 @@ import { EnabledToggle, Failure, Icon, RunLink } from "./ui.tsx";
 function useSend() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (message: { text: string; refs?: Ref[] }) =>
-      api<ChatMessage[]>("/chat", "POST", message),
+    mutationFn: async (
+      { files = [], ...message }: { text: string; refs?: Ref[]; files?: File[] },
+    ) =>
+      api<ChatMessage[]>("/chat", "POST", {
+        ...message,
+        files: await Promise.all(
+          files.map(async (f) => ({ name: f.name, content: await base64(f) })),
+        ),
+      }),
     onSuccess: (messages) => {
       client.setQueryData(["chat"], messages);
       // コーディネーターがタスクを作ったり変えたりしたかもしれない
@@ -49,17 +65,18 @@ function TaskCard({ name }: { name: string }) {
   );
 }
 
-/** 実行の結果。失敗なら、直してもらうかタスクを止めるかを選べる。 */
+/** 実行の結果。失敗なら、直してもらうか、今回は見送るか、タスクを止めるかを選べる。 */
 function RunCard({ id }: { id: string }) {
   const { data: run, error } = useRun(id);
   const send = useSend();
+  const skip = useSkip(id);
   const stop = useSetEnabled(run?.task ?? "");
   if (error) return <Failure error={error} />;
   if (!run) return null;
   return (
     <>
       <div className="card-row">
-        <Icon name={states[run.state].icon} />
+        <Icon name={runIcon(run)} />
         <strong>{run.task}</strong>
         <span className="detail">
           {runLabel(run)} · {when(run.createdAt)}
@@ -68,9 +85,9 @@ function RunCard({ id }: { id: string }) {
       </div>
       {run.state === "done" && <pre className="output">{pretty(run.output)}</pre>}
       {run.artifacts.length > 0 && <Artifacts artifacts={run.artifacts} />}
-      {run.error && (
+      {run.error && <p className="error">{run.error.message}</p>}
+      {run.state === "failed" && (
         <>
-          <p className="error">{run.error.message}</p>
           <div className="buttons">
             <VscodeButton
               disabled={send.isPending}
@@ -82,14 +99,65 @@ function RunCard({ id }: { id: string }) {
             >
               直してもらう
             </VscodeButton>
+            <VscodeButton secondary disabled={skip.isPending} onClick={() => skip.mutate()}>
+              今回は見送る
+            </VscodeButton>
             <VscodeButton secondary disabled={stop.isPending} onClick={() => stop.mutate(false)}>
               タスクを止める
             </VscodeButton>
           </div>
-          <Failure error={send.error ?? stop.error} />
+          <Failure error={send.error ?? skip.error ?? stop.error} />
         </>
       )}
     </>
+  );
+}
+
+/** コーディネーターが頼んだ、タスクを消すかの確認。消すのは人だけで、消すと自動の起動も止まる。 */
+function DeletionCard({ name }: { name: string }) {
+  const client = useQueryClient();
+  const { data: task, error } = useTask(name);
+  const [declined, setDeclined] = useState(false);
+  const remove = useMutation({
+    mutationFn: () => api(`/tasks/${name}`, "DELETE"),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["tasks"] }),
+  });
+  if (remove.isSuccess || (error && !task)) {
+    return (
+      <div className="card-row">
+        <Icon name="trash" />
+        タスク {name} はありません(消しました)。
+      </div>
+    );
+  }
+  if (!task) return null;
+  if (declined) {
+    return (
+      <div className="card-row">
+        <Icon name="circle-slash" />
+        タスク {name} は消さずに残しました。
+      </div>
+    );
+  }
+  return (
+    <section className="approval" aria-label={`${name} を消すかの確認`}>
+      <h2>
+        <Icon name="trash" />
+        タスク {name} を消しますか
+      </h2>
+      <p className="description">
+        自動の起動も止まります。動いている実行と、これまでの実行の記録は残ります。
+      </p>
+      <div className="buttons">
+        <VscodeButton disabled={remove.isPending} onClick={() => remove.mutate()}>
+          消す
+        </VscodeButton>
+        <VscodeButton secondary disabled={remove.isPending} onClick={() => setDeclined(true)}>
+          やめる
+        </VscodeButton>
+      </div>
+      <Failure error={remove.error} />
+    </section>
   );
 }
 
@@ -125,6 +193,7 @@ function Card({ target }: { target: Ref }) {
     <div className="card">
       {target.kind === "task" && <TaskCard name={target.id} />}
       {target.kind === "run" && <RunCard id={target.id} />}
+      {target.kind === "deletion" && <DeletionCard name={target.id} />}
       {target.kind === "secret" && (
         <SecretCard origin={target.origin} name={target.name} />
       )}
@@ -138,29 +207,68 @@ const speakers = {
 };
 
 /** 打鍵のたびに会話全体の Markdown を描き直さないよう、発言ごとに覚えておく。 */
-const Message = memo(({ role, text, refs }: ChatMessage) => (
-  <div className={`message ${role}`}>
+const Message = memo((
+  { role, text, refs, files, focused }: ChatMessage & { focused?: boolean },
+) => (
+  <div className={`message ${role}${focused ? " focused" : ""}`}>
     <div className="who">
       <Icon name={speakers[role].icon} />
       {speakers[role].label}
     </div>
     <div className="text">
       <Markdown>{text}</Markdown>
+      {files && files.length > 0 && (
+        <ul className="attachments" aria-label="添えたファイル">
+          {files.map((f) => (
+            <li key={f.run + f.name}>
+              <Icon name="file" />
+              <a href={artifactUrl(f.run, f.name)} target="_blank" rel="noreferrer">
+                {f.name}
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
     {refs?.map((target, i) => <Card key={i} target={target} />)}
   </div>
 ));
 
-/** 送る文を書く欄。 */
+/** 送る文を書く欄。ファイルを添えられる。 */
 function Compose() {
   const [text, setText] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
+  const input = useRef<HTMLInputElement>(null);
   const send = useSend();
   const submit = () =>
-    text.trim() && !send.isPending &&
-    send.mutate({ text }, { onSuccess: () => setText("") });
+    (text.trim() || files.length) && !send.isPending &&
+    send.mutate({ text, files }, {
+      onSuccess: () => {
+        setText("");
+        setFiles([]);
+      },
+    });
   return (
     <div className="compose">
       <Failure error={send.error} />
+      {files.length > 0 && (
+        <ul className="attachments" aria-label="添えるファイル">
+          {files.map((f, i) => (
+            <li key={i}>
+              <Icon name="file" />
+              {f.name}
+              <button
+                type="button"
+                className="link"
+                aria-label={`${f.name} を外す`}
+                onClick={() => setFiles(files.filter((_, j) => j !== i))}
+              >
+                <Icon name="close" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       <VscodeTextarea
         rows={3}
         placeholder="やりたいことを書いてください(Enter で送信、Shift+Enter で改行)"
@@ -173,38 +281,73 @@ function Compose() {
           }
         }}
       />
-      <VscodeButton disabled={send.isPending} onClick={submit}>
-        <Icon name="send" slot="content-before" /> 送る
-      </VscodeButton>
+      <input
+        ref={input}
+        type="file"
+        multiple
+        hidden
+        aria-label="添えるファイルを選ぶ"
+        onChange={(e) => {
+          setFiles([...files, ...(e.target.files ?? [])]);
+          e.target.value = "";
+        }}
+      />
+      <div className="buttons">
+        <VscodeButton
+          secondary
+          title="ファイルを添える(PDF・画像・テキストなど)"
+          disabled={send.isPending}
+          onClick={() => input.current?.click()}
+        >
+          <Icon name="attach" slot="content-before" /> 添える
+        </VscodeButton>
+        <VscodeButton disabled={send.isPending} onClick={submit}>
+          <Icon name="send" slot="content-before" /> 送る
+        </VscodeButton>
+      </div>
     </div>
   );
 }
 
-/** コーディネーターとの、ただ 1 本の会話。頼む・承認する・結果を受け取るはここで済む。 */
-export function Chat({ side = false }: { side?: boolean }) {
+/**
+ * コーディネーターとの、ただ 1 本の会話。頼む・承認する・結果を受け取るはここで済む。
+ * run を渡すと、その実行を指すいちばん新しい発言(OS の通知で知らせた失敗のカードなど)まで送って印を付ける。
+ */
+export function Chat(
+  { side = false, run }: { side?: boolean; run?: string },
+) {
   const { data: messages = [], error } = useQuery({
     queryKey: ["chat"],
     queryFn: () => api<ChatMessage[]>("/chat"),
   });
-  const end = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const target = run
+    ? messages.findLastIndex((m) =>
+      m.refs?.some((r) => r.kind === "run" && r.id === run)
+    )
+    : -1;
   useEffect(() => {
-    end.current?.scrollIntoView();
-  }, [messages.length]);
+    const messages = list.current;
+    (messages?.querySelector(".focused") ?? messages?.lastElementChild)
+      ?.scrollIntoView();
+  }, [messages.length, target]);
   return (
     <section
       className={side ? "chat side" : "chat"}
       aria-label="コーディネーター"
     >
       <h2>コーディネーター</h2>
-      <div className="messages">
-        {messages.map((m, i) => <Message key={i} {...m} />)}
+      <div className="messages" ref={list}>
+        {messages.map((m, i) => (
+          <Message key={i} {...m} focused={i === target} />
+        ))}
         <Failure error={error} />
         {messages.length === 0 && !error && (
           <p className="empty">
             やりたいことを書いてください。コーディネーターがタスクにして、承認を頼みます。
           </p>
         )}
-        <div ref={end} />
+        <div />
       </div>
       <Compose />
     </section>

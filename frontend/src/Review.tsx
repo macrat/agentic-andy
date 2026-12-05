@@ -28,7 +28,7 @@ function Destination({ to }: { to: string }) {
 }
 
 /**
- * 渡すデータの出どころ(`param:引数`・`secret:名前`・`watch:フォルダ`・`操作:ステップ`)。
+ * 渡すデータの出どころ(`param:引数`・`secret:名前`・`watch:フォルダ`・`file:パス`・`操作:ステップ`)。
  * 引数・秘密情報・見張るフォルダは名前で、操作で得たものは操作の種類ごとにまとめて出す。
  */
 function sources(from: string[]) {
@@ -39,6 +39,9 @@ function sources(from: string[]) {
     if (kind === "param") named.push(`引数 ${name}`);
     else if (kind === "secret") named.push(`秘密情報 ${name}`);
     else if (kind === "watch") named.push(`フォルダ ${name} に置かれたファイル`);
+    else if (kind === "file") {
+      named.push(name === "*" ? "作業フォルダのファイル" : `作業フォルダのファイル ${name}`);
+    }
     else families.add(family(kind));
   }
   if (families.size) named.push(`${[...families].join("・")}で得た内容`);
@@ -147,7 +150,7 @@ export function Facts(
   );
 }
 
-/** 試しに動かした実行の今の状態と、止まった理由。 */
+/** 試しに動かした実行の今の状態と、止まった理由。画面を開き直しても、その版を試した結果として残る。 */
 function TrialResult({ id }: { id: string }) {
   const run = useRun(id).data;
   return run ? <p><RunResult run={run} /></p> : null;
@@ -172,7 +175,10 @@ export function Approval({ task }: { task: Task & { draft: Revision } }) {
   const trial = useMutation({
     mutationFn: () =>
       api<{ id: string }>(`/tasks/${task.name}/runs`, "POST", { trial: true }),
+    onSuccess: () =>
+      client.invalidateQueries({ queryKey: ["tasks", task.name], exact: true }),
   });
+  const trialRun = trial.data?.id ?? task.draft.trial?.id;
   const pending = approve.isPending || discard.isPending;
   return (
     <section className="approval" aria-label={`${task.name} の承認`}>
@@ -201,7 +207,7 @@ export function Approval({ task }: { task: Task & { draft: Revision } }) {
           試しに動かす
         </VscodeButton>
       </div>
-      {trial.data && <TrialResult id={trial.data.id} />}
+      {trialRun && <TrialResult id={trialRun} />}
       <Failure error={approve.error ?? discard.error ?? trial.error} />
     </section>
   );

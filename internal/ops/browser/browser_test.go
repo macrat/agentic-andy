@@ -40,6 +40,13 @@ func site(t *testing.T) (base, outside string, outsideHits *atomic.Int32) {
 			fmt.Fprintf(w, "<!doctype html><title>t</title><body>%s</body>", body)
 		}
 		switch r.URL.Path {
+		case "/storage":
+			// 前に開いたときの localStorage の値を出し、次のために書く。
+			html(`<h1></h1><script>
+				document.querySelector("h1").textContent = localStorage.getItem("k") ?? "none";
+				localStorage.setItem("k", "kept");
+			</script>`)
+			return
 		case "/login":
 			html(`<form method="post" action="/session">
 				<input name="id"><input name="pw" type="password"><button>login</button>
@@ -248,6 +255,26 @@ func TestResume(t *testing.T) {
 	again.must("browser.open", map[string]any{"url": "/detail/2"})
 	if got := again.must("browser.read", map[string]any{"selector": "h1"}); got != "/detail/2" {
 		t.Errorf("h1 = %v", got)
+	}
+}
+
+// ロケールが UTF-8 でなく、データフォルダのパスに ASCII 以外の文字があっても(日本語のユーザー名など)、
+// プロファイルに残した localStorage を開き直したときに読める。
+func TestResumeKeepsStorageInNonASCIIPath(t *testing.T) {
+	t.Setenv("LC_ALL", "C")
+	base, _, _ := site(t)
+	state := filepath.Join(t.TempDir(), "状態")
+	first := newHarness(t, base, t.TempDir(), state, nil)
+	first.must("browser.open", map[string]any{"url": base + "/storage"})
+	if got := first.must("browser.read", map[string]any{"selector": "h1"}); got != "none" {
+		t.Errorf("first h1 = %v", got)
+	}
+	if err := first.env.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again := newHarness(t, base, t.TempDir(), state, nil)
+	if got := again.must("browser.read", map[string]any{"selector": "h1"}); got != "kept" {
+		t.Errorf("h1 after resume = %v", got)
 	}
 }
 

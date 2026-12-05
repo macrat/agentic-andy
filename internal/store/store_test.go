@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"testing"
@@ -214,5 +216,38 @@ func TestChat(t *testing.T) {
 	got, err := s.Chat(ctx)
 	if err != nil || len(got) != 2 || string(got[0]) != `{"n":1}` || string(got[1]) != `{"n":2}` {
 		t.Errorf("Chat = %s, %v", got, err)
+	}
+}
+
+// trial と automatic の列で持っていた実行の種類を、kind の列に移す。
+func TestMigrateRunKind(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "andy.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, m := range migrations[:len(migrations)-1] {
+		if _, err := db.Exec(m); err != nil {
+			t.Fatalf("スキーマ %d: %v", i+1, err)
+		}
+	}
+	_, err = db.Exec(fmt.Sprintf(`PRAGMA user_version = %d;
+		INSERT INTO runs (id, task, body, params, state, created_at, updated_at, trial, automatic) VALUES
+			('m', 'a', '{}', '{}', 'done', 't', 't', 0, 0),
+			('t', 'a', '{}', '{}', 'done', 't', 't', 1, 0),
+			('x', 'a', '{}', '{}', 'done', 't', 't', 0, 1)`, len(migrations)-1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for id, want := range map[string]Kind{"m": Manual, "t": Trial, "x": Automatic} {
+		if r, err := s.Run(context.Background(), id); err != nil || r.Kind != want {
+			t.Errorf("%s: kind = %q, %v", id, r.Kind, err)
+		}
 	}
 }

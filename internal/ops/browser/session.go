@@ -81,6 +81,10 @@ type session struct {
 	name  string                     // 分離された世界で page.js の関数を置く、推測できない名前
 	saved []byte                     // 最後に state に書いた内容
 
+	last    string // 最後に開いていた、ログインのページではないページの URL
+	back    string // ログインし直したあとに戻るページの URL
+	checked bool   // 前の操作の後で、ログインのページが出ていないことを確かめた
+
 	blockedMu sync.Mutex
 	blocked   []string // origins の外なので止めたページ遷移の URL
 }
@@ -104,6 +108,9 @@ func launch(ctx context.Context, env *op.Env) (*session, error) {
 	opts := []chromedp.ExecAllocatorOption{chromedp.UserDataDir(filepath.Join(dir, "profile"))}
 	if set.Executable != "" {
 		opts = append(opts, chromedp.ExecPath(set.Executable))
+	}
+	if v := utf8Locale(); v != "" {
+		opts = append(opts, chromedp.Env(v))
 	}
 	if os.Geteuid() == 0 {
 		// Chrome は root ではサンドボックスを使えず、外さないと起動しない。
@@ -171,7 +178,9 @@ func (s *session) start() error {
 	if st.URL == "about:blank" {
 		return nil // まだ何も開いていなかった
 	}
-	return s.do(s.ctx, func(ctx context.Context) error { return s.navigate(ctx, st.URL) })
+	err = s.do(s.ctx, func(ctx context.Context) error { return s.navigate(ctx, st.URL) })
+	s.last = st.URL // セッションが切れてログインのページに移されていても、戻る先は前に開いていたページ
+	return err
 }
 
 func (s *session) guard(paused iter.Seq2[fetch.EventRequestPaused, error]) {
@@ -212,14 +221,32 @@ func (s *session) tab(ctx context.Context) (tab context.Context, cancel func()) 
 
 // do は操作を 1 つずつ動かし、終わったら開いている URL と Cookie を保存する。
 // 操作の途中で origins の外へ移ろうとしたら、操作が終わっていてもエラーにする。
+// ログインのページの見分け方(op.WithLogin)を伝えられていたら、操作の前後にログインのページが出ていないかを確かめ、
+// 出ていれば戻る先を覚えて op.ErrLoginRequired を返す。ログインし直したあとの操作は、その戻る先を開いてから動かす。
 func (s *session) do(ctx context.Context, f func(ctx context.Context) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tab, cancel := s.tab(ctx)
 	defer cancel()
+	login, watch := op.LoginOf(ctx)
+	watch = watch && !login.Active
+	checked := s.checked
+	s.checked = false
 	err := s.settle(tab)
+	if err == nil && watch && s.back != "" {
+		err = s.navigate(tab, s.back)
+		s.back = ""
+	}
+	// 前の操作の後で確かめていれば、ページは変わっていない
+	if err == nil && watch && !checked {
+		err = s.checkLogin(tab, login.When)
+	}
 	if err == nil {
 		err = f(tab)
+	}
+	if err == nil && watch {
+		err = s.checkLogin(tab, login.When)
+		s.checked = err == nil
 	}
 	s.blockedMu.Lock()
 	blocked := s.blocked
@@ -233,19 +260,46 @@ func (s *session) do(ctx context.Context, f func(ctx context.Context) error) err
 	case err != nil:
 		return err
 	}
-	return s.save(tab)
+	return s.save(tab, login)
 }
 
-func (s *session) save(ctx context.Context) error {
+// checkLogin は、ログインのページが出ていたら、ログインし直したあとに前のページへ戻るようにして op.ErrLoginRequired を返す。
+func (s *session) checkLogin(ctx context.Context, when string) error {
+	on, err := s.onLoginPage(ctx, when)
+	if err != nil || !on {
+		return err
+	}
+	s.back = s.last
+	return op.ErrLoginRequired
+}
+
+// onLoginPage は、ログインのページにだけある要素 when があるかを返す。
+func (s *session) onLoginPage(ctx context.Context, when string) (bool, error) {
+	r, err := eval(ctx, s, "read", when, nil, nil)
+	return len(r.Values) > 0, err
+}
+
+// save は開いている URL と Cookie を保存する。ログインし直している最中にログインのページを開いていたら、
+// URL はその前のページのままにする。再開したときに開き直すのはログインのページではない。
+func (s *session) save(ctx context.Context, login op.Login) error {
 	u, err := chromedp.Run(ctx, chromedp.Location())
 	if err != nil {
 		return err
+	}
+	onLogin := false
+	if login.Active {
+		if onLogin, err = s.onLoginPage(ctx, login.When); err != nil {
+			return err
+		}
+	}
+	if !onLogin {
+		s.last = u
 	}
 	res, err := chromedp.CallBrowser(ctx, storage.GetCookies, storage.GetCookiesParams{})
 	if err != nil {
 		return err
 	}
-	st := saved{URL: u, Cookies: []*network.CookieParam{}}
+	st := saved{URL: s.last, Cookies: []*network.CookieParam{}}
 	for _, c := range res.Cookies {
 		if c.PartitionKeyOpaque {
 			continue // 設定し直せない

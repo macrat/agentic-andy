@@ -74,54 +74,6 @@ function Import() {
   );
 }
 
-/** ファイルを Base64 にする(data: URL の後ろ半分)。 */
-const base64 = (file: File) =>
-  new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve((reader.result as string).split(",")[1]);
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-
-/** タスクに渡すファイル(テンプレートなど)を、タスクのアーティファクトとして置く。同じ名前は置き換える。 */
-function Upload({ name }: { name: string }) {
-  const client = useQueryClient();
-  const input = useRef<HTMLInputElement>(null);
-  const put = useMutation({
-    mutationFn: async (file: File) =>
-      api(
-        `/tasks/${name}/artifacts/${encodeURIComponent(file.name)}`,
-        "PUT",
-        { content: await base64(file) },
-      ),
-    onSuccess: () =>
-      client.invalidateQueries({ queryKey: ["tasks", name, "artifacts"] }),
-  });
-  return (
-    <>
-      <input
-        ref={input}
-        type="file"
-        hidden
-        aria-label="タスクに渡すファイル"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) put.mutate(file);
-          e.target.value = "";
-        }}
-      />
-      <VscodeButton
-        secondary
-        disabled={put.isPending}
-        onClick={() => input.current?.click()}
-      >
-        <Icon name="add" slot="content-before" /> ファイルを渡す
-      </VscodeButton>
-      <Failure error={put.error} />
-    </>
-  );
-}
-
 /** タスクの承認済みの版を、読み込める形の JSON ファイルにして保存させる。秘密情報は名前だけで、値は入らない。 */
 function exportTask(name: string, { trigger, scenario }: Revision) {
   const body: TaskDocument = trigger ? { trigger, scenario } : { scenario };
@@ -229,10 +181,9 @@ export function TaskDetail({ name }: { name: string }) {
         <section className="section">
           <h2>アーティファクト</h2>
           <p className="description">
-            タスクが残したファイルと、タスクに渡したファイルです。
+            タスクが残したファイルと、チャットでタスクに渡したファイルです。
           </p>
           <Artifacts artifacts={artifacts ?? []} />
-          <Upload name={name} />
         </section>
       </div>
     </>

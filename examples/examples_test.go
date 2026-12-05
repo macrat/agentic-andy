@@ -229,6 +229,11 @@ func generate(prompt string, schema map[string]any) any {
 	if schema == nil {
 		return "[生成] " + prompt
 	}
+	// 添えたスキャンの PDF は、読み取った文字に置き換える
+	scans.Range(func(marker, text any) bool {
+		prompt = strings.ReplaceAll(prompt, marker.(string), text.(string))
+		return true
+	})
 	out := map[string]any{}
 	for _, m := range invoiceFields.FindAllStringSubmatch(prompt, -1) {
 		switch {
@@ -241,6 +246,17 @@ func generate(prompt string, schema map[string]any) any {
 		}
 	}
 	return out
+}
+
+// scans は、スキャンした(文字を取り出せない)PDF を LLM に添えたときの印(fakeai.Attachment)から、LLM が読み取る文字への対応。
+var scans sync.Map
+
+// scanned は、行を画像として載せたつもりの、文字を取り出せない PDF を作る。LLM に添えると行を読み取る。
+func scanned(lines ...string) []byte {
+	text := strings.Join(lines, "\n")
+	data := pdftest.Build("% " + strings.Join(lines, " | "))
+	scans.Store(fakeai.Attachment("application/pdf", len(data)), text)
+	return data
 }
 
 // decide は、文言から応募条件と返信の有無を決める。
@@ -339,6 +355,36 @@ func (w *world) put(name, artifact string, data []byte) {
 	if _, err := w.svc.PutArtifact(context.Background(), name, artifact, bytes.NewReader(data)); err != nil {
 		w.t.Fatal(err)
 	}
+}
+
+// openStore は、サービスと同じデータを直接開く。共有する値は外から触る API がないので、テストの準備と確かめに使う。
+func (w *world) openStore() *store.Store {
+	w.t.Helper()
+	st, err := store.Open(filepath.Join(w.dir, "andy.db"))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.t.Cleanup(func() { st.Close() })
+	return st
+}
+
+// setValue は共有する値を置く。
+func (w *world) setValue(name, key string, value any) {
+	w.t.Helper()
+	raw, _ := json.Marshal(value)
+	if err := w.openStore().SetValue(context.Background(), name, key, raw); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// value は共有する値の置き場 name の key の値。なければ空。
+func (w *world) value(name, key string) string {
+	w.t.Helper()
+	v, _, err := w.openStore().GetValue(context.Background(), name, key)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return string(v)
 }
 
 // readJSON は、タスク name のいちばん新しい artifact のアーティファクトを JSON として v に読む。
@@ -469,9 +515,7 @@ func TestApplyListings(t *testing.T) {
 	w := newWorld(t, nil)
 	const name = "apply-listings"
 	w.put(name, "template.txt", []byte("貴社の求人に応募します"))
-	if err := w.svc.SetValue(context.Background(), "applied-listings", "A-101", "前回の応募"); err != nil {
-		t.Fatal(err)
-	}
+	w.setValue("applied-listings", "A-101", "前回の応募")
 	out := w.must(name, map[string]any{"keyword": "", "limit": 2})
 	equal(t, "output", out, map[string]any{"i": 4, "sent": 2, "errors": []any{}})
 	w.mu.Lock()
@@ -483,10 +527,8 @@ func TestApplyListings(t *testing.T) {
 		if !strings.Contains(message, "貴社の求人に応募します") || !strings.Contains(message, "勤務形態: フルリモート可") {
 			t.Errorf("%s: message = %q", id, message)
 		}
-		if sent, _ := w.svc.Values(context.Background(), "applied-listings"); !slices.ContainsFunc(sent, func(v service.Value) bool {
-			return v.Key == id && string(v.Value) == strconv.Quote(message)
-		}) {
-			t.Errorf("applied-listings に %s の応募文がありません: %v", id, sent)
+		if sent := w.value("applied-listings", id); sent != strconv.Quote(message) {
+			t.Errorf("applied-listings の %s = %s", id, sent)
 		}
 	}
 }
@@ -508,8 +550,10 @@ func TestApplyListingsTrial(t *testing.T) {
 	if len(w.applications) != 0 {
 		t.Errorf("applied = %v", w.applications)
 	}
-	if sent, _ := w.svc.Values(context.Background(), "applied-listings"); len(sent) != 0 {
-		t.Errorf("applied-listings = %v", sent)
+	for _, l := range listings {
+		if sent := w.value("applied-listings", l.id); sent != "" {
+			t.Errorf("applied-listings の %s = %s", l.id, sent)
+		}
 	}
 }
 
@@ -578,9 +622,13 @@ func TestInvoiceInbox(t *testing.T) {
 	const name = "invoice-inbox"
 	invoices := []bill{{"株式会社サンプル", 12345, "2026-12-31"}, {"見本商店", 800, "2027-01-15"}, {"例示運輸", 1500000, "2027-02-28"}}
 	for i, b := range invoices {
-		w.put(name, fmt.Sprintf("%d.pdf", i), pdftest.Text([]string{
-			"請求書", "請求元: " + b.Vendor, "合計: " + strconv.Itoa(b.Amount) + " 円", "支払期限: " + b.Due,
-		}))
+		lines := []string{"請求書", "請求元: " + b.Vendor, "合計: " + strconv.Itoa(b.Amount) + " 円", "支払期限: " + b.Due}
+		// 最後の請求書はスキャンしたもので、文字を取り出せないので LLM が PDF を読む
+		pdf := pdftest.Text(lines)
+		if i == len(invoices)-1 {
+			pdf = scanned(lines...)
+		}
+		w.put(name, fmt.Sprintf("%d.pdf", i), pdf)
 	}
 	w.put(name, "memo.txt", []byte("PDF ではない"))
 	w.must(name, nil)

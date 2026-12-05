@@ -29,10 +29,14 @@ export type Flow = {
   trial: boolean;
 };
 
-/** タスクの 1 つの版。承認するときは version を送り返す。 */
-export type Revision = TaskDocument & { version: string; flows: Flow[] };
+/** タスクの 1 つの版。承認するときは version を送り返す。trial はこの版をいちばん新しく試しに動かした実行。 */
+export type Revision = TaskDocument & {
+  version: string;
+  flows: Flow[];
+  trial?: RunSummary;
+};
 
-export type RunState = "running" | "failed" | "done" | "cancelled";
+export type RunState = "running" | "failed" | "done" | "cancelled" | "skipped";
 
 /** 実行のエラー。key があれば、外に影響が残る操作が動いたか分からないまま止まった。 */
 export type RunError = Problem & { key?: string };
@@ -40,9 +44,13 @@ export type RunError = Problem & { key?: string };
 export type RunSummary = {
   id: string;
   task: string;
-  /** 試しに動かした実行。送信や保存は動かしていない。 */
-  trial?: boolean;
+  /** 始めたタスクの版。 */
+  version: string;
+  /** 実行の種類。trial は試しに動かした実行で、送信や保存は動かしていない。automatic は自動の起動(日時かフォルダの見張り)で始めた実行。 */
+  kind: "manual" | "trial" | "automatic";
   state: RunState;
+  /** 待つステップで待っているときの、待ち終えて続きを動かす日時。 */
+  waitUntil?: string;
   error?: RunError;
   createdAt: string;
   updatedAt: string;
@@ -81,25 +89,32 @@ export type Run = RunSummary & {
 /** 実行の経過。 */
 export type RunEvent = {
   time: string;
-  type: "start" | "done" | "error" | "skip" | "state" | "investigation";
+  type: "start" | "done" | "error" | "skip" | "state" | "investigation" | "wait" | "report";
   key?: string;
   path?: string;
   error?: string;
   state?: RunState;
+  /** 待つステップの待ち終わる日時。 */
+  until?: string;
 };
 
 export type Secret = { origin: string; name: string };
 
-/** 発言が指すもの。カードとして、そのときの状態で描く。secret は値の入力の依頼。 */
+/** 発言が指すもの。カードとして、そのときの状態で描く。secret は値の入力の依頼、deletion はタスクを消すかの確認。 */
 export type Ref =
   | { kind: "task"; id: string }
   | { kind: "run"; id: string }
+  | { kind: "deletion"; id: string }
   | ({ kind: "secret" } & Secret);
+
+/** 発言に添えたファイル。中身はアーティファクトとして残す。 */
+export type Attachment = { run: string; name: string; size: number };
 
 export type ChatMessage = {
   role: "user" | "assistant";
   text: string;
   refs?: Ref[];
+  files?: Attachment[];
 };
 
 export type Settings = Record<string, unknown> & {
@@ -156,3 +171,16 @@ export async function api<T>(
 /** 画面に出す JSON。 */
 export const pretty = (value: unknown) =>
   value === undefined ? "" : JSON.stringify(value, null, 2);
+
+/** ファイルを Base64 にする(data: URL の後ろ半分)。 */
+export const base64 = (file: File) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve((reader.result as string).split(",")[1]);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+
+/** アーティファクトを開く URL。 */
+export const artifactUrl = (run: string, name: string) =>
+  `/api/runs/${run}/artifacts/${encodeURIComponent(name)}`;

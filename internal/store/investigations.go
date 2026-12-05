@@ -147,14 +147,6 @@ func (s *Store) FinishInvestigation(ctx context.Context, run string, report json
 	})
 }
 
-// RetryInvestigation は終わった調査を、集めた材料のまま pending に戻す。pending なら ErrState を返す。
-func (s *Store) RetryInvestigation(ctx context.Context, run string) error {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE investigations SET state = ?, report = NULL, error = '', repeat_of = '', updated_at = ? WHERE run_id = ? AND state != ?`,
-		string(InvestigationPending), now(), run, string(InvestigationPending))
-	return one(ctx, s.db, res, err, run)
-}
-
 // one は、実行の調査を 1 つ書き換えたかを確かめる。書き換えていなければ、調査がないなら ErrNotFound、あれば ErrState。
 func one(ctx context.Context, q querier, res sql.Result, err error, run string) error {
 	if err != nil {

@@ -3,109 +3,105 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md"]
   pull_request:
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+# 同じ PR(と main)の古い実行は、新しい push で打ち切る。結果は最新のものにしか意味がない。
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  # OS ごとに 1 ジョブで、テスト・ビルド・実行ファイルの起動確認までを続けて行う。
+  # ジョブを分けると、チェックアウト・Go と Node の準備・キャッシュの展開を何度も繰り返すことになる。
   test:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      # PDFium の WebAssembly を機械語にした結果。なければテストのたびに変換に数十秒かかる。
+          cache: false
+      # setup-go のキャッシュは鍵が go.sum だけで、一度保存すると依存を変えるまで中身が更新されず、
+      # このリポジトリ自身のパッケージを毎回コンパイルし直していた。鍵にコミットを含めて毎回保存し、
+      # 前方一致で一番新しいものを読む。PDFium の WebAssembly を機械語にした結果も一緒に置く。
+      - shell: bash
+        run: |
+          echo "GOCACHE=$RUNNER_TEMP/go-build" >> "$GITHUB_ENV"
+          echo "GOMODCACHE=$RUNNER_TEMP/go-mod" >> "$GITHUB_ENV"
       - uses: actions/cache@v6
         with:
           path: |
+            ${{ runner.temp }}/go-build
+            ${{ runner.temp }}/go-mod
             ~/.cache/agentic-andy/wazero
             ~/Library/Caches/agentic-andy/wazero
             ~/AppData/Local/agentic-andy/wazero
-          key: wazero-${{ runner.os }}-${{ hashFiles('go.sum') }}
-      # Ubuntu 23.10 以降は AppArmor が非特権のユーザー名前空間を禁じ、ブラウザのテストで Chrome がサンドボックスを作れない。
-      - if: runner.os == 'Linux'
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - if: runner.os == 'Linux'
-        run: test -z "$(gofmt -l .)"
-      - if: runner.os == 'Linux'
-        run: go generate ./cmd/andy && git diff --exit-code
-      - run: go vet ./...
-      - if: runner.os == 'Linux'
-        run: go test -race ./...
-      - if: runner.os != 'Linux'
-        run: go test ./...
-
-  # Windows は cgo なしでクロスビルドする。macOS の画面は cgo が要るので macOS で作る。Linux は画面なし(andy serve)。
-  build:
-    strategy:
-      matrix:
-        target:
-          - { goos: windows, goarch: amd64, os: ubuntu-latest, cgo: "0", ldflags: -H windowsgui, ext: .exe }
-          - { goos: darwin, goarch: arm64, os: macos-latest, cgo: "1" }
-          - { goos: linux, goarch: amd64, os: ubuntu-latest, cgo: "0" }
-    runs-on: ${{ matrix.target.os }}
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      # 画面は実行ファイルに埋め込むので、go build の前に作る
-      - run: npm ci && npm run build
-        working-directory: frontend
-      - run: go build -trimpath -ldflags "-s -w ${{ matrix.target.ldflags }}" -o dist/andy${{ matrix.target.ext }} ./cmd/andy
-        env:
-          GOOS: ${{ matrix.target.goos }}
-          GOARCH: ${{ matrix.target.goarch }}
-          CGO_ENABLED: ${{ matrix.target.cgo }}
-      - uses: actions/upload-artifact@v5
-        with:
-          name: andy-${{ matrix.target.goos }}-${{ matrix.target.goarch }}
-          path: dist/
-
-  frontend:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: frontend
-    steps:
-      - uses: actions/checkout@v6
+          key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-
       - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
-      - run: npm run lint
-      - run: npm run build
-      - run: npx playwright install --with-deps chromium
-      - run: npm test -- --trace off
+        working-directory: frontend
 
-  # 実行ファイルだけを各 OS に置いてトレイに常駐させ、2 つ目の起動がすぐ終わること、
-  # API でシナリオを登録して動かせること、OS のキーチェーンに書けることまで確かめる。
-  smoke:
-    needs: build
-    strategy:
-      matrix:
-        include:
-          - { artifact: andy-windows-amd64, os: windows-latest }
-          - { artifact: andy-darwin-arm64, os: macos-latest }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/download-artifact@v6
-        with:
-          name: ${{ matrix.artifact }}
+      # OS によらない確認は Linux で 1 回だけ行う。
+      - if: runner.os == 'Linux'
+        run: test -z "$(gofmt -l .)"
+      - if: runner.os == 'Linux'
+        run: go generate ./cmd/andy && git diff --exit-code
+      - if: runner.os == 'Linux'
+        run: npm run lint
+        working-directory: frontend
+      - if: runner.os == 'Linux'
+        run: npx playwright install --with-deps chromium && npm test -- --trace off
+        working-directory: frontend
+
+      # 画面は実行ファイルに埋め込むので、Go より先に作る。
+      - run: npm run build
+        working-directory: frontend
+      # Linux の画面は、GTK と WebKitGTK を実行時に読み込む Wails の purego 版で作る。画面とトレイのテストにはそれらと Xvfb を使う。
+      # Ubuntu 23.10 以降は AppArmor が非特権のユーザー名前空間を禁じ、ブラウザのテストで Chrome がサンドボックスを作れない。
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y libgtk-4-1 libwebkitgtk-6.0-4 xvfb dbus
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          go vet -tags purego ./... && go test -race -tags purego ./...
+      - if: runner.os != 'Linux'
+        run: go vet ./... && go test ./...
+
+      # Windows と Linux は cgo なしで作る。Windows はコンソールを出さない。macOS の画面は cgo が要る。
       - shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows) CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -H windowsgui" -o dist/andy.exe ./cmd/andy ;;
+            macOS)   CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o dist/andy ./cmd/andy ;;
+            Linux)   CGO_ENABLED=0 go build -tags purego -trimpath -ldflags "-s -w" -o dist/andy ./cmd/andy ;;
+          esac
+      - uses: actions/upload-artifact@v5
+        with:
+          name: andy-${{ runner.os }}
+          path: dist/
+
+      # 実行ファイルだけを置いてトレイに常駐させ、2 つ目の起動がすぐ終わること、
+      # API でタスクを登録して動かせること、OS のキーチェーンに書けることまで確かめる。
+      - if: runner.os != 'Linux'
+        shell: bash
         timeout-minutes: 5
         run: |
+          mkdir smoke && cp dist/andy* smoke/ && cd smoke
           trap 'cat andy.log' ERR
-          chmod +x andy*
           (./andy -data ./data > andy.log 2>&1 &)
           api() { curl -sf --retry 30 --retry-delay 1 --retry-connrefused -H 'content-type: application/json' "http://localhost:7391/api$@"; }
           version=$(api /tasks/smoke/draft -X PUT -d '{"scenario":{"steps":[

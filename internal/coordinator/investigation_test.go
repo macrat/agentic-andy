@@ -12,9 +12,10 @@ import (
 
 	"github.com/macrat/agentic-andy/internal/fakeai"
 	"github.com/macrat/agentic-andy/internal/investigate"
+	"github.com/macrat/agentic-andy/internal/llm"
 	"github.com/macrat/agentic-andy/internal/op"
 	"github.com/macrat/agentic-andy/internal/ops/file"
-	"github.com/macrat/agentic-andy/internal/ops/llm"
+	llmops "github.com/macrat/agentic-andy/internal/ops/llm"
 	"github.com/macrat/agentic-andy/internal/secrets"
 	"github.com/macrat/agentic-andy/internal/service"
 	"github.com/macrat/agentic-andy/internal/store"
@@ -51,7 +52,7 @@ func TestFailureIsInvestigatedAndFixedThroughChat(t *testing.T) {
 	keyring := &secrets.Memory{}
 	svc, err := service.Open(service.Options{
 		Dir: t.TempDir(), TempDir: t.TempDir(), Secrets: keyring,
-		Families:    []op.Family{file.Family, llm.Family},
+		Families:    []op.Family{file.Family, llmops.Family},
 		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Investigate: investigate.Investigator{Secrets: keyring}.Run,
 		Announce:    Announcement,
@@ -96,7 +97,7 @@ func TestFailureIsInvestigatedAndFixedThroughChat(t *testing.T) {
 		t.Errorf("Investigation = %+v, %v", v, err)
 	}
 
-	got, err := coord.Send(ctx, "直して", nil)
+	got, err := coord.Send(ctx, "直して", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

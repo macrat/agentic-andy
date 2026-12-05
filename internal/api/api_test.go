@@ -346,6 +346,29 @@ func TestCancelResumeAndResolveEffect(t *testing.T) {
 	if done := e.waitState(started.ID, "done"); done["output"] != 2.0 {
 		t.Errorf("output = %v", done["output"])
 	}
+	// 終わった実行は見送れない
+	if code := e.do("POST", "/api/runs/"+started.ID+"/skip", "", nil); code != 409 {
+		t.Errorf("skip done: %d", code)
+	}
+}
+
+// 止めた実行を見送ると、続けられなくなる。
+func TestSkip(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	e.approve(taskJSON)
+	var started struct{ ID string }
+	e.do("POST", "/api/tasks/demo/runs", `{"params":{"n":1}}`, &started)
+	e.waitStateJournal(started.ID)
+	e.do("POST", "/api/runs/"+started.ID+"/cancel", "", nil)
+	e.waitState(started.ID, "cancelled")
+	if code := e.do("POST", "/api/runs/"+started.ID+"/skip", "", nil); code != 204 {
+		t.Fatalf("skip: %d", code)
+	}
+	e.waitState(started.ID, "skipped")
+	if code := e.do("POST", "/api/runs/"+started.ID+"/resume", "", nil); code != 409 {
+		t.Errorf("resume skipped: %d", code)
+	}
 }
 
 // waitStateJournal は t.block が始まるまで待つ。
@@ -409,7 +432,7 @@ func TestSecretsListNamesOnly(t *testing.T) {
 func TestGuard(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
-	req, _ := http.NewRequest("GET", e.url+"/api/schema", nil)
+	req, _ := http.NewRequest("GET", e.url+"/api/tasks", nil)
 	req.Host = "evil.example"
 	if res, _ := http.DefaultClient.Do(req); res.StatusCode != 403 {
 		t.Errorf("foreign host: %d", res.StatusCode)
@@ -473,20 +496,6 @@ func TestArtifacts(t *testing.T) {
 		t.Errorf("html: %v", res.Header)
 	}
 
-	if code := e.do("DELETE", "/api/runs/"+started.ID+"/artifacts/page.html", "", nil); code != 204 {
-		t.Errorf("delete: %d", code)
-	}
-	if res := get("/api/runs/" + started.ID + "/artifacts/page.html"); res.StatusCode != 404 {
-		t.Errorf("deleted: %d", res.StatusCode)
-	}
-	// 外から渡すファイルは、タスクのアーティファクトとして置く
-	var put map[string]any
-	if code := e.do("PUT", "/api/tasks/demo/artifacts/in.csv", `{"content":"YSxi"}`, &put); code != 200 || put["task"] != "demo" || put["size"] != 3.0 {
-		t.Errorf("put: %d %v", code, put)
-	}
-	if code := e.do("PUT", "/api/tasks/demo/artifacts/a%5Cb", `{"content":"YSxi"}`, nil); code != 400 {
-		t.Errorf("put a\\b: %d", code)
-	}
 	// 実行を消してもアーティファクトは残る
 	if code := e.do("DELETE", "/api/runs/"+started.ID, "", nil); code != 204 {
 		t.Errorf("delete run: %d", code)
@@ -513,19 +522,6 @@ func TestValues(t *testing.T) {
 		if run := e.waitState(started.ID, "done"); run["output"] != want {
 			t.Errorf("output = %v, want %v", run["output"], want)
 		}
-	}
-	if code := e.do("PUT", "/api/kv/counter/m", `{"value":{"a":1}}`, nil); code != 204 {
-		t.Errorf("put: %d", code)
-	}
-	var list []map[string]any
-	if e.do("GET", "/api/kv?store=counter", "", &list); len(list) != 2 || list[1]["key"] != "n" || list[1]["value"] != 2.0 {
-		t.Errorf("list = %v", list)
-	}
-	if code := e.do("DELETE", "/api/kv/counter/n", "", nil); code != 204 {
-		t.Errorf("delete: %d", code)
-	}
-	if e.do("GET", "/api/kv", "", &list); len(list) != 1 {
-		t.Errorf("after delete = %v", list)
 	}
 }
 
@@ -561,7 +557,7 @@ func TestTrialRunsDraftWithoutSending(t *testing.T) {
 		t.Fatalf("trial: %d", code)
 	}
 	run := e.waitState(started.ID, "done")
-	if run["trial"] != true || run["output"] != 1.0 {
+	if run["kind"] != "trial" || run["output"] != 1.0 {
 		t.Errorf("run = %v", run)
 	}
 	var evs []map[string]any

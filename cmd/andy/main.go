@@ -20,11 +20,13 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"gopkg.in/natefinch/lumberjack.v2"
@@ -108,7 +110,8 @@ func openLog(dir string) (*slog.Logger, io.Closer, error) {
 }
 
 // start は HTTP で待ち受けてサービスを開く。
-func start(c config, log *slog.Logger) (*server, error) {
+// notify が nil でなければ、利用者に知らせたいことをそれで知らせる。
+func start(c config, log *slog.Logger, notify func(service.Notice)) (*server, error) {
 	host, _, err := net.SplitHostPort(c.addr)
 	if err != nil {
 		return nil, err
@@ -124,6 +127,8 @@ func start(c config, log *slog.Logger) (*server, error) {
 	svc, err := service.Open(service.Options{Dir: c.dir, Secrets: keyring, Families: ops.Families, Logger: log,
 		Investigate: investigate.Investigator{Secrets: keyring}.Run,
 		Announce:    coordinator.Announcement,
+		Report:      coordinator.Report,
+		Notify:      notify,
 	})
 	if err != nil {
 		l.Close()
@@ -133,9 +138,13 @@ func start(c config, log *slog.Logger) (*server, error) {
 	mux := http.NewServeMux()
 	mux.Handle("/api/", api.New(svc, coord, log))
 	mux.Handle("/", http.FileServerFS(frontend.Files))
+	// 止めるときは、経過を流し続ける応答のような終わらないリクエストも打ち切る
+	ctx, cancel := context.WithCancel(context.Background())
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
+	srv.RegisterOnShutdown(cancel)
 	s := &server{
 		svc:  svc,
-		srv:  &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second},
+		srv:  srv,
 		url:  "http://" + l.Addr().String() + "/",
 		errc: make(chan error, 1),
 	}
@@ -156,11 +165,11 @@ func serve(args []string) error {
 		return err
 	}
 	defer file.Close()
-	s, err := start(c, log)
+	s, err := start(c, log, nil)
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	select {
 	case err := <-s.errc:
@@ -180,7 +189,7 @@ func desktop(args []string) error {
 	if err != nil {
 		return err
 	}
-	s, err := start(c, log)
+	s, err := start(c, log, func(n service.Notice) { app.Notify(notice(n)) })
 	if err != nil {
 		return err
 	}
@@ -199,6 +208,16 @@ func desktop(args []string) error {
 		err = errors.Join(err, serveErr)
 	}
 	return err
+}
+
+// notice は、利用者に知らせたいことを OS の通知にする。押すと、承認待ちならタスクの画面を、失敗ならチャットのそのカードを開く。
+func notice(n service.Notice) gui.Notice {
+	switch n.Kind {
+	case service.NoticeFailed:
+		return gui.Notice{ID: "run-" + n.Run, Title: "タスク " + n.Task + " が失敗しました", Body: n.Message, Path: "/chat/run/" + url.PathEscape(n.Run)}
+	default:
+		return gui.Notice{ID: "task-" + n.Task, Title: "タスク " + n.Task + " が承認を待っています", Body: "内容を確かめて承認してください。", Path: "/tasks/" + url.PathEscape(n.Task)}
+	}
 }
 
 // defaultDataDir は OS ごとのアプリのデータの置き場所。

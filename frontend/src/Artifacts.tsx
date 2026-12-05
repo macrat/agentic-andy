@@ -1,4 +1,4 @@
-import type { Artifact } from "./api.ts";
+import { type Artifact, artifactUrl } from "./api.ts";
 import { when } from "./queries.ts";
 import { Icon } from "./ui.tsx";
 
@@ -22,7 +22,7 @@ export function Artifacts({ artifacts }: { artifacts: Artifact[] }) {
   return (
     <ul className="artifacts">
       {artifacts.map((a) => {
-        const url = `/api/runs/${a.run}/artifacts/${encodeURIComponent(a.name)}`;
+        const url = artifactUrl(a.run, a.name);
         return (
           <li key={`${a.run}/${a.name}`}>
             <Icon name="file" />

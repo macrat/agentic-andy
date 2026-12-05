@@ -1,4 +1,4 @@
-//go:build !windows && !darwin
+//go:build !windows && !darwin && !linux
 
 package gui
 
@@ -17,3 +17,4 @@ func New(*slog.Logger) (*App, error) {
 
 func (*App) Run(string, Scheduler) error { panic("unreachable") }
 func (*App) Quit()                       { panic("unreachable") }
+func (*App) Notify(Notice)               { panic("unreachable") }

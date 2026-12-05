@@ -189,19 +189,6 @@ test("実行が残したアーティファクトを、実行とタスクから�
     .toBeVisible();
 });
 
-test("タスクに渡すファイルを置く", async ({ page }) => {
-  const state = await mockApi(page);
-  await page.goto("/#/tasks/daily-report");
-  await page.getByLabel("タスクに渡すファイル").setInputFiles({
-    name: "テンプレート.txt",
-    mimeType: "text/plain",
-    buffer: Buffer.from("こんにちは"),
-  });
-  await expect(page.getByRole("link", { name: "テンプレート.txt", exact: true }))
-    .toBeVisible();
-  expect(state.artifacts[0]).toMatchObject({ task: "daily-report", size: 15 });
-});
-
 test("残す日数を、既定値から変える", async ({ page }) => {
   const state = await mockApi(page);
   await page.goto("/#/settings");
@@ -225,7 +212,7 @@ test("承認の前に、外へ送らずに試しに動かして結果を見る",
   await card.getByRole("button", { name: "試しに動かす" }).click();
   await expect(card.getByRole("link", { name: /試し · 完了/ })).toBeVisible();
   expect(state.calls).toContain("POST /tasks/daily-report/runs");
-  expect(state.runs[0]).toMatchObject({ task: "daily-report", trial: true });
+  expect(state.runs[0]).toMatchObject({ task: "daily-report", kind: "trial" });
   expect(state.tasks["daily-report"].approved).toBe(true);
 });
 
@@ -235,4 +222,129 @@ test("すべての自動の起動を一時停止し、状態を下に出す", as
   await page.getByText("すべて一時停止").click();
   await expect.poll(() => state.paused).toBe(true);
   await expect(page.getByRole("link", { name: "自動の起動を一時停止中" })).toBeVisible();
+});
+
+test("失敗を今回は見送る", async ({ page }) => {
+  const state = await mockApi(page, {
+    reply: (text) => text === "失敗" ? [{ kind: "run", id: "run-1" }] : [],
+  });
+  await page.goto("/");
+  const chat = await say(page, "失敗");
+  await chat.getByRole("button", { name: "今回は見送る" }).click();
+  await expect(chat.getByText(/見送り ·/)).toBeVisible();
+  await expect(chat.getByRole("button", { name: "直してもらう" })).toHaveCount(0);
+  expect(state.runs[0].state).toBe("skipped");
+  // 止まった理由は残る
+  await expect(chat.getByText("セレクタ #q が見つかりません")).toBeVisible();
+});
+
+test("タスクを消すのは、確認のカードで消すを押したときだけ", async ({ page }) => {
+  const state = await mockApi(page, {
+    reply: () => [{ kind: "deletion", id: "daily-report" }],
+  });
+  await page.goto("/");
+  const chat = await say(page, "日報のタスクを消して");
+  const card = chat.getByRole("region", { name: "daily-report を消すかの確認" });
+  await expect(card).toBeVisible();
+  expect(state.tasks["daily-report"]).toBeDefined();
+  await card.getByRole("button", { name: "消す" }).click();
+  await expect(chat.getByText("タスク daily-report はありません(消しました)。")).toBeVisible();
+  expect(state.tasks["daily-report"]).toBeUndefined();
+  expect(state.calls).toContain("DELETE /tasks/daily-report");
+});
+
+test("消すのをやめたタスクは残る", async ({ page }) => {
+  const state = await mockApi(page, {
+    reply: () => [{ kind: "deletion", id: "daily-report" }],
+  });
+  await page.goto("/");
+  const chat = await say(page, "日報のタスクを消して");
+  await chat.getByRole("button", { name: "やめる" }).click();
+  await expect(chat.getByText("タスク daily-report は消さずに残しました。")).toBeVisible();
+  expect(state.tasks["daily-report"]).toBeDefined();
+});
+
+test("試しに動かした結果は、開き直しても承認のカードに残る", async ({ page }) => {
+  const state = await mockApi(page);
+  state.tasks["daily-report"].draft = revision("v2");
+  await page.goto("/#/tasks/daily-report");
+  const card = page.getByRole("region", { name: "daily-report の承認" });
+  await card.getByRole("button", { name: "試しに動かす" }).click();
+  await expect(card.getByRole("link", { name: /試し · 完了/ })).toBeVisible();
+  await page.reload();
+  await expect(card.getByRole("link", { name: /試し · 完了/ })).toBeVisible();
+  // 版が変わると、前の版を試した結果は出さない
+  state.tasks["daily-report"].draft = revision("v3");
+  await page.reload();
+  await expect(card.getByRole("button", { name: "試しに動かす" })).toBeVisible();
+  await expect(card.getByRole("link", { name: /試し/ })).toHaveCount(0);
+});
+
+test("待つステップで待っている実行は、再開の日時を出す", async ({ page }) => {
+  const state = await mockApi(page);
+  Object.assign(state.runs[0], { state: "running", error: undefined, waitUntil: "2026-12-08T00:00:00Z" });
+  await page.goto("/#/tasks");
+  const row = page.getByRole("row", { name: /daily-report/ });
+  await expect(row.getByRole("link", { name: /待機中、再開は 12\/8\(火\)/ })).toBeVisible();
+});
+
+test("通知で開いた失敗は、チャットのそのカードに印を付ける", async ({ page }) => {
+  const state = await mockApi(page);
+  state.chat.push(
+    { role: "assistant", text: "タスク daily-report が失敗しました。", refs: [{ kind: "run", id: "run-1" }] },
+    { role: "assistant", text: "ほかの話" },
+  );
+  await page.goto("/#/chat/run/run-1");
+  const focused = page.locator(".message.focused");
+  await expect(focused).toHaveCount(1);
+  await expect(focused.getByRole("button", { name: "直してもらう" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "チャット" })).toHaveAttribute("aria-current", "page");
+});
+
+test("チャットにファイルを添えて送る", async ({ page }) => {
+  const state = await mockApi(page);
+  await page.goto("/");
+  const chat = page.getByRole("region", { name: "コーディネーター" });
+  await page.getByLabel("添えるファイルを選ぶ").setInputFiles([
+    { name: "テンプレート.txt", mimeType: "text/plain", buffer: Buffer.from("こんにちは") },
+    { name: "請求書.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF") },
+  ]);
+  await page.getByRole("button", { name: "請求書.pdf を外す" }).click();
+  await expect(chat.getByLabel("添えるファイル", { exact: true }).getByText("テンプレート.txt")).toBeVisible();
+  await say(page, "このテンプレートで返信して");
+  const sent = chat.locator(".message.user").getByLabel("添えたファイル");
+  await expect(sent.getByRole("link", { name: "テンプレート.txt" }))
+    .toHaveAttribute("href", `/api/runs/chat-0-0/artifacts/${encodeURIComponent("テンプレート.txt")}`);
+  await expect(chat.getByLabel("添えるファイル", { exact: true })).toHaveCount(0);
+  expect(state.chat[0].files).toEqual([{ run: "chat-0-0", name: "テンプレート.txt", size: 15 }]);
+});
+
+test("変更の承認では、今の版から変わったところに印を付ける", async ({ page }) => {
+  const state = await mockApi(page);
+  state.tasks["daily-report"].draft = revision("v2", {
+    trigger: { schedule: "0 18 * * 1-5", args: { keyword: "請求書" } },
+    flows: [
+      ...revision("v1").flows,
+      { step: "notify", path: "/steps/2", to: "mcp:chat/post", from: ["browser.read:title"], trial: false },
+    ],
+  });
+  await page.goto("/#/tasks/daily-report");
+  const card = page.getByRole("region", { name: "daily-report の承認" });
+  await expect(card.getByText("変更の承認を待っています")).toBeVisible();
+  const facts = card.locator("dl.facts");
+  await expect(facts.locator("dt", { hasText: "起動" }).locator(".changed")).toHaveText("変更");
+  await expect(facts.locator("dt", { hasText: "アクセスするサイト" }).locator(".changed")).toHaveCount(0);
+  const rows = card.locator("table.grid tbody tr");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0).locator(".changed")).toHaveCount(0);
+  await expect(rows.nth(1).locator(".changed")).toHaveText("新しい");
+});
+
+test("初めての承認では、変わったところの印を付けない", async ({ page }) => {
+  const state = await mockApi(page);
+  state.tasks["fresh"] = { name: "fresh", approved: false, enabled: false, pending: true, draft: revision("v1") };
+  await page.goto("/#/tasks/fresh");
+  const card = page.getByRole("region", { name: "fresh の承認" });
+  await expect(card.getByText("承認を待っています")).toBeVisible();
+  await expect(card.locator(".changed")).toHaveCount(0);
 });

@@ -56,6 +56,8 @@ export async function mockApi(
     runs: [{
       id: "run-1",
       task: "daily-report",
+      version: "v1",
+      kind: "manual",
       state: "failed",
       error: { path: "/steps/1", message: "セレクタ #q が見つかりません", key: "post" },
       createdAt: "2026-12-04T00:00:00Z",
@@ -96,7 +98,14 @@ export async function mockApi(
     if (key === "GET /tasks") return json(Object.values(state.tasks).map(summary));
     if ((m = key.match(/^GET \/tasks\/([^/]+)$/))) {
       const t = state.tasks[m[1]];
-      return t ? json({ ...t, ...summary(t) }) : errors("", "ありません", 404);
+      if (!t) return errors("", "ありません", 404);
+      const trial = (r?: Revision) =>
+        r && { ...r, trial: state.runs.find((x) => x.task === t.name && x.kind === "trial" && x.version === r.version) };
+      return json({ ...t, ...summary(t), current: trial(t.current), draft: trial(t.draft) });
+    }
+    if ((m = key.match(/^DELETE \/tasks\/([^/]+)$/))) {
+      delete state.tasks[m[1]];
+      return none();
     }
     if ((m = key.match(/^PUT \/tasks\/([^/]+)\/draft$/))) {
       if (!body.scenario) return errors("/scenario", "シナリオが要る");
@@ -120,10 +129,12 @@ export async function mockApi(
       return none();
     }
     if ((m = key.match(/^POST \/tasks\/([^/]+)\/runs$/))) {
+      const t = state.tasks[m[1]];
       const run: RunSummary = {
         id: `run-${state.runs.length + 1}`,
         task: m[1],
-        trial: body?.trial,
+        version: ((body?.trial && t.draft) || t.current)!.version,
+        kind: body?.trial ? "trial" : "manual",
         state: "done",
         createdAt: "2026-12-05T00:00:00Z",
         updatedAt: "2026-12-05T00:00:10Z",
@@ -145,9 +156,10 @@ export async function mockApi(
       const artifacts = state.artifacts.filter((a) => a.run === r.id);
       return json({ ...r, scenario, artifacts } satisfies Run);
     }
-    if ((m = key.match(/^POST \/runs\/([^/]+)\/(resume|cancel|effects)$/))) {
+    if ((m = key.match(/^POST \/runs\/([^/]+)\/(resume|cancel|effects|skip)$/))) {
       const r = state.runs.find((r) => r.id === m![1])!;
       if (m[2] === "resume") Object.assign(r, { state: "running", error: undefined });
+      if (m[2] === "skip") r.state = "skipped";
       return none();
     }
     if (key.endsWith("/events")) {
@@ -157,17 +169,6 @@ export async function mockApi(
           JSON.stringify({ time: "2026-12-04T00:00:30Z", type: "error", key: "post", path: "/steps/1", error: "セレクタ #q が見つかりません" })
         }\n\n`,
       });
-    }
-    if ((m = key.match(/^PUT \/tasks\/([^/]+)\/artifacts\/(.+)$/))) {
-      const artifact: Artifact = {
-        run: "upload-1",
-        task: m[1],
-        name: decodeURIComponent(m[2]),
-        size: atob(body.content).length,
-        createdAt: "2026-12-04T01:00:00Z",
-      };
-      state.artifacts.unshift(artifact);
-      return json(artifact);
     }
     if (key === "GET /artifacts") {
       const task = new URL(request.url()).searchParams.get("task");
@@ -179,8 +180,13 @@ export async function mockApi(
     }
     if (key === "GET /chat") return json(state.chat);
     if (key === "POST /chat") {
+      const files = (body.files ?? []).map((f: { name: string; content: string }, i: number) => ({
+        run: `chat-${state.chat.length}-${i}`,
+        name: f.name,
+        size: atob(f.content).length,
+      }));
       state.chat.push(
-        { role: "user", text: body.text, refs: body.refs },
+        { role: "user", text: body.text, refs: body.refs, ...(files.length ? { files } : {}) },
         { role: "assistant", text: `**${body.text}** を受けました。`, refs: reply(body.text) },
       );
       return json(state.chat);

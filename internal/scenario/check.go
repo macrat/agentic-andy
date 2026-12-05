@@ -12,7 +12,7 @@ import (
 )
 
 // Check はスキーマでは表せない決まりを確かめ、違反を返す。名前の重複、見えない名前の参照、
-// 関数の呼び方の誤りと再帰、ブラウザで開けるオリジン、並列の中のブラウザ操作。
+// 関数の呼び方の誤りと再帰、ログインのし直し方、ブラウザで開けるオリジン、並列の中のブラウザ操作。
 func Check(s *Scenario) diag.List {
 	var errs diag.List
 	for _, p := range s.Procedures() {
@@ -27,7 +27,32 @@ func Check(s *Scenario) diag.List {
 		// 再帰があると、以下の関数を辿る検査が終わらない
 		return errs
 	}
+	errs = append(errs, checkLogin(s)...)
 	return append(errs, checkBrowser(s)...)
+}
+
+// checkLogin は、ログインする関数があり、引数を取らず、ほかの場所から呼ばれないことを確かめる。
+func checkLogin(s *Scenario) diag.List {
+	var errs diag.List
+	if s.Login == nil {
+		return nil
+	}
+	f, ok := s.Functions[s.Login.Call]
+	switch {
+	case !ok:
+		errs.Add("/login/call", "未定義の関数です: %s", s.Login.Call)
+		return errs
+	case len(f.Params) > 0:
+		errs.Add("/login/call", "ログインする関数は引数を取れない")
+	}
+	for _, p := range s.Procedures() {
+		Walk(p.Steps, func(step Step) {
+			if c, ok := step.(*CallStep); ok && c.Function == s.Login.Call {
+				errs.Add(diag.Pointer(c.Path, "call"), "ログインする関数は呼ばない。ログインのページが出たら自動で呼ぶ")
+			}
+		})
+	}
+	return errs
 }
 
 func checkProcedure(p *Procedure, functions map[string]*Procedure) diag.List {

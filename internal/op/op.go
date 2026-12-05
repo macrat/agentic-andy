@@ -57,6 +57,14 @@ func (v *Value) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// Reveal は値を文字列にする。秘密情報なら origin で保管庫から引く(Env.Reveal)。書いていなければ空。
+func (v Value) Reveal(ctx context.Context, env *Env, origin string) (string, error) {
+	if v.V == nil {
+		return "", nil
+	}
+	return env.Reveal(ctx, v.V, origin)
+}
+
 // ArgKind は引数の書き方。
 type ArgKind int
 
@@ -81,6 +89,8 @@ type Arg struct {
 	Schema map[string]any
 	// Check は Literal の値を、Schema では書けない決まりで読み込むときに確かめる。
 	Check func(v any) error
+	// Reads なら、値は作業フォルダのファイルのパス(かその配列)で、操作はその中身を送り先に渡す。承認画面に出どころとして出す。
+	Reads bool
 
 	once     sync.Once
 	compiled *schema.Schema
@@ -375,6 +385,31 @@ func Session[T io.Closer](ctx context.Context, env *Env, key string, open func(c
 		s.value = v
 	}
 	return s.value.(T), nil
+}
+
+// ErrLoginRequired は、ブラウザのセッションが切れてログインのページが出ていること。
+// 実行器はシナリオの login の関数でログインし直し、操作をやり直す。
+var ErrLoginRequired = errors.New("ログインのページが出ています。セッションが切れたようです")
+
+// Login は、操作に伝える、ログインのページの見分け方。
+type Login struct {
+	// When はログインのページにだけある要素の CSS セレクタ。
+	When string
+	// Active なら、ログインし直している最中。ログインのページが出ていても ErrLoginRequired にしない。
+	Active bool
+}
+
+type loginKey struct{}
+
+// WithLogin は、ログインのページの見分け方を操作に伝える。
+func WithLogin(ctx context.Context, l Login) context.Context {
+	return context.WithValue(ctx, loginKey{}, l)
+}
+
+// LoginOf は WithLogin で伝えた見分け方を返す。伝えていなければ ok が false。
+func LoginOf(ctx context.Context) (l Login, ok bool) {
+	l, ok = ctx.Value(loginKey{}).(Login)
+	return l, ok
 }
 
 // Inspector は、実行が失敗したときに、調べる材料として今の状態を文章で書き出せるもの。Session で作るものが持つ。

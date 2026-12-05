@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -79,6 +80,59 @@ func TestUnfinishedRunResumesAfterRestart(t *testing.T) {
 			t.Fatalf("state = %s", r.State)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// 閉じる途中で終わり切った実行は running のまま残さず、次に開いたときに動かし直さない。
+func TestRunFinishedWhileClosingIsDone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir, tmp := t.TempDir(), t.TempDir()
+	var calls atomic.Int32
+	family := op.Family{Specs: []*op.Spec{
+		{Name: "t.late", Run: func(ctx context.Context, c *op.Call) (any, error) {
+			calls.Add(1)
+			<-ctx.Done() // 止められても最後まで動き切る操作
+			return "late", nil
+		}},
+	}}
+	open := func() *Service {
+		s, err := Open(Options{Dir: dir, Secrets: &secrets.Memory{}, Families: []op.Family{family}, TempDir: tmp,
+			Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := open()
+	d, err := s.PutDraft(ctx, "a", []byte(`{"scenario":{"steps":[{"id":"x","op":"t.late"}],"output":{"$ref":"x"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Approve(ctx, "a", d.Version); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.Start(ctx, "a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	s.Close()
+
+	// 開き直す前に記録を見る。開き直すと running の実行は記録から続きを動かすので、残っていたかが見えなくなる
+	st, err := store.Open(filepath.Join(dir, "andy.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := st.Run(ctx, id)
+	st.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.State != store.Done || string(r.Output) != `"late"` || calls.Load() != 1 {
+		t.Errorf("state = %s, output = %s, calls = %d", r.State, r.Output, calls.Load())
 	}
 }
 
@@ -210,5 +264,25 @@ func TestSchedulerPauseSurvivesRestart(t *testing.T) {
 	defer s.Close()
 	if !s.SchedulerPaused() {
 		t.Error("pause is lost")
+	}
+}
+
+// 読んだタスクを覚えておく数には上限がある。版を変え続けても際限なく増えない。
+func TestTaskCacheIsBounded(t *testing.T) {
+	t.Parallel()
+	family := op.Family{Specs: []*op.Spec{{Name: "t.x", Run: func(context.Context, *op.Call) (any, error) { return nil, nil }}}}
+	s, err := Open(Options{Dir: t.TempDir(), TempDir: t.TempDir(), Secrets: &secrets.Memory{}, Families: []op.Family{family},
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for i := range maxLoaded * 2 {
+		if _, err := s.load(store.Document{Name: "a", Version: fmt.Sprint(i), Body: []byte(`{"scenario":{"steps":[{"id":"x","op":"t.x"}]}}`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(s.tasks.loaded); n > maxLoaded {
+		t.Errorf("覚えているタスク %d 件 > 上限 %d", n, maxLoaded)
 	}
 }

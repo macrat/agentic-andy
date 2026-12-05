@@ -1,49 +1,34 @@
-// Package llm は LLM に文章や構造化した値を作らせる操作と、Jev に判定させる操作。
+// Package llm は、LLM に文章や構造化した値を作らせる操作と、Jev に判定させる操作。
+// LLM への問い合わせは internal/llm が受け持つ。
 package llm
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
-	"slices"
 
 	"github.com/macrat/agentic-andy/internal/expr"
+	client "github.com/macrat/agentic-andy/internal/llm"
 	"github.com/macrat/agentic-andy/internal/op"
 	"github.com/macrat/agentic-andy/internal/schema"
 )
 
-var modelID = map[string]any{"type": "string", "pattern": "^[a-z0-9-]+/.+$"}
-
-var baseURL = map[string]any{"type": "string", "pattern": "^https?://"}
-
-// Settings は設定の節 llm。
-type Settings struct {
-	// Model は、シナリオで model を省いたときに使うモデル。
-	Model string `json:"model"`
-	// Providers は `プロバイダ/モデル名` のプロバイダ。
-	Providers map[string]Provider `json:"providers"`
-	Jev       Jev                 `json:"jev"`
-}
-
-// Provider は LLM の接続先。
-type Provider struct {
-	// Type は API の種類。openai は Chat Completions で、OpenAI 互換のサーバー(Ollama など)にも使う。
-	Type string `json:"type"`
-	// BaseURL は SDK のベース URL。省くと種類ごとの公式の接続先。
-	BaseURL string `json:"baseURL"`
-	// MaxTokens は出力の上限。省くと Anthropic は 16384、ほかは API の既定値。
-	MaxTokens int64 `json:"maxTokens"`
-	// APIKey は API キーの秘密情報。BaseURL のオリジンで引く。省くと送らない。
-	APIKey op.Value `json:"apiKey,omitzero"`
-}
-
-// Jev は TypeSafe AI の System One の接続先。
+// Jev は TypeSafe AI の System One の接続先。設定の節 llm の jev に書く。
 type Jev struct {
 	BaseURL string `json:"baseURL"`
 	Model   string `json:"model"`
 	// APIKey は API キーの秘密情報。BaseURL のオリジンで引く。省くと送らない。
 	APIKey op.Value `json:"apiKey,omitzero"`
+}
+
+func settingsSchema() map[string]any {
+	properties := maps.Clone(client.SettingsProperties)
+	properties["jev"] = map[string]any{
+		"type": "object", "additionalProperties": false,
+		"properties": map[string]any{"baseURL": client.BaseURL, "model": op.NonEmptyString, "apiKey": op.SecretSchema},
+	}
+	return map[string]any{"type": "object", "additionalProperties": false, "properties": properties}
 }
 
 var question = map[string]any{
@@ -80,30 +65,8 @@ var question = map[string]any{
 
 // Family は LLM と Jev の操作。
 var Family = op.Family{
-	Section: "llm",
-	SettingsSchema: map[string]any{
-		"type": "object", "additionalProperties": false,
-		"properties": map[string]any{
-			"model": modelID,
-			"providers": map[string]any{
-				"type":          "object",
-				"propertyNames": map[string]any{"pattern": "^[a-z0-9-]+$"},
-				"additionalProperties": map[string]any{
-					"type": "object", "additionalProperties": false, "required": []any{"type"},
-					"properties": map[string]any{
-						"type":      map[string]any{"enum": slices.Sorted(maps.Keys(apis))},
-						"baseURL":   baseURL,
-						"maxTokens": map[string]any{"type": "integer", "minimum": 1},
-						"apiKey":    op.SecretSchema,
-					},
-				},
-			},
-			"jev": map[string]any{
-				"type": "object", "additionalProperties": false,
-				"properties": map[string]any{"baseURL": baseURL, "model": op.NonEmptyString, "apiKey": op.SecretSchema},
-			},
-		},
-	},
+	Section:        client.Section,
+	SettingsSchema: settingsSchema(),
 	Specs: []*op.Spec{
 		{
 			Name:      "llm",
@@ -112,13 +75,17 @@ var Family = op.Family{
 			Args: []*op.Arg{
 				{Name: "prompt", Description: "指示。文字列以外は JSON にする"},
 				{Name: "input", Optional: true, Description: "指示の後ろに付ける材料。文字列以外は JSON にする"},
+				{Name: "files", Optional: true, Reads: true,
+					Schema: map[string]any{"type": "array", "items": op.NonEmptyString, "minItems": 1},
+					Description: "LLM に直接見せる PDF か画像(PNG・JPEG・GIF・WebP)の、作業フォルダからのパスの配列。" +
+						"スキャンした PDF のように文字を取り出せないもの(pdf.text が空を返すもの)を読ませるときに使う。1 つ 20 MB まで"},
 				{Name: "schema", Kind: op.Literal, Optional: true, Schema: map[string]any{"type": "object"},
 					Check: func(v any) error {
 						_, err := compileSchema(v)
 						return err
 					},
 					Description: "出力の JSON Schema"},
-				{Name: "model", Kind: op.Literal, Optional: true, Schema: modelID,
+				{Name: "model", Kind: op.Literal, Optional: true, Schema: client.ModelID,
 					Description: "`プロバイダ/モデル名`(例: anthropic/claude-sonnet-5-5)。省くと設定の既定のモデル"},
 			},
 			Run: generate,
@@ -138,40 +105,12 @@ var Family = op.Family{
 	},
 }
 
-// load は設定 llm を読み、省いたところを既定値で埋める。
-func load(env *op.Env) (Settings, error) {
-	settings, err := op.Settings[Settings](env, "llm")
-	if err != nil {
-		return settings, err
-	}
-	for name, p := range settings.Providers {
-		if p.BaseURL == "" {
-			p.BaseURL = apis[p.Type].baseURL
-			settings.Providers[name] = p
-		}
-	}
-	if settings.Jev.BaseURL == "" {
-		settings.Jev.BaseURL = "https://api.typesafe.ai/v1"
-	}
-	if settings.Jev.Model == "" {
-		settings.Jev.Model = "jev-latest"
-	}
-	return settings, nil
-}
-
 func generate(ctx context.Context, c *op.Call) (any, error) {
-	settings, err := load(c.Env)
-	if err != nil {
-		return nil, err
-	}
 	model, _ := c.Args["model"].(string)
-	api, r, err := resolve(ctx, c.Env, settings, model)
-	if err != nil {
-		return nil, err
-	}
 	sch, _ := c.Args["schema"].(map[string]any)
 	var compiled *schema.Schema
 	if sch != nil {
+		var err error
 		if compiled, err = compileSchema(sch); err != nil {
 			return nil, err
 		}
@@ -180,12 +119,39 @@ func generate(ctx context.Context, c *op.Call) (any, error) {
 	if _, ok := c.Args["input"]; ok {
 		prompt += "\n\n" + c.String("input")
 	}
-	r.turns, r.schema = []Turn{{Role: User, Text: prompt}}, sch
-	text, err := api.generate(ctx, r)
+	files, err := readFiles(c)
+	if err != nil {
+		return nil, err
+	}
+	text, err := client.Generate(ctx, c.Env, model, client.Request{Turns: []client.Turn{{Role: client.User, Text: prompt, Files: files}}, Schema: sch})
 	if err != nil || compiled == nil {
 		return text, err
 	}
-	return parse(text, compiled)
+	return compiled.Decode([]byte(text), "LLM の出力")
+}
+
+// readFiles は引数 files のファイルを作業フォルダから読む。
+func readFiles(c *op.Call) ([]client.File, error) {
+	paths, _ := c.Args["files"].([]any)
+	var files []client.File
+	for _, p := range paths {
+		name := p.(string)
+		f, err := c.Env.Workdir.Open(name)
+		if err != nil {
+			return nil, err
+		}
+		data, err := io.ReadAll(io.LimitReader(f, client.MaxFileSize+1))
+		f.Close()
+		if err != nil {
+			return nil, err
+		}
+		file, err := client.NewFile(name, data)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, file)
+	}
+	return files, nil
 }
 
 func compileSchema(v any) (*schema.Schema, error) {
@@ -196,30 +162,21 @@ func compileSchema(v any) (*schema.Schema, error) {
 	return s, nil
 }
 
-// parse は LLM が出した JSON を読み、schema に合うかを確かめる。
-func parse(text string, compiled *schema.Schema) (any, error) {
-	return decodeValid([]byte(text), compiled, "LLM の出力")
-}
-
-// decodeValid は JSON を読み、schema に合うかを確かめる。what はエラーで呼ぶ名前。
-func decodeValid(raw []byte, compiled *schema.Schema, what string) (any, error) {
-	var v any
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return nil, fmt.Errorf("%sが JSON として読めません: %w", what, err)
-	}
-	if errs := compiled.Validate(v, ""); len(errs) > 0 {
-		return nil, fmt.Errorf("%sが schema に合いません: %w", what, errs)
-	}
-	return v, nil
-}
-
 func judge(ctx context.Context, c *op.Call) (any, error) {
-	settings, err := load(c.Env)
+	settings, err := op.Settings[struct {
+		Jev Jev `json:"jev"`
+	}](c.Env, client.Section)
 	if err != nil {
 		return nil, err
 	}
 	jev := settings.Jev
-	key, err := apiKey(ctx, c.Env, jev.APIKey, jev.BaseURL)
+	if jev.BaseURL == "" {
+		jev.BaseURL = "https://api.typesafe.ai/v1"
+	}
+	if jev.Model == "" {
+		jev.Model = "jev-latest"
+	}
+	key, err := jev.APIKey.Reveal(ctx, c.Env, jev.BaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -235,12 +192,4 @@ func judge(ctx context.Context, c *op.Call) (any, error) {
 		return nil, err
 	}
 	return map[string]any{"answers": answers}, nil
-}
-
-// apiKey は、設定の API キーを接続先のオリジンで引く。書いていなければ空。
-func apiKey(ctx context.Context, env *op.Env, key op.Value, baseURL string) (string, error) {
-	if key.V == nil {
-		return "", nil
-	}
-	return env.Reveal(ctx, key.V, baseURL)
 }

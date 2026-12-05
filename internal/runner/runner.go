@@ -6,6 +6,7 @@ package runner
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -54,6 +55,7 @@ type Event struct {
 	Time time.Time `json:"time"`
 	// Type は start(操作や待ちを始めた)、done(終えた。出力は記録の Key にある)、error(ステップが失敗した)、
 	// skip(試しに動かしたので、操作を動かさなかった)、state(実行の状態が変わった)。
+	// サービスは wait(待ち終わる日時が変わった)、investigation(失敗の調査が進んだ)、report(結果を会話に足した)も足す。
 	Type string `json:"type"`
 	// Key は記録のキー。state では、動いたか分からないまま止まった操作の記録のキー。
 	Key string `json:"key,omitempty"`
@@ -106,6 +108,9 @@ type Runner struct {
 func (r *Runner) Run(ctx context.Context, params map[string]any) (any, error) {
 	if r.Trial {
 		r.trial = trialSteps(r.Scenario)
+	}
+	if l := r.Scenario.Login; l != nil {
+		ctx = op.WithLogin(ctx, op.Login{When: l.When})
 	}
 	return r.block(ctx, r.Scenario.Block, expr.Scope(params), "", r.Scenario.Path)
 }
@@ -239,7 +244,14 @@ func (r *Runner) op(ctx context.Context, s *scenario.OpStep, scope expr.Scope, k
 	}
 	out, fresh, err := r.once(ctx, key, s.Spec.Effect, func() (any, error) {
 		r.emit(Event{Type: "start", Key: key, Path: s.Path})
-		out, err := s.Spec.Run(ctx, &op.Call{Args: args, Env: r.Env})
+		call := &op.Call{Args: args, Env: r.Env}
+		out, err := s.Spec.Run(ctx, call)
+		if l, ok := op.LoginOf(ctx); ok && !l.Active && errors.Is(err, op.ErrLoginRequired) {
+			if err := r.login(ctx); err != nil {
+				return nil, fmt.Errorf("ログインし直せません: %w", err)
+			}
+			out, err = s.Spec.Run(ctx, call)
+		}
 		if err != nil {
 			return nil, r.Env.Redact(err)
 		}
@@ -249,6 +261,16 @@ func (r *Runner) op(ctx context.Context, s *scenario.OpStep, scope expr.Scope, k
 		r.emit(Event{Type: "done", Key: key, Path: s.Path})
 	}
 	return out, err
+}
+
+// login はシナリオの login の関数でログインし直す。関数の中ではログインのページが出ていても止めない。
+// 記録のキーは毎回変えて、前にログインしたときの記録を使わずに動かす。
+func (r *Runner) login(ctx context.Context) error {
+	l := r.Scenario.Login
+	f := r.Scenario.Functions[l.Call]
+	ctx = op.WithLogin(ctx, op.Login{When: l.When, Active: true})
+	_, err := r.block(ctx, f.Block, expr.Scope{}, "login@"+rand.Text()+".", f.Path)
+	return err
 }
 
 func (r *Runner) wait(ctx context.Context, s *scenario.WaitStep, key string) error {
@@ -266,7 +288,7 @@ func (r *Runner) wait(ctx context.Context, s *scenario.WaitStep, key string) err
 	if r.Sleep != nil {
 		err = r.Sleep(ctx, until)
 	} else {
-		err = sleepUntil(ctx, until)
+		err = SleepUntil(ctx, until)
 	}
 	if err == nil {
 		r.emit(Event{Type: "done", Key: key, Path: s.Path})
@@ -428,8 +450,8 @@ func itemKeys(key string, items []any) ([]string, error) {
 	return keys, nil
 }
 
-// sleepUntil は until の時刻まで待つ。PC が眠っていた間も数えるように、壁時計で区切って確かめる。
-func sleepUntil(ctx context.Context, until time.Time) error {
+// SleepUntil は until の時刻まで待つ。PC が眠っていた間も数えるように、壁時計で区切って確かめる。
+func SleepUntil(ctx context.Context, until time.Time) error {
 	for {
 		left := time.Until(until.Round(0))
 		if left <= 0 {

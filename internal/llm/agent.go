@@ -3,28 +3,11 @@ package llm
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"strings"
 
 	"github.com/macrat/agentic-andy/internal/op"
 	"github.com/macrat/agentic-andy/internal/schema"
 	"github.com/macrat/agentic-andy/internal/secrets"
 )
-
-// Role は会話の発言者。
-type Role string
-
-const (
-	User      Role = "user"
-	Assistant Role = "assistant"
-)
-
-// Turn は会話の 1 つの発言。
-type Turn struct {
-	Role Role
-	Text string
-}
 
 // Tool は LLM に渡すツール。
 type Tool struct {
@@ -36,7 +19,7 @@ type Tool struct {
 	Run func(ctx context.Context, input json.RawMessage) (any, error)
 }
 
-// NewTool は、入力を T に読んでから run に渡すツールを作る。入力は Agent が schema で確かめてから渡す。
+// NewTool は、入力を T に読んでから run に渡すツールを作る。入力は schema で確かめてから渡す。
 func NewTool[T any](name, description string, schema map[string]any, run func(ctx context.Context, in T) (any, error)) Tool {
 	return Tool{Name: name, Description: description, Schema: schema, Run: func(ctx context.Context, input json.RawMessage) (any, error) {
 		var in T
@@ -61,76 +44,20 @@ type Agent struct {
 	Model string
 }
 
-// Run は会話の続きの発言を作る。LLM が呼んだツールはその場で動かし、結果を返す。
-// 会話は user の発言で終わる。同じ発言者が続く発言はつなぎ、assistant から始まるなら前に user の発言を足す。
+// Run は会話の続きの発言を作る。LLM が呼んだツールはその場で動かし、結果を返す。エラーから API キーを伏せる。
 func (a Agent) Run(ctx context.Context, system string, turns []Turn, tools []Tool) (string, error) {
 	env := &op.Env{Settings: a.Settings, Secrets: a.Secrets}
-	settings, err := load(env)
-	if err != nil {
-		return "", err
-	}
-	api, r, err := resolve(ctx, env, settings, a.Model)
-	if err != nil {
-		return "", err
-	}
-	r.system, r.turns = system, normalize(turns)
-	for _, t := range tools {
-		compiled, err := compileSchema(t.Schema)
-		if err != nil {
-			return "", fmt.Errorf("ツール %s の入力の%w", t.Name, err)
-		}
-		r.tools = append(r.tools, tool{t, compiled})
-	}
-	text, err := api.generate(ctx, r)
+	text, err := Generate(ctx, env, a.Model, Request{System: system, Turns: turns, Tools: tools})
 	if err != nil {
 		return "", env.Redact(err)
 	}
 	return text, nil
 }
 
-// normalize は、会話を user から始まり user と assistant が交互に並ぶ形にする。どの API もこの形なら受け付ける。
-func normalize(turns []Turn) []Turn {
-	var out []Turn
-	for _, t := range turns {
-		if t.Role != Assistant {
-			t.Role = User
-		}
-		if len(out) == 0 && t.Role == Assistant {
-			out = append(out, Turn{Role: User, Text: "(会話の始まり)"})
-		}
-		if n := len(out); n > 0 && out[n-1].Role == t.Role {
-			out[n-1].Text += "\n\n" + t.Text
-			continue
-		}
-		out = append(out, t)
-	}
-	return out
-}
-
 // tool は、入力の JSON Schema を読んだツール。
 type tool struct {
 	Tool
 	schema *schema.Schema
-}
-
-// resolve は `プロバイダ/モデル名`(空なら設定の既定)の API の種類と、接続先と API キーを決めた問い合わせを返す。
-func resolve(ctx context.Context, env *op.Env, settings Settings, id string) (api, request, error) {
-	if id == "" {
-		id = settings.Model
-	}
-	name, model, ok := strings.Cut(id, "/")
-	if !ok {
-		return api{}, request{}, errors.New("model を書くか、設定 llm の model に既定のモデルを書いてください")
-	}
-	p, ok := settings.Providers[name]
-	if !ok {
-		return api{}, request{}, fmt.Errorf("設定 llm の providers にプロバイダ %s がありません", name)
-	}
-	key, err := apiKey(ctx, env, p.APIKey, p.BaseURL)
-	if err != nil {
-		return api{}, request{}, err
-	}
-	return apis[p.Type], request{baseURL: p.BaseURL, apiKey: key, model: model, maxTokens: p.MaxTokens}, nil
 }
 
 // callTool は LLM が呼んだツールを動かし、LLM に返す文と、失敗したかを返す。
@@ -150,7 +77,7 @@ func callTool(ctx context.Context, tools []tool, name string, input json.RawMess
 }
 
 func runTool(ctx context.Context, t tool, input json.RawMessage) (string, error) {
-	if _, err := decodeValid(input, t.schema, "入力"); err != nil {
+	if _, err := t.schema.Decode(input, "入力"); err != nil {
 		return "", err
 	}
 	output, err := t.Run(ctx, input)

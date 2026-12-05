@@ -16,8 +16,19 @@ import (
 type Scenario struct {
 	// Origins はブラウザで開けるオリジン。
 	Origins []string
+	// Login は、ブラウザのセッションが切れたときにログインし直す方法。nil ならし直さない。
+	Login *Login
 	Procedure
 	Functions map[string]*Procedure
+}
+
+// Login は、ログインのページを見分ける方法と、ログインする関数。
+// ブラウザ操作の前後にログインのページが出ていたら、関数でログインし直し、元のページに戻って操作をやり直す。
+type Login struct {
+	// When はログインのページにだけある要素の CSS セレクタ。
+	When string
+	// Call はログインする関数の名前。引数を取らず、シナリオのほかの場所からは呼ばない。
+	Call string
 }
 
 // Procedure はシナリオと関数に共通する形。名前が見えるのは、引数と、同じか外側のブロックで前にある
