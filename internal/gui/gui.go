@@ -1,4 +1,4 @@
-//go:build windows || darwin
+//go:build windows || darwin || linux
 
 // Package gui は、システムトレイに常駐して画面の窓を出す。窓を閉じても動き続け、トレイの「終了」で止まる。
 package gui
@@ -78,8 +78,13 @@ func (a *App) Run(url string, sched Scheduler) error {
 		Height: 800,
 		URL:    url,
 	})
+	// 窓を閉じても止めない。トレイが出ていなければ隠すと戻せなくなるので、最小化にとどめる
 	a.window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-		a.window.Hide()
+		if trayShown() {
+			a.window.Hide()
+		} else {
+			a.window.Minimise()
+		}
 		e.Cancel()
 	})
 

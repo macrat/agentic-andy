@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"gopkg.in/natefinch/lumberjack.v2"
@@ -160,7 +161,7 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	select {
 	case err := <-s.errc:
@@ -192,6 +193,14 @@ func desktop(args []string) error {
 			app.Quit()
 		}
 		stopped <- err
+	}()
+	// ログアウトや kill で止められたときも、トレイの「終了」と同じく片付けてから終える
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sig)
+	go func() {
+		<-sig
+		app.Quit()
 	}()
 	err = app.Run(s.url, s.svc)
 	err = errors.Join(err, s.close())
