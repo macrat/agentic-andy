@@ -4,8 +4,8 @@ import type { ReactNode } from "react";
 import { Link } from "wouter";
 import { problemsOf, type RunSummary, type Trigger } from "./api.ts";
 import {
+  runIcon,
   runLabel,
-  states,
   useScheduler,
   useSetEnabled,
   useSetPaused,
@@ -61,7 +61,7 @@ export const Header = (
 /** 実行の状態と始めた日時。実行の詳細へのリンク。 */
 export const RunLink = ({ run }: { run: RunSummary }) => (
   <Link href={`/runs/${run.id}`} className="run-link">
-    <Icon name={states[run.state].icon} />
+    <Icon name={runIcon(run)} />
     {runLabel(run)} · {when(run.createdAt)}
   </Link>
 );

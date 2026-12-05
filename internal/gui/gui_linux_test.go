@@ -54,6 +54,14 @@ func helper(url string) int {
 					a.window.Close()
 				case "visible":
 					answer = fmt.Sprint(a.window.IsVisible())
+				case "hide":
+					application.InvokeSync(func() { a.window.Hide() })
+				case "notify":
+					// 通知を使えるようになるのを待ってから出す
+					for a.notifier.Load() == nil {
+						time.Sleep(10 * time.Millisecond)
+					}
+					a.Notify(Notice{ID: "task-x", Title: "タスク x が承認を待っています", Body: "確かめてください", Path: "/tasks/x"})
 				}
 				fmt.Println(reply + answer)
 			}
@@ -201,6 +209,104 @@ func TestLinuxTrayAndWindow(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("終了しません")
 	}
+}
+
+// 窓が隠れているときの知らせは OS の通知になり、押すと窓が出てその画面を開く。
+func TestLinuxNotification(t *testing.T) {
+	env, conn := desktopSession(t)
+	n := startNotifications(t, conn)
+
+	hashes := make(chan string, 4)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/{$}", func(rw http.ResponseWriter, _ *http.Request) {
+		io.WriteString(rw, `<!doctype html><script>
+			fetch("/hash?h=")
+			addEventListener("hashchange", () => fetch("/hash?h=" + encodeURIComponent(location.hash)))
+		</script>`)
+	})
+	mux.HandleFunc("/hash", func(_ http.ResponseWriter, r *http.Request) { hashes <- r.URL.Query().Get("h") })
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	app := startHelper(t, env, srv.URL+"/")
+	select {
+	case <-hashes:
+	case <-time.After(30 * time.Second):
+		t.Fatal("窓が画面を開きません")
+	}
+
+	app.send(t, "hide", "ok")
+	app.waitVisible(t, false)
+	app.send(t, "notify", "ok")
+	var sent notification
+	select {
+	case sent = <-n.sent:
+	case <-time.After(10 * time.Second):
+		t.Fatal("通知が来ません")
+	}
+	if sent.summary != "タスク x が承認を待っています" || sent.body != "確かめてください" || !slices.Contains(sent.actions, "default") {
+		t.Errorf("通知 = %+v", sent)
+	}
+	if err := conn.Emit(notificationsPath, notificationsIface+".ActionInvoked", sent.id, "default"); err != nil {
+		t.Fatal(err)
+	}
+	app.waitVisible(t, true)
+	select {
+	case h := <-hashes:
+		if h != "#/tasks/x" {
+			t.Errorf("開いた画面 = %q", h)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("通知の画面を開きません")
+	}
+}
+
+const (
+	notificationsIface = "org.freedesktop.Notifications"
+	notificationsPath  = "/org/freedesktop/Notifications"
+)
+
+// notificationServer は、通知を出す側(org.freedesktop.Notifications)のふりをする。
+type notificationServer struct {
+	sent chan notification
+	mu   sync.Mutex
+	last uint32
+}
+
+type notification struct {
+	id            uint32
+	summary, body string
+	actions       []string
+}
+
+func (n *notificationServer) GetCapabilities() ([]string, *dbus.Error) {
+	return []string{"actions", "body"}, nil
+}
+
+func (n *notificationServer) Notify(_ string, _ uint32, _, summary, body string, actions []string, _ map[string]dbus.Variant, _ int32) (uint32, *dbus.Error) {
+	n.mu.Lock()
+	n.last++
+	id := n.last
+	n.mu.Unlock()
+	n.sent <- notification{id: id, summary: summary, body: body, actions: actions}
+	return id, nil
+}
+
+func (n *notificationServer) CloseNotification(uint32) *dbus.Error { return nil }
+
+func (n *notificationServer) GetServerInformation() (string, string, string, string, *dbus.Error) {
+	return "test", "test", "1", "1.2", nil
+}
+
+func startNotifications(t *testing.T, conn *dbus.Conn) *notificationServer {
+	t.Helper()
+	n := &notificationServer{sent: make(chan notification, 4)}
+	if err := conn.Export(n, notificationsPath, notificationsIface); err != nil {
+		t.Fatal(err)
+	}
+	if reply, err := conn.RequestName(notificationsIface, dbus.NameFlagDoNotQueue); err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
+		t.Fatalf("RequestName: %v %v", reply, err)
+	}
+	return n
 }
 
 // desktopSession は、テストのためだけの X の画面(Xvfb)と D-Bus のセッションを用意し、アプリに渡す環境変数と D-Bus の接続を返す。

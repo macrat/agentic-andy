@@ -14,12 +14,16 @@ import { SettingsView, Welcome } from "./Settings.tsx";
 import { TaskDetail, TaskList } from "./Tasks.tsx";
 import { Icon } from "./ui.tsx";
 
+/** チャットを主に開く画面か。/chat/run/ID は、その実行のカードまで送ったチャット。 */
+const isChat = (location: string) =>
+  location === "/" || location.startsWith("/chat/");
+
 /** 今の画面を指していれば aria-current を付ける、アクティビティバーのリンク。 */
 function NavLink(
   { href, title, children }: { href: string; title: string; children: ReactNode },
 ) {
   const [location] = useLocation();
-  const current = href === "/" ? location === "/" : location.startsWith(href);
+  const current = href === "/" ? isChat(location) : location.startsWith(href);
   return (
     <Link
       href={href}
@@ -65,7 +69,7 @@ export function App() {
   const [side, setSide] = useState(true);
   const settings = useSettings().data;
   const pending = useTasks().data?.filter((t) => t.pending).length;
-  const home = location === "/";
+  const home = isChat(location);
   if (settings && !settings.llm?.model && !location.startsWith("/settings")) {
     return (
       <div className="shell">
@@ -105,6 +109,9 @@ export function App() {
         <Switch>
           <Route path="/">
             <Chat />
+          </Route>
+          <Route path="/chat/run/:id">
+            {({ id }) => <Chat focus={{ kind: "run", id }} />}
           </Route>
           <Route path="/tasks" component={TaskList} />
           <Route path="/tasks/:name">

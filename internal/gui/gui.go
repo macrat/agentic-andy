@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -30,6 +29,8 @@ type App struct {
 	log    *slog.Logger
 	app    *application.App
 	window *application.WebviewWindow
+	// url は窓が開く画面の URL。
+	url string
 	// notifier は OS の通知。使えるようになるまで nil。
 	notifier atomic.Pointer[notifications.NotificationService]
 }
@@ -84,8 +85,8 @@ func (a *App) open(path string) {
 	if !strings.HasPrefix(path, "/") {
 		return
 	}
-	// 画面はハッシュで道筋を持つので、読み直さずに移る
-	application.InvokeSync(func() { a.window.ExecJS("location.hash = " + strconv.Quote(path)) })
+	// 画面は道筋をハッシュに持つ。画面は Wails の部品を読まないので、スクリプトを流し込まずに開き直す
+	a.window.SetURL(a.url + "#" + path)
 }
 
 // New はアプリを作る。すでに動いていれば、そちらの窓を前に出してこのプロセスを終える。
@@ -134,6 +135,7 @@ func (a *App) show() { application.InvokeSync(func() { a.window.Show().Focus() }
 
 // Run は url を開く窓とトレイを出し、終了を選ぶか Quit を呼ぶまで戻らない。
 func (a *App) Run(url string, sched Scheduler) error {
+	a.url = url
 	a.window = a.app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:  "Agentic Andy",
 		Width:  1280,

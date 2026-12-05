@@ -8,11 +8,12 @@ import { Artifacts } from "./Artifacts.tsx";
 import { Approval } from "./Review.tsx";
 import { SecretForm } from "./Settings.tsx";
 import {
+  runIcon,
   runLabel,
-  states,
   useRun,
   useSecrets,
   useSetEnabled,
+  useSkip,
   useTask,
   when,
 } from "./queries.ts";
@@ -49,17 +50,18 @@ function TaskCard({ name }: { name: string }) {
   );
 }
 
-/** 実行の結果。失敗なら、直してもらうかタスクを止めるかを選べる。 */
+/** 実行の結果。失敗なら、直してもらうか、今回は見送るか、タスクを止めるかを選べる。 */
 function RunCard({ id }: { id: string }) {
   const { data: run, error } = useRun(id);
   const send = useSend();
+  const skip = useSkip(id);
   const stop = useSetEnabled(run?.task ?? "");
   if (error) return <Failure error={error} />;
   if (!run) return null;
   return (
     <>
       <div className="card-row">
-        <Icon name={states[run.state].icon} />
+        <Icon name={runIcon(run)} />
         <strong>{run.task}</strong>
         <span className="detail">
           {runLabel(run)} · {when(run.createdAt)}
@@ -68,9 +70,9 @@ function RunCard({ id }: { id: string }) {
       </div>
       {run.state === "done" && <pre className="output">{pretty(run.output)}</pre>}
       {run.artifacts.length > 0 && <Artifacts artifacts={run.artifacts} />}
-      {run.error && (
+      {run.error && <p className="error">{run.error.message}</p>}
+      {run.state === "failed" && (
         <>
-          <p className="error">{run.error.message}</p>
           <div className="buttons">
             <VscodeButton
               disabled={send.isPending}
@@ -82,14 +84,65 @@ function RunCard({ id }: { id: string }) {
             >
               直してもらう
             </VscodeButton>
+            <VscodeButton secondary disabled={skip.isPending} onClick={() => skip.mutate()}>
+              今回は見送る
+            </VscodeButton>
             <VscodeButton secondary disabled={stop.isPending} onClick={() => stop.mutate(false)}>
               タスクを止める
             </VscodeButton>
           </div>
-          <Failure error={send.error ?? stop.error} />
+          <Failure error={send.error ?? skip.error ?? stop.error} />
         </>
       )}
     </>
+  );
+}
+
+/** コーディネーターが頼んだ、タスクを消すかの確認。消すのは人だけで、消すと自動の起動も止まる。 */
+function DeletionCard({ name }: { name: string }) {
+  const client = useQueryClient();
+  const { data: task, error } = useTask(name);
+  const [declined, setDeclined] = useState(false);
+  const remove = useMutation({
+    mutationFn: () => api(`/tasks/${name}`, "DELETE"),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["tasks"] }),
+  });
+  if (remove.isSuccess || (error && !task)) {
+    return (
+      <div className="card-row">
+        <Icon name="trash" />
+        タスク {name} はありません(消しました)。
+      </div>
+    );
+  }
+  if (!task) return null;
+  if (declined) {
+    return (
+      <div className="card-row">
+        <Icon name="circle-slash" />
+        タスク {name} は消さずに残しました。
+      </div>
+    );
+  }
+  return (
+    <section className="approval" aria-label={`${name} を消すかの確認`}>
+      <h2>
+        <Icon name="trash" />
+        タスク {name} を消しますか
+      </h2>
+      <p className="description">
+        自動の起動も止まります。動いている実行と、これまでの実行の記録は残ります。
+      </p>
+      <div className="buttons">
+        <VscodeButton disabled={remove.isPending} onClick={() => remove.mutate()}>
+          消す
+        </VscodeButton>
+        <VscodeButton secondary disabled={remove.isPending} onClick={() => setDeclined(true)}>
+          やめる
+        </VscodeButton>
+      </div>
+      <Failure error={remove.error} />
+    </section>
   );
 }
 
@@ -125,6 +178,7 @@ function Card({ target }: { target: Ref }) {
     <div className="card">
       {target.kind === "task" && <TaskCard name={target.id} />}
       {target.kind === "run" && <RunCard id={target.id} />}
+      {target.kind === "deletion" && <DeletionCard name={target.id} />}
       {target.kind === "secret" && (
         <SecretCard origin={target.origin} name={target.name} />
       )}
@@ -138,8 +192,10 @@ const speakers = {
 };
 
 /** 打鍵のたびに会話全体の Markdown を描き直さないよう、発言ごとに覚えておく。 */
-const Message = memo(({ role, text, refs }: ChatMessage) => (
-  <div className={`message ${role}`}>
+const Message = memo((
+  { role, text, refs, focused }: ChatMessage & { focused?: boolean },
+) => (
+  <div className={`message ${role}${focused ? " focused" : ""}`}>
     <div className="who">
       <Icon name={speakers[role].icon} />
       {speakers[role].label}
@@ -180,16 +236,27 @@ function Compose() {
   );
 }
 
-/** コーディネーターとの、ただ 1 本の会話。頼む・承認する・結果を受け取るはここで済む。 */
-export function Chat({ side = false }: { side?: boolean }) {
+/**
+ * コーディネーターとの、ただ 1 本の会話。頼む・承認する・結果を受け取るはここで済む。
+ * focus を渡すと、それを指すいちばん新しい発言(OS の通知で知らせた失敗のカードなど)まで送って印を付ける。
+ */
+export function Chat(
+  { side = false, focus }: { side?: boolean; focus?: Ref },
+) {
   const { data: messages = [], error } = useQuery({
     queryKey: ["chat"],
     queryFn: () => api<ChatMessage[]>("/chat"),
   });
   const end = useRef<HTMLDivElement>(null);
+  const focused = useRef<HTMLDivElement>(null);
+  const target = focus
+    ? messages.findLastIndex((m) =>
+      m.refs?.some((r) => JSON.stringify(r) === JSON.stringify(focus))
+    )
+    : -1;
   useEffect(() => {
-    end.current?.scrollIntoView();
-  }, [messages.length]);
+    (focused.current ?? end.current)?.scrollIntoView();
+  }, [messages.length, target]);
   return (
     <section
       className={side ? "chat side" : "chat"}
@@ -197,7 +264,15 @@ export function Chat({ side = false }: { side?: boolean }) {
     >
       <h2>コーディネーター</h2>
       <div className="messages">
-        {messages.map((m, i) => <Message key={i} {...m} />)}
+        {messages.map((m, i) =>
+          i === target
+            ? (
+              <div key={i} ref={focused}>
+                <Message {...m} focused />
+              </div>
+            )
+            : <Message key={i} {...m} />
+        )}
         <Failure error={error} />
         {messages.length === 0 && !error && (
           <p className="empty">

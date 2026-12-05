@@ -214,7 +214,7 @@ func desktop(args []string) error {
 func notice(n service.Notice) gui.Notice {
 	switch n.Kind {
 	case service.NoticeFailed:
-		return gui.Notice{ID: "run-" + n.Run, Title: "タスク " + n.Task + " が失敗しました", Body: n.Message, Path: "/?run=" + url.QueryEscape(n.Run)}
+		return gui.Notice{ID: "run-" + n.Run, Title: "タスク " + n.Task + " が失敗しました", Body: n.Message, Path: "/chat/run/" + url.PathEscape(n.Run)}
 	default:
 		return gui.Notice{ID: "task-" + n.Task, Title: "タスク " + n.Task + " が承認を待っています", Body: "内容を確かめて承認してください。", Path: "/tasks/" + url.PathEscape(n.Task)}
 	}

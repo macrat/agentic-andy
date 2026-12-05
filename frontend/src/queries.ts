@@ -88,7 +88,9 @@ export function useLiveUpdates() {
         client.invalidateQueries({ queryKey: ["chat"] });
         return;
       }
-      if (event.type !== "state") return;
+      if (event.type !== "state" && event.type !== "wait") return;
+      // 自動の起動で終わった実行は、報告が会話に入っている
+      if (event.type === "state") client.invalidateQueries({ queryKey: ["chat"] });
       client.invalidateQueries({ queryKey: ["runs", run] });
       client.invalidateQueries({ queryKey: ["runs"], exact: true });
       client.invalidateQueries({ queryKey: ["tasks"], exact: true });
@@ -120,10 +122,17 @@ export const states: Record<RunState, { icon: string; label: string }> = {
   done: { icon: "pass", label: "完了" },
   failed: { icon: "error", label: "失敗" },
   cancelled: { icon: "debug-stop", label: "中止" },
+  skipped: { icon: "debug-step-over", label: "見送り" },
 };
-/** 実行の状態の名前。試しに動かした実行はそうとわかるようにする。 */
+/** 実行の状態のアイコン。待つステップで待っている間は時計にする。 */
+export const runIcon = (run: RunSummary) =>
+  run.waitUntil ? "watch" : states[run.state].icon;
+/** 実行の状態の名前。試しに動かした実行はそうとわかるようにし、待っている間は続きを動かす日時を添える。 */
 export const runLabel = (run: RunSummary) =>
-  (run.trial ? "試し · " : "") + states[run.state].label;
+  (run.trial ? "試し · " : "") +
+  (run.waitUntil
+    ? `待機中、再開は ${when(run.waitUntil)}`
+    : states[run.state].label);
 
 const format = new Intl.DateTimeFormat("ja-JP", {
   month: "numeric",
@@ -134,3 +143,12 @@ const format = new Intl.DateTimeFormat("ja-JP", {
 });
 /** 画面に出す日時。 */
 export const when = (time?: string) => time ? format.format(new Date(time)) : "";
+
+/** 失敗したか止めた実行を、続けずに見送る。 */
+export function useSkip(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => api(`/runs/${id}/skip`, "POST"),
+    onSettled: () => client.invalidateQueries({ queryKey: ["runs", id] }),
+  });
+}

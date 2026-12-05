@@ -56,6 +56,7 @@ export async function mockApi(
     runs: [{
       id: "run-1",
       task: "daily-report",
+      version: "v1",
       state: "failed",
       error: { path: "/steps/1", message: "セレクタ #q が見つかりません", key: "post" },
       createdAt: "2026-12-04T00:00:00Z",
@@ -96,7 +97,14 @@ export async function mockApi(
     if (key === "GET /tasks") return json(Object.values(state.tasks).map(summary));
     if ((m = key.match(/^GET \/tasks\/([^/]+)$/))) {
       const t = state.tasks[m[1]];
-      return t ? json({ ...t, ...summary(t) }) : errors("", "ありません", 404);
+      if (!t) return errors("", "ありません", 404);
+      const trial = (r?: Revision) =>
+        r && { ...r, trial: state.runs.find((x) => x.task === t.name && x.trial && x.version === r.version) };
+      return json({ ...t, ...summary(t), current: trial(t.current), draft: trial(t.draft) });
+    }
+    if ((m = key.match(/^DELETE \/tasks\/([^/]+)$/))) {
+      delete state.tasks[m[1]];
+      return none();
     }
     if ((m = key.match(/^PUT \/tasks\/([^/]+)\/draft$/))) {
       if (!body.scenario) return errors("/scenario", "シナリオが要る");
@@ -120,9 +128,11 @@ export async function mockApi(
       return none();
     }
     if ((m = key.match(/^POST \/tasks\/([^/]+)\/runs$/))) {
+      const t = state.tasks[m[1]];
       const run: RunSummary = {
         id: `run-${state.runs.length + 1}`,
         task: m[1],
+        version: ((body?.trial && t.draft) || t.current)!.version,
         trial: body?.trial,
         state: "done",
         createdAt: "2026-12-05T00:00:00Z",
@@ -145,9 +155,10 @@ export async function mockApi(
       const artifacts = state.artifacts.filter((a) => a.run === r.id);
       return json({ ...r, scenario, artifacts } satisfies Run);
     }
-    if ((m = key.match(/^POST \/runs\/([^/]+)\/(resume|cancel|effects)$/))) {
+    if ((m = key.match(/^POST \/runs\/([^/]+)\/(resume|cancel|effects|skip)$/))) {
       const r = state.runs.find((r) => r.id === m![1])!;
       if (m[2] === "resume") Object.assign(r, { state: "running", error: undefined });
+      if (m[2] === "skip") r.state = "skipped";
       return none();
     }
     if (key.endsWith("/events")) {

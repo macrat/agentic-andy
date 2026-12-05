@@ -29,10 +29,14 @@ export type Flow = {
   trial: boolean;
 };
 
-/** タスクの 1 つの版。承認するときは version を送り返す。 */
-export type Revision = TaskDocument & { version: string; flows: Flow[] };
+/** タスクの 1 つの版。承認するときは version を送り返す。trial はこの版をいちばん新しく試しに動かした実行。 */
+export type Revision = TaskDocument & {
+  version: string;
+  flows: Flow[];
+  trial?: RunSummary;
+};
 
-export type RunState = "running" | "failed" | "done" | "cancelled";
+export type RunState = "running" | "failed" | "done" | "cancelled" | "skipped";
 
 /** 実行のエラー。key があれば、外に影響が残る操作が動いたか分からないまま止まった。 */
 export type RunError = Problem & { key?: string };
@@ -40,9 +44,15 @@ export type RunError = Problem & { key?: string };
 export type RunSummary = {
   id: string;
   task: string;
+  /** 始めたタスクの版。 */
+  version: string;
   /** 試しに動かした実行。送信や保存は動かしていない。 */
   trial?: boolean;
+  /** 自動の起動(日時かフォルダの見張り)で始めた実行。 */
+  automatic?: boolean;
   state: RunState;
+  /** 待つステップで待っているときの、待ち終えて続きを動かす日時。 */
+  waitUntil?: string;
   error?: RunError;
   createdAt: string;
   updatedAt: string;
@@ -81,19 +91,22 @@ export type Run = RunSummary & {
 /** 実行の経過。 */
 export type RunEvent = {
   time: string;
-  type: "start" | "done" | "error" | "skip" | "state" | "investigation";
+  type: "start" | "done" | "error" | "skip" | "state" | "investigation" | "wait";
   key?: string;
   path?: string;
   error?: string;
   state?: RunState;
+  /** 待つステップの待ち終わる日時。 */
+  until?: string;
 };
 
 export type Secret = { origin: string; name: string };
 
-/** 発言が指すもの。カードとして、そのときの状態で描く。secret は値の入力の依頼。 */
+/** 発言が指すもの。カードとして、そのときの状態で描く。secret は値の入力の依頼、deletion はタスクを消すかの確認。 */
 export type Ref =
   | { kind: "task"; id: string }
   | { kind: "run"; id: string }
+  | { kind: "deletion"; id: string }
   | ({ kind: "secret" } & Secret);
 
 export type ChatMessage = {
