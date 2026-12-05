@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStart(t *testing.T) {
@@ -18,9 +19,19 @@ func TestStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 画面が経過を流し続けてもらっている最中でも、すぐに止まる
+	stream, err := http.Get(s.url + "api/events")
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
+		defer stream.Body.Close()
+		begin := time.Now()
 		if err := s.close(); err != nil {
 			t.Error(err)
+		}
+		if d := time.Since(begin); d > time.Second {
+			t.Errorf("止まるまで %v かかりました", d)
 		}
 	})
 	for path, want := range map[string]string{

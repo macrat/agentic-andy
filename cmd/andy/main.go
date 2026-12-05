@@ -134,9 +134,13 @@ func start(c config, log *slog.Logger) (*server, error) {
 	mux := http.NewServeMux()
 	mux.Handle("/api/", api.New(svc, coord, log))
 	mux.Handle("/", http.FileServerFS(frontend.Files))
+	// 止めるときは、経過を流し続ける応答のような終わらないリクエストも打ち切る
+	ctx, cancel := context.WithCancel(context.Background())
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
+	srv.RegisterOnShutdown(cancel)
 	s := &server{
 		svc:  svc,
-		srv:  &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second},
+		srv:  srv,
 		url:  "http://" + l.Addr().String() + "/",
 		errc: make(chan error, 1),
 	}
@@ -193,14 +197,6 @@ func desktop(args []string) error {
 			app.Quit()
 		}
 		stopped <- err
-	}()
-	// ログアウトや kill で止められたときも、トレイの「終了」と同じく片付けてから終える
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(sig)
-	go func() {
-		<-sig
-		app.Quit()
 	}()
 	err = app.Run(s.url, s.svc)
 	err = errors.Join(err, s.close())

@@ -31,20 +31,23 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - if: runner.os == 'Linux'
         run: go generate ./cmd/andy && git diff --exit-code
-      - run: go vet ./...
+      # 画面とトレイのテストに使う
       - if: runner.os == 'Linux'
-        run: go test -race ./...
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-1 libwebkitgtk-6.0-4 xvfb dbus
+      # Linux の画面は、GTK と WebKitGTK を実行時に読み込む Wails の purego 版で作る
+      - if: runner.os == 'Linux'
+        run: go vet -tags purego ./... && go test -race -tags purego ./...
       - if: runner.os != 'Linux'
-        run: go test ./...
+        run: go vet ./... && go test ./...
 
-  # Windows は cgo なしでクロスビルドする。macOS の画面は cgo が要るので macOS で作る。Linux は画面なし(andy serve)。
+  # Windows と Linux は cgo なしでクロスビルドする。macOS の画面は cgo が要るので macOS で作る。
   build:
     strategy:
       matrix:
         target:
           - { goos: windows, goarch: amd64, os: ubuntu-latest, cgo: "0", ldflags: -H windowsgui, ext: .exe }
           - { goos: darwin, goarch: arm64, os: macos-latest, cgo: "1" }
-          - { goos: linux, goarch: amd64, os: ubuntu-latest, cgo: "0" }
+          - { goos: linux, goarch: amd64, os: ubuntu-latest, cgo: "0", tags: purego }
     runs-on: ${{ matrix.target.os }}
     steps:
       - uses: actions/checkout@v6
@@ -59,7 +62,7 @@ jobs:
       # 画面は実行ファイルに埋め込むので、go build の前に作る
       - run: npm ci && npm run build
         working-directory: frontend
-      - run: go build -trimpath -ldflags "-s -w ${{ matrix.target.ldflags }}" -o dist/andy${{ matrix.target.ext }} ./cmd/andy
+      - run: go build -tags "${{ matrix.target.tags }}" -trimpath -ldflags "-s -w ${{ matrix.target.ldflags }}" -o dist/andy${{ matrix.target.ext }} ./cmd/andy
         env:
           GOOS: ${{ matrix.target.goos }}
           GOARCH: ${{ matrix.target.goarch }}

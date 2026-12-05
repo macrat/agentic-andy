@@ -68,7 +68,9 @@ func New(log *slog.Logger) (*App, error) {
 	return a, nil
 }
 
-func (a *App) show() { a.window.Show().Focus() }
+// show と、窓を閉じたときに隠すのは、どちらもメインのスレッドで行う。
+// Wails は Show と Hide で窓の状態を鍵なしに書き換えるので、トレイ(Linux では D-Bus の受け手)から直に呼ぶと競合する。
+func (a *App) show() { application.InvokeSync(func() { a.window.Show().Focus() }) }
 
 // Run は url を開く窓とトレイを出し、終了を選ぶか Quit を呼ぶまで戻らない。
 func (a *App) Run(url string, sched Scheduler) error {
@@ -80,12 +82,15 @@ func (a *App) Run(url string, sched Scheduler) error {
 	})
 	// 窓を閉じても止めない。トレイが出ていなければ隠すと戻せなくなるので、最小化にとどめる
 	a.window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-		if trayShown() {
-			a.window.Hide()
-		} else {
-			a.window.Minimise()
-		}
 		e.Cancel()
+		shown := trayShown()
+		application.InvokeSync(func() {
+			if shown {
+				a.window.Hide()
+			} else {
+				a.window.Minimise()
+			}
+		})
 	})
 
 	menu := a.app.NewMenu()

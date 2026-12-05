@@ -46,18 +46,16 @@ func helper(url string) int {
 		go func() {
 			in := bufio.NewScanner(os.Stdin)
 			for in.Scan() {
+				answer := "ok"
 				switch in.Text() {
-				case "pause":
-					s.set(true)
 				case "resume":
 					s.set(false)
 				case "close":
 					a.window.Close()
 				case "visible":
-					fmt.Printf("%s%v\n", reply, a.window.IsVisible())
-					continue
+					answer = fmt.Sprint(a.window.IsVisible())
 				}
-				fmt.Println(reply + "ok")
+				fmt.Println(reply + answer)
 			}
 		}()
 	})
@@ -137,25 +135,21 @@ func TestLinuxTrayAndWindow(t *testing.T) {
 		t.Fatal("窓が画面を開きません")
 	}
 
-	tooltip, err := item.GetProperty("org.kde.StatusNotifierItem.ToolTip")
-	if err != nil {
-		t.Fatal(err)
+	property := func(name string) any {
+		t.Helper()
+		v, err := item.GetProperty("org.kde.StatusNotifierItem." + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.Value()
 	}
-	if !strings.Contains(fmt.Sprint(tooltip.Value()), "Agentic Andy") {
-		t.Errorf("ToolTip = %v", tooltip.Value())
+	if tooltip := property("ToolTip"); !strings.Contains(fmt.Sprint(tooltip), "Agentic Andy") {
+		t.Errorf("ToolTip = %v", tooltip)
 	}
-	pixmap, err := item.GetProperty("org.kde.StatusNotifierItem.IconPixmap")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fmt.Sprint(pixmap.Value()) == "[]" {
+	if fmt.Sprint(property("IconPixmap")) == "[]" {
 		t.Error("アイコンがありません")
 	}
-	menuPath, err := item.GetProperty("org.kde.StatusNotifierItem.Menu")
-	if err != nil {
-		t.Fatal(err)
-	}
-	menu := trayMenu{conn.Object(item.Destination(), menuPath.Value().(dbus.ObjectPath))}
+	menu := trayMenu{conn.Object(item.Destination(), property("Menu").(dbus.ObjectPath))}
 	if got, want := menu.labels(t), []string{"開く", "すべて一時停止", "終了"}; !slices.Equal(got, want) {
 		t.Fatalf("メニュー = %v, want %v", got, want)
 	}
@@ -182,25 +176,19 @@ func TestLinuxTrayAndWindow(t *testing.T) {
 	app.send(t, "visible", "true")
 
 	// 2 つ目の起動はすぐに終わる
-	second := exec.Command(os.Args[0], "-test.run=^$")
-	second.Env = append(env, helperEnv+"="+srv.URL+"/")
-	second.Stderr = os.Stderr
-	done := make(chan error, 1)
-	if err := second.Start(); err != nil {
-		t.Fatal(err)
-	}
-	go func() { done <- second.Wait() }()
+	second := startHelper(t, env, srv.URL+"/")
 	select {
-	case err := <-done:
+	case err := <-second.exited:
 		if err != nil {
 			t.Fatalf("2 つ目の起動: %v", err)
 		}
 	case <-time.After(15 * time.Second):
-		second.Process.Kill()
 		t.Fatal("2 つ目の起動が終わりません")
 	}
-	if app.cmd.ProcessState != nil {
-		t.Fatal("2 つ目の起動で 1 つ目が終わりました")
+	select {
+	case err := <-app.exited:
+		t.Fatalf("2 つ目の起動で 1 つ目が終わりました: %v", err)
+	default:
 	}
 
 	// トレイの終了で止まる
@@ -240,8 +228,8 @@ func desktopSession(t *testing.T) ([]string, *dbus.Conn) {
 		t.Skip(msg)
 	}
 
-	display := firstLine(t, exec.Command("Xvfb", "-displayfd", "3", "-screen", "0", "1280x800x24", "-nolisten", "tcp"), true)
-	address := firstLine(t, exec.Command("dbus-daemon", "--session", "--nofork", "--print-address"), false)
+	display := firstLine(t, exec.Command("Xvfb", "-displayfd", "1", "-screen", "0", "1280x800x24", "-nolisten", "tcp"))
+	address := firstLine(t, exec.Command("dbus-daemon", "--session", "--nofork", "--print-address"))
 	conn, err := dbus.Connect(address)
 	if err != nil {
 		t.Fatal(err)
@@ -261,25 +249,17 @@ func desktopSession(t *testing.T) ([]string, *dbus.Conn) {
 	), conn
 }
 
-// firstLine は cmd を動かし、それが出す最初の行を返す。fd3 なら 3 番のファイルから、でなければ標準出力から読む。
-// cmd はテストの終わりに止める。
-func firstLine(t *testing.T, cmd *exec.Cmd, fd3 bool) string {
+// firstLine は cmd を動かし、それが標準出力に出す最初の行を返す。cmd はテストの終わりに止める。
+func firstLine(t *testing.T, cmd *exec.Cmd) string {
 	t.Helper()
-	r, w, err := os.Pipe()
+	r, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
-	}
-	defer r.Close()
-	if fd3 {
-		cmd.ExtraFiles = []*os.File{w}
-	} else {
-		cmd.Stdout = w
 	}
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	w.Close()
 	t.Cleanup(func() {
 		cmd.Process.Kill()
 		cmd.Wait()
