@@ -93,3 +93,15 @@ func isAlternative(e *jsonschema.ValidationError) bool {
 	kw := strings.Join(e.ErrorKind.KeywordPath(), "/")
 	return kw == "anyOf" || kw == "oneOf"
 }
+
+// Decode は JSON を読み、スキーマに合うかを確かめる。what はエラーで呼ぶ名前。
+func (s *Schema) Decode(raw []byte, what string) (any, error) {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return nil, fmt.Errorf("%sが JSON として読めません: %w", what, err)
+	}
+	if errs := s.Validate(v, ""); len(errs) > 0 {
+		return nil, fmt.Errorf("%sが schema に合いません: %w", what, errs)
+	}
+	return v, nil
+}

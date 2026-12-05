@@ -7,7 +7,7 @@ import (
 	"slices"
 
 	"github.com/macrat/agentic-andy/internal/diag"
-	"github.com/macrat/agentic-andy/internal/ops/llm"
+	"github.com/macrat/agentic-andy/internal/llm"
 	"github.com/macrat/agentic-andy/internal/origin"
 	"github.com/macrat/agentic-andy/internal/scenario"
 	"github.com/macrat/agentic-andy/internal/store"

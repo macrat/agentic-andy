@@ -10,12 +10,6 @@ import (
 	"github.com/macrat/agentic-andy/internal/fakeai"
 )
 
-func agent(t *testing.T, p Provider, keys map[string]string) Agent {
-	t.Helper()
-	e := env(t, with(p), keys)
-	return Agent{Settings: e.Settings, Secrets: e.Secrets}
-}
-
 var addTool = Tool{
 	Name:        "add",
 	Description: "a と b を足す",
@@ -48,7 +42,7 @@ func TestAgentCallsToolsUntilAnswer(t *testing.T) {
 	for name, p := range providers(s) {
 		t.Run(name, func(t *testing.T) {
 			seen = nil
-			a := agent(t, p.provider, map[string]string{s.URL: "k"})
+			a := agent(t, p, map[string]string{s.URL: "k"})
 			got, err := a.Run(context.Background(), "計算係", []Turn{
 				{Role: Assistant, Text: "お知らせ"}, {Role: User, Text: "1+2"}, {Role: User, Text: "は?"},
 			}, []Tool{addTool})
