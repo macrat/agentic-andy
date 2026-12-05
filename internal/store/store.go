@@ -1,4 +1,4 @@
-// Package store は、下書き・承認済みのタスク・実行とその記録・経過・設定・アーティファクトの目録・タスクをまたいで共有する値・コーディネーターとの会話を 1 つの SQLite ファイルに置く。
+// Package store は、下書き・承認済みのタスク・実行とその記録・経過・失敗の調査・設定・アーティファクトの目録・タスクをまたいで共有する値・コーディネーターとの会話を 1 つの SQLite ファイルに置く。
 // 書き込みはトランザクションで行うので、途中で止まっても壊れない。
 package store
 
@@ -101,6 +101,19 @@ var migrations = []string{
 		seq INTEGER PRIMARY KEY AUTOINCREMENT,
 		body TEXT NOT NULL
 	);`,
+	`CREATE TABLE investigations (
+		run_id TEXT PRIMARY KEY REFERENCES runs (id) ON DELETE CASCADE,
+		key TEXT NOT NULL,
+		state TEXT NOT NULL,
+		evidence TEXT NOT NULL,
+		report TEXT,
+		error TEXT NOT NULL,
+		repeat_of TEXT NOT NULL,
+		created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL
+	);
+	CREATE INDEX investigations_key ON investigations (key, state);
+	CREATE INDEX investigations_state ON investigations (state);`,
 	// trial は試しに動かした実行。flags はアプリ全体の切り替え(スケジューラーの一時停止など)
 	`ALTER TABLE runs ADD COLUMN trial INTEGER NOT NULL DEFAULT 0;
 	CREATE INDEX runs_task_real ON runs (task, created_at) WHERE NOT trial;

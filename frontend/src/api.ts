@@ -68,7 +68,11 @@ export type Run = RunSummary & {
 /** 実行の経過。 */
 export type RunEvent = {
   time: string;
+<<<<<<< HEAD
   type: "start" | "done" | "error" | "skip" | "state";
+=======
+  type: "start" | "done" | "error" | "state" | "investigation";
+>>>>>>> origin/main
   key?: string;
   path?: string;
   error?: string;

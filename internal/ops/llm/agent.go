@@ -36,6 +36,22 @@ type Tool struct {
 	Run func(ctx context.Context, input json.RawMessage) (any, error)
 }
 
+// NewTool は、入力を T に読んでから run に渡すツールを作る。入力は Agent が schema で確かめてから渡す。
+func NewTool[T any](name, description string, schema map[string]any, run func(ctx context.Context, in T) (any, error)) Tool {
+	return Tool{Name: name, Description: description, Schema: schema, Run: func(ctx context.Context, input json.RawMessage) (any, error) {
+		var in T
+		if err := json.Unmarshal(input, &in); err != nil {
+			return nil, err
+		}
+		return run(ctx, in)
+	}}
+}
+
+// Object は、ツールの入力の JSON Schema(決まったプロパティだけを持つオブジェクト)。
+func Object(required []any, properties map[string]any) map[string]any {
+	return map[string]any{"type": "object", "additionalProperties": false, "required": required, "properties": properties}
+}
+
 // Agent は、ツールを使いながら会話に答える LLM。
 type Agent struct {
 	// Settings は設定。節 llm の接続先を使う。

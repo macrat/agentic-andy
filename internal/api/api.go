@@ -178,6 +178,17 @@ func New(s *service.Service, c *coordinator.Coordinator, log *slog.Logger) http.
 	route("DELETE /api/runs/{id}/artifacts/{name}", func(w http.ResponseWriter, r *http.Request) error {
 		return noContent(w, s.DeleteArtifact(r.Context(), r.PathValue("id"), r.PathValue("name")))
 	})
+	route("GET /api/runs/{id}/investigation", func(w http.ResponseWriter, r *http.Request) error {
+		v, err := s.Investigation(r.Context(), r.PathValue("id"))
+		return ok(w, v, err)
+	})
+	route("POST /api/runs/{id}/investigation", func(w http.ResponseWriter, r *http.Request) error {
+		return noContent(w, s.Reinvestigate(r.Context(), r.PathValue("id")))
+	})
+	route("POST /api/runs/{id}/investigation/fix", func(w http.ResponseWriter, r *http.Request) error {
+		_, v, err := s.ApplyFix(r.Context(), r.PathValue("id"))
+		return ok(w, v, err)
+	})
 	route("POST /api/runs/{id}/resume", func(w http.ResponseWriter, r *http.Request) error {
 		return noContent(w, s.Resume(r.Context(), r.PathValue("id")))
 	})

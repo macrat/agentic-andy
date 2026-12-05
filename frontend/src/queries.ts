@@ -69,7 +69,7 @@ export const useSettings = () =>
   });
 
 /**
- * すべての実行の経過を受け、状態が変わった実行と、そのタスクと一覧を読み直す。
+ * すべての実行の経過を受け、状態が変わった実行と、そのタスクと一覧を読み直す。失敗の調査が終わったら会話を読み直す。
  * 定期起動で始まった実行もここで拾うので、画面は読み直しを待たずに今の状態を出す。
  * ステップごとの経過は実行の詳細が自分で受けるので、ここでは読み直さない。
  */
@@ -83,6 +83,11 @@ export function useLiveUpdates() {
         task: string;
         event: { type: string };
       };
+      if (event.type === "investigation") {
+        // 調べ終えた結果はコーディネーターの発言として会話に入っている
+        client.invalidateQueries({ queryKey: ["chat"] });
+        return;
+      }
       if (event.type !== "state") return;
       client.invalidateQueries({ queryKey: ["runs", run] });
       client.invalidateQueries({ queryKey: ["runs"], exact: true });

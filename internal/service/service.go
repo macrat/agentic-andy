@@ -23,6 +23,7 @@ import (
 	"github.com/robfig/cron/v3"
 
 	"github.com/macrat/agentic-andy/internal/diag"
+	"github.com/macrat/agentic-andy/internal/investigate"
 	"github.com/macrat/agentic-andy/internal/op"
 	"github.com/macrat/agentic-andy/internal/origin"
 	"github.com/macrat/agentic-andy/internal/runner"
@@ -51,6 +52,11 @@ type Options struct {
 	Logger   *slog.Logger
 	// Sleep は待つステップの待ち方。nil なら実時間で待つ。テストで差し替える。
 	Sleep func(ctx context.Context, until time.Time) error
+	// Investigate は失敗した実行を調べる。nil なら調べない。
+	Investigate func(ctx context.Context, in investigate.Input) (investigate.Report, error)
+	// Announce は終わった調査を、コーディネーターとの会話に足す発言(利用者に直すかを聞くもの)にする。
+	// 同じ失敗を前に調べていて結果を使い回したとき(RepeatOf がある)にも呼ぶ。nil なら会話に足さない。
+	Announce func(v Investigation) (json.RawMessage, error)
 }
 
 // retention は保持期間の設定の節。
@@ -103,6 +109,11 @@ type Service struct {
 	sleep   func(ctx context.Context, until time.Time) error
 	cron    *cron.Cron
 
+	investigator func(ctx context.Context, in investigate.Input) (investigate.Report, error)
+	announcer    func(v Investigation) (json.RawMessage, error)
+	// investigations は動いている調査の数を maxInvestigations までに抑える。
+	investigations chan struct{}
+
 	ctx  context.Context
 	stop context.CancelFunc
 	wg   sync.WaitGroup
@@ -121,7 +132,8 @@ type active struct {
 	done      chan struct{}
 }
 
-// Open はサービスを作る。終わっていなかった実行を続きから動かし、有効なタスクの定期起動を設定する。
+// Open はサービスを作る。終わっていなかった実行を続きから動かし、終わっていなかった調査を調べ直し、
+// 有効なタスクの定期起動を設定する。
 func Open(opts Options) (*Service, error) {
 	dir, err := filepath.Abs(opts.Dir)
 	if err != nil {
@@ -149,21 +161,25 @@ func Open(opts Options) (*Service, error) {
 	ctx, stop := context.WithCancel(context.Background())
 	catalog := op.NewCatalog(append(slices.Clone(opts.Families), runRetention.family, artifactRetention.family)...)
 	s := &Service{
-		dir:         dir,
-		tempDir:     tempDir,
-		store:       st,
-		secrets:     opts.Secrets,
-		catalog:     catalog,
-		schema:      scenario.Schema(catalog),
-		log:         logger,
-		sleep:       opts.Sleep,
-		cron:        cron.New(cron.WithParser(scenario.CronParser)),
-		ctx:         ctx,
-		stop:        stop,
-		loaded:      map[string]*scenario.Task{},
-		runs:        map[string]*active{},
-		jobs:        map[string]cron.EntryID{},
-		subscribers: map[chan struct{}]struct{}{},
+		dir:     dir,
+		tempDir: tempDir,
+		store:   st,
+		secrets: opts.Secrets,
+		catalog: catalog,
+		schema:  scenario.Schema(catalog),
+		log:     logger,
+		sleep:   opts.Sleep,
+
+		investigator:   opts.Investigate,
+		announcer:      opts.Announce,
+		investigations: make(chan struct{}, maxInvestigations),
+		cron:           cron.New(cron.WithParser(scenario.CronParser)),
+		ctx:            ctx,
+		stop:           stop,
+		loaded:         map[string]*scenario.Task{},
+		runs:           map[string]*active{},
+		jobs:           map[string]cron.EntryID{},
+		subscribers:    map[chan struct{}]struct{}{},
 	}
 	if err := s.tidy(ctx); err != nil {
 		st.Close()
@@ -187,6 +203,16 @@ func Open(opts Options) (*Service, error) {
 			return nil, err
 		}
 		s.launch(full)
+	}
+	if s.investigator != nil {
+		pending, err := st.PendingInvestigations(ctx)
+		if err != nil {
+			s.Close()
+			return nil, err
+		}
+		for _, run := range pending {
+			s.investigate(run)
+		}
 	}
 	tasks, err := st.Documents(ctx, store.Tasks)
 	if err != nil {
@@ -708,7 +734,7 @@ func (s *Service) launch(r store.Run) {
 		defer s.wg.Done()
 		defer close(a.done)
 		defer cancel()
-		output, err := s.execute(ctx, r)
+		output, pages, err := s.execute(ctx, r)
 		s.mu.Lock()
 		cancelled := a.cancelled
 		delete(s.runs, r.ID)
@@ -716,6 +742,7 @@ func (s *Service) launch(r store.Run) {
 
 		event := runner.Event{Type: "state"}
 		var rawOutput, rawErr json.RawMessage
+		var re RunError
 		switch {
 		case cancelled:
 			event.State = string(store.Cancelled)
@@ -729,7 +756,7 @@ func (s *Service) launch(r store.Run) {
 			}
 			fallthrough
 		default:
-			re := runError(err)
+			re = runError(err)
 			event.State, event.Path, event.Key, event.Error = string(store.Failed), re.Path, re.Key, re.Message
 			rawErr, _ = json.Marshal(re)
 		}
@@ -741,6 +768,10 @@ func (s *Service) launch(r store.Run) {
 		}
 		s.publish(bg, r.ID, event)
 		s.log.Info("実行が終わりました", "run", r.ID, "task", r.Task, "state", event.State)
+		// 試しに動かした実行は、承認の前に人がその場で結果を見るので調べない
+		if err == nil && event.State == string(store.Failed) && !r.Trial {
+			s.startInvestigation(bg, r, re, pages)
+		}
 		if err == nil && !resumable(store.State(event.State)) {
 			if err := s.removeFiles(r.ID); err != nil {
 				s.log.Warn("作業フォルダを消せません", "run", r.ID, "error", err)
@@ -749,31 +780,32 @@ func (s *Service) launch(r store.Run) {
 	}()
 }
 
-func (s *Service) execute(ctx context.Context, r store.Run) (any, error) {
+// execute は実行を動かす。失敗したときは、調べる材料として開いていたもの(ブラウザのページなど)の様子も返す。
+func (s *Service) execute(ctx context.Context, r store.Run) (any, map[string]string, error) {
 	sc, err := scenario.Load(r.Body, s.catalog)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var params map[string]any
 	if err := json.Unmarshal(r.Params, &params); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	workdir := s.workdir(r.ID)
 	if err := os.MkdirAll(workdir, 0o700); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	root, err := os.OpenRoot(workdir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer root.Close()
 	settings, err := s.store.Settings(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	journal, err := s.store.OpenJournal(ctx, r.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	env := &op.Env{RunID: r.ID, Workdir: root, Origins: sc.Origins, Secrets: s.secrets, Settings: settings, StateDir: s.stateDir(r.ID),
 		Artifacts: runArtifacts{s: s, run: r.ID, task: r.Task}, Values: values{s}}
@@ -790,7 +822,12 @@ func (s *Service) execute(ctx context.Context, r store.Run) (any, error) {
 		Event:    func(e runner.Event) { s.publish(context.WithoutCancel(ctx), r.ID, e) },
 		Sleep:    s.sleep,
 	}
-	return run.Run(ctx, params)
+	output, err := run.Run(ctx, params)
+	var pages map[string]string
+	if err != nil && ctx.Err() == nil && s.needsEvidence(ctx, r, err) {
+		pages = env.Inspect(ctx)
+	}
+	return output, pages, err
 }
 
 // Event は実行の経過。Seq はすべての実行を通した通し番号。

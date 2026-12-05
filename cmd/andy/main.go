@@ -33,6 +33,7 @@ import (
 	"github.com/macrat/agentic-andy/internal/api"
 	"github.com/macrat/agentic-andy/internal/coordinator"
 	"github.com/macrat/agentic-andy/internal/gui"
+	"github.com/macrat/agentic-andy/internal/investigate"
 	"github.com/macrat/agentic-andy/internal/ops"
 	"github.com/macrat/agentic-andy/internal/scenario"
 	"github.com/macrat/agentic-andy/internal/secrets"
@@ -120,13 +121,17 @@ func start(c config, log *slog.Logger) (*server, error) {
 		return nil, err
 	}
 	keyring := secrets.Keyring{}
-	svc, err := service.Open(service.Options{Dir: c.dir, Secrets: keyring, Families: ops.Families, Logger: log})
+	svc, err := service.Open(service.Options{Dir: c.dir, Secrets: keyring, Families: ops.Families, Logger: log,
+		Investigate: investigate.Investigator{Secrets: keyring}.Run,
+		Announce:    coordinator.Announcement,
+	})
 	if err != nil {
 		l.Close()
 		return nil, err
 	}
+	coord := coordinator.New(svc, keyring)
 	mux := http.NewServeMux()
-	mux.Handle("/api/", api.New(svc, coordinator.New(svc, keyring), log))
+	mux.Handle("/api/", api.New(svc, coord, log))
 	mux.Handle("/", http.FileServerFS(frontend.Files))
 	s := &server{
 		svc:  svc,

@@ -19,6 +19,7 @@ function useRunEvents(id: string) {
   return events;
 }
 
+<<<<<<< HEAD
 const eventLabels = {
   start: "開始",
   done: "完了",
@@ -26,6 +27,9 @@ const eventLabels = {
   skip: "送らずに記録",
   state: "状態",
 };
+=======
+const eventLabels = { start: "開始", done: "完了", error: "失敗", state: "状態", investigation: "調査" };
+>>>>>>> origin/main
 
 /** 実行を止める、続ける、動いたか分からない操作に答える。どれもチャットを通さずに効く。 */
 function Controls({ run }: { run: Run }) {
