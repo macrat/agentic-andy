@@ -19,6 +19,7 @@ type Services struct {
 	Store       map[string]any
 	Artifacts   map[string][]byte
 	Connections map[string]*engine.Connection
+	Chat        []string // PostChat で出したメッセージ
 }
 
 func NewServices() *Services {
@@ -107,4 +108,11 @@ func (s *Services) Connection(name string) (*engine.Connection, error) {
 		return nil, fmt.Errorf("接続先 %s がありません", name)
 	}
 	return c, nil
+}
+
+func (s *Services) PostChat(taskID, text string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Chat = append(s.Chat, text)
+	return nil
 }

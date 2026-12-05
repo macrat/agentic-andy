@@ -222,6 +222,14 @@ func (s services) Secret(origin, name string) (string, error) {
 	return v, err
 }
 
+func (s services) PostChat(taskID, text string) error {
+	from := "単発実行"
+	if taskID != "" {
+		from = "タスク「" + s.a.taskTitle(taskID) + "」"
+	}
+	return s.a.post(from + "からのメッセージ:\n\n" + text)
+}
+
 func (s services) Connection(name string) (*engine.Connection, error) {
 	st, err := s.a.Settings()
 	if err != nil {

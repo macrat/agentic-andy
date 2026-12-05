@@ -73,6 +73,8 @@ type Services interface {
 	ArtifactList(prefix string) ([]ArtifactInfo, error)
 	// Connection は設定にある接続先(LLM や Jev)。
 	Connection(name string) (*Connection, error)
+	// PostChat はアプリのチャット画面にメッセージを出す。taskID は送ったタスク(単発実行なら空)。
+	PostChat(taskID, text string) error
 }
 
 type ArtifactInfo struct {

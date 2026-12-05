@@ -38,6 +38,7 @@ const (
 	SrcArtifact  = "artifact" // アーティファクト
 	DestStore    = "store"
 	DestArtifact = "artifact"
+	DestChat     = "chat" // アプリのチャット画面
 	DestJev      = "jev"
 )
 

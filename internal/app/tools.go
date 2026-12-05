@@ -143,6 +143,11 @@ func (a *App) tools(r role) []*agent.Tool {
 			func(ctx context.Context, in RunIDArgs) (string, error) {
 				return "再開しました。", a.Resume(in.RunID)
 			}),
+		agent.NewTool("list_secrets", "保存されている秘密情報のオリジンと名前の一覧を返す。値は返さない。",
+			func(ctx context.Context, _ noArgs) (string, error) {
+				list, err := a.Secrets()
+				return agent.JSON(list), err
+			}),
 		agent.NewTool("request_secret", "利用者に秘密情報の入力を頼む。origin で使う秘密情報 name の入力カードを出す。値はあなたには見えない。シナリオでは browser.type の secret で使う。",
 			func(ctx context.Context, in secretRequestArgs) (string, error) {
 				if err := a.RequestSecret(in.Origin, in.Name, in.Reason); err != nil {

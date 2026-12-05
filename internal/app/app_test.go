@@ -19,6 +19,7 @@ import (
 	"github.com/macrat/agentic-andy/internal/scenario"
 	"github.com/macrat/agentic-andy/internal/secret"
 	"github.com/macrat/agentic-andy/internal/store"
+	"github.com/macrat/agentic-andy/internal/testutil"
 )
 
 type env struct {
@@ -472,7 +473,7 @@ func TestInvestigatorRefusesOnlyWhatNeedsApproval(t *testing.T) {
 		return out
 	}
 	want := []string{"search_operations", "read_operation", "list_tasks", "get_task", "add_task", "update_task", "delete_task",
-		"set_task_enabled", "list_runs", "get_run_log", "run_scenario", "cancel_run", "resume_run", "request_secret"}
+		"set_task_enabled", "list_runs", "get_run_log", "run_scenario", "cancel_run", "resume_run", "list_secrets", "request_secret"}
 	inv := a.tools(roleInvestigator)
 	if got := names(a.tools(roleCoordinator)); !slices.Equal(got, want) || !slices.Equal(names(inv), want) {
 		t.Fatalf("ツール: %v", got)
@@ -598,5 +599,26 @@ func TestInvestigatedFailureIsReportedAfterRestart(t *testing.T) {
 	})
 	if reqs := e.llm.Requests(); len(reqs) != 1 || !strings.Contains(string(reqs[0]), "fail を消す") {
 		t.Fatalf("調べ直したか、コーディネーターに伝わっていない: %d 回", len(reqs))
+	}
+}
+
+// シナリオからチャット画面にメッセージを送れる。送り先として承認に出る。
+func TestScenarioPostsToChat(t *testing.T) {
+	a, _ := openApp(t)
+	res, err := a.SaveTask(AuthorHuman, "", spec(`[{"id": "c", "op": "chat.send", "with": {"text": "\"3 件送りました\""}}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, _ := a.TaskView(res.Task.ID)
+	var rep scenario.Report
+	json.Unmarshal(v.Active.Report, &rep)
+	if ds := testutil.Dests(&rep); !slices.Equal(ds, []string{scenario.DestChat}) {
+		t.Fatalf("送り先: %v", ds)
+	}
+	run, _ := a.StartTask(res.Task.ID, RunTrigger{Type: TriggerManual}, "")
+	waitRun(t, a, run.ID, store.RunSucceeded)
+	msgs, _ := a.db.Chat(0, 10)
+	if m := msgs[len(msgs)-1]; m.Role != "coordinator" || !strings.Contains(m.Text, "タスク「テスト」") || !strings.Contains(m.Text, "3 件送りました") {
+		t.Fatalf("チャットのメッセージ: %+v", m)
 	}
 }

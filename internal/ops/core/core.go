@@ -1,4 +1,4 @@
-// Package core は、外へつながらない操作(作業フォルダのファイル、データストア、アーティファクト、待機)。
+// Package core は、外へつながらない操作(作業フォルダのファイル、データストア、アーティファクト、待機、チャット画面へのメッセージ)。
 package core
 
 import (
@@ -21,7 +21,7 @@ import (
 // Ops はこのパッケージの操作。
 func Ops() []*engine.Op {
 	return []*engine.Op{fileRead, fileWrite, fileList, fileDelete, storeGet, storeSet, storeDelete, storeList,
-		artifactSave, artifactRead, artifactList, sleep}
+		artifactSave, artifactRead, artifactList, sleep, chatSend}
 }
 
 var encodingArg = ArgSpec{Name: "encoding", Type: TString, Literal: true, Doc: `"text"(既定)か "base64"`}
@@ -470,5 +470,28 @@ var sleep = &engine.Op{
 			return nil, nil
 		}
 		return nil, &engine.ErrWait{Until: until}
+	},
+}
+
+var chatSend = &engine.Op{
+	OpSpec: &OpSpec{
+		Name:    "chat.send",
+		Summary: "アプリのチャット画面にメッセージを送る(結果の報告など)。Markdown で書ける",
+		Args:    []ArgSpec{{Name: "text", Type: TString, Required: true}},
+		Analyze: func(c *OpCheck) *Type {
+			c.Send(DestChat, c.Arg("text"))
+			return nil
+		},
+	},
+	Sends: true,
+	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+		text, err := engine.ArgString(args, "text")
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(text) == "" {
+			return nil, errors.New("text が空です")
+		}
+		return nil, c.Env.Services.PostChat(c.Env.TaskID, text)
 	},
 }
