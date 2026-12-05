@@ -57,6 +57,14 @@ func (v *Value) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// Reveal は値を文字列にする。秘密情報なら origin で保管庫から引く(Env.Reveal)。書いていなければ空。
+func (v Value) Reveal(ctx context.Context, env *Env, origin string) (string, error) {
+	if v.V == nil {
+		return "", nil
+	}
+	return env.Reveal(ctx, v.V, origin)
+}
+
 // ArgKind は引数の書き方。
 type ArgKind int
 

@@ -18,6 +18,22 @@ import (
 // maxInvestigations は同時に動かす調査の数の上限。多くの実行が一度に失敗しても LLM に一度に頼みすぎない。
 const maxInvestigations = 2
 
+// investigations は失敗した実行の調査の仕方。
+type investigations struct {
+	// run は失敗した実行を調べる。nil なら調べない。
+	run func(ctx context.Context, in investigate.Input) (investigate.Report, error)
+	// announce は終わった調査を会話の発言にする。nil なら会話に足さない。
+	announce func(v Investigation) (json.RawMessage, error)
+	// slots は動いている調査の数を maxInvestigations までに抑える。
+	slots chan struct{}
+}
+
+func newInvestigations(run func(context.Context, investigate.Input) (investigate.Report, error), announce func(Investigation) (json.RawMessage, error)) investigations {
+	return investigations{run: run, announce: announce, slots: make(chan struct{}, maxInvestigations)}
+}
+
+func (i *investigations) enabled() bool { return i.run != nil }
+
 // Investigation は失敗した実行の調査。State が done のときは、調べた結果(investigate.Report)がある。
 type Investigation struct {
 	Run   string                   `json:"run"`
@@ -53,7 +69,7 @@ func (s *Service) Investigation(ctx context.Context, run string) (Investigation,
 
 // Reinvestigate は、終わった調査を、失敗したときに集めた材料で調べ直す。
 func (s *Service) Reinvestigate(ctx context.Context, run string) error {
-	if s.investigator == nil {
+	if !s.investigations.enabled() {
 		return fmt.Errorf("調査を使えません: %w", ErrConflict)
 	}
 	err := s.store.RetryInvestigation(ctx, run)
@@ -87,7 +103,7 @@ func investigationKey(r store.Run, re RunError) (string, error) {
 
 // needsEvidence は、失敗を調べるために材料を集める要るかを返す。同じ失敗を調べ終えていれば、その結果を使うので要らない。
 func (s *Service) needsEvidence(ctx context.Context, r store.Run, err error) bool {
-	if s.investigator == nil {
+	if !s.investigations.enabled() {
 		return false
 	}
 	key, keyErr := investigationKey(r, runError(err))
@@ -100,7 +116,7 @@ func (s *Service) needsEvidence(ctx context.Context, r store.Run, err error) boo
 
 // startInvestigation は失敗した実行の調査を置いて動かす。同じ失敗を調べ終えていれば、調べ直さずにその結果で知らせる。
 func (s *Service) startInvestigation(ctx context.Context, r store.Run, re RunError, pages map[string]string) {
-	if s.investigator == nil {
+	if !s.investigations.enabled() {
 		return
 	}
 	err := func() error {
@@ -130,7 +146,8 @@ func (s *Service) startInvestigation(ctx context.Context, r store.Run, re RunErr
 
 // announcement は、終わった調査を Options.Announce で会話の発言にする関数。Announce がなければ nil。
 func (s *Service) announcement() store.Announce {
-	if s.announcer == nil {
+	announce := s.investigations.announce
+	if announce == nil {
 		return nil
 	}
 	return func(v store.Investigation) (json.RawMessage, error) {
@@ -138,7 +155,7 @@ func (s *Service) announcement() store.Announce {
 		if err != nil {
 			return nil, err
 		}
-		return s.announcer(out)
+		return announce(out)
 	}
 }
 
@@ -147,8 +164,8 @@ func (s *Service) announcement() store.Announce {
 func (s *Service) investigate(run string) {
 	s.wg.Go(func() {
 		select {
-		case s.investigations <- struct{}{}:
-			defer func() { <-s.investigations }()
+		case s.investigations.slots <- struct{}{}:
+			defer func() { <-s.investigations.slots }()
 		case <-s.ctx.Done():
 			return
 		}
@@ -219,7 +236,7 @@ func (s *Service) runInvestigation(ctx context.Context, run string) (investigate
 		_, err := scenario.LoadTask(task, s.catalog)
 		return err
 	}
-	report, err = s.investigator(ctx, investigate.Input{
+	report, err = s.investigations.run(ctx, investigate.Input{
 		Task: r.Task, Scenario: r.Scenario, Params: r.Params, Error: r.Error,
 		Journal: r.Journal, Events: events, Pages: pages, Files: files,
 		Current: current, Schema: s.schema, Check: check, Settings: settings,

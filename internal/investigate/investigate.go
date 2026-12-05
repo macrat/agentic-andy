@@ -12,7 +12,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/macrat/agentic-andy/internal/ops/llm"
+	"github.com/macrat/agentic-andy/internal/llm"
 	"github.com/macrat/agentic-andy/internal/secrets"
 )
 

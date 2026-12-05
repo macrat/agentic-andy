@@ -133,7 +133,7 @@ func connect(ctx context.Context, c *op.Call, name string) (*session, error) {
 	resolve := func(vals map[string]op.Value, rawOrigin, field string) (map[string]string, error) {
 		out := make(map[string]string, len(vals))
 		for k, v := range vals {
-			text, err := c.Env.Reveal(ctx, v.V, rawOrigin)
+			text, err := v.Reveal(ctx, c.Env, rawOrigin)
 			if err != nil {
 				return nil, fmt.Errorf("MCP サーバー %s の %s.%s: %w", name, field, k, err)
 			}

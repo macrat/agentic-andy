@@ -14,9 +14,19 @@ import (
 
 	"github.com/macrat/agentic-andy/internal/expr"
 	"github.com/macrat/agentic-andy/internal/fakeai"
+	client "github.com/macrat/agentic-andy/internal/llm"
 	"github.com/macrat/agentic-andy/internal/op"
 	"github.com/macrat/agentic-andy/internal/secrets"
 )
+
+// Settings は設定の節 llm。
+type Settings struct {
+	Model     string              `json:"model,omitempty"`
+	Providers map[string]Provider `json:"providers,omitempty"`
+	Jev       Jev                 `json:"jev"`
+}
+
+type Provider = client.Provider
 
 // server は fakeai を立て、最後に届いたリクエストのヘッダーを覚える。
 type server struct {
@@ -215,12 +225,16 @@ func TestGenerateModelErrors(t *testing.T) {
 	for _, tc := range []struct {
 		settings    Settings
 		model, want string
+		schema      any
 	}{
-		{Settings{}, "", "既定のモデル"},
-		{Settings{}, "nowhere/m", "プロバイダ nowhere がありません"},
-		{Settings{Providers: map[string]Provider{"x": {Type: "openai", BaseURL: "http://127.0.0.1:1"}}}, "x/m", "JSON Schema として読めません"},
+		{Settings{}, "", "既定のモデル", nil},
+		{Settings{}, "nowhere/m", "プロバイダ nowhere がありません", nil},
+		{Settings{Providers: map[string]Provider{"x": {Type: "openai", BaseURL: "http://127.0.0.1:1"}}}, "x/m", "JSON Schema として読めません", map[string]any{"type": 1}},
 	} {
-		args := map[string]any{"prompt": "p", "schema": map[string]any{"type": 1}}
+		args := map[string]any{"prompt": "p"}
+		if tc.schema != nil {
+			args["schema"] = tc.schema
+		}
 		if tc.model != "" {
 			args["model"] = tc.model
 		}

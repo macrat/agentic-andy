@@ -14,7 +14,7 @@ import (
 	"github.com/macrat/agentic-andy/internal/fakeai"
 	"github.com/macrat/agentic-andy/internal/op"
 	"github.com/macrat/agentic-andy/internal/ops/file"
-	"github.com/macrat/agentic-andy/internal/ops/llm"
+	llmops "github.com/macrat/agentic-andy/internal/ops/llm"
 	"github.com/macrat/agentic-andy/internal/secrets"
 	"github.com/macrat/agentic-andy/internal/service"
 )
@@ -28,7 +28,7 @@ func setup(t *testing.T, converse func([]fakeai.Message) fakeai.Reply) (*Coordin
 		Dir:      t.TempDir(),
 		TempDir:  t.TempDir(),
 		Secrets:  &secrets.Memory{},
-		Families: []op.Family{file.Family, llm.Family},
+		Families: []op.Family{file.Family, llmops.Family},
 		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
