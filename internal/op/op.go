@@ -89,6 +89,8 @@ type Arg struct {
 	Schema map[string]any
 	// Check は Literal の値を、Schema では書けない決まりで読み込むときに確かめる。
 	Check func(v any) error
+	// Reads なら、値は作業フォルダのファイルのパス(かその配列)で、操作はその中身を送り先に渡す。承認画面に出どころとして出す。
+	Reads bool
 
 	once     sync.Once
 	compiled *schema.Schema

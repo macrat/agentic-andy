@@ -229,6 +229,11 @@ func generate(prompt string, schema map[string]any) any {
 	if schema == nil {
 		return "[生成] " + prompt
 	}
+	// 添えたスキャンの PDF は、読み取った文字に置き換える
+	scans.Range(func(marker, text any) bool {
+		prompt = strings.ReplaceAll(prompt, marker.(string), text.(string))
+		return true
+	})
 	out := map[string]any{}
 	for _, m := range invoiceFields.FindAllStringSubmatch(prompt, -1) {
 		switch {
@@ -241,6 +246,17 @@ func generate(prompt string, schema map[string]any) any {
 		}
 	}
 	return out
+}
+
+// scans は、スキャンした(文字を取り出せない)PDF を LLM に添えたときの印(fakeai.Attachment)から、LLM が読み取る文字への対応。
+var scans sync.Map
+
+// scanned は、行を画像として載せたつもりの、文字を取り出せない PDF を作る。LLM に添えると行を読み取る。
+func scanned(lines ...string) []byte {
+	text := strings.Join(lines, "\n")
+	data := pdftest.Build("% " + strings.Join(lines, " | "))
+	scans.Store(fakeai.Attachment("application/pdf", len(data)), text)
+	return data
 }
 
 // decide は、文言から応募条件と返信の有無を決める。
@@ -606,9 +622,13 @@ func TestInvoiceInbox(t *testing.T) {
 	const name = "invoice-inbox"
 	invoices := []bill{{"株式会社サンプル", 12345, "2026-12-31"}, {"見本商店", 800, "2027-01-15"}, {"例示運輸", 1500000, "2027-02-28"}}
 	for i, b := range invoices {
-		w.put(name, fmt.Sprintf("%d.pdf", i), pdftest.Text([]string{
-			"請求書", "請求元: " + b.Vendor, "合計: " + strconv.Itoa(b.Amount) + " 円", "支払期限: " + b.Due,
-		}))
+		lines := []string{"請求書", "請求元: " + b.Vendor, "合計: " + strconv.Itoa(b.Amount) + " 円", "支払期限: " + b.Due}
+		// 最後の請求書はスキャンしたもので、文字を取り出せないので LLM が PDF を読む
+		pdf := pdftest.Text(lines)
+		if i == len(invoices)-1 {
+			pdf = scanned(lines...)
+		}
+		w.put(name, fmt.Sprintf("%d.pdf", i), pdf)
 	}
 	w.put(name, "memo.txt", []byte("PDF ではない"))
 	w.must(name, nil)

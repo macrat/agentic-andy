@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -71,10 +72,40 @@ const (
 	Assistant Role = "assistant"
 )
 
-// Turn は会話の 1 つの発言。
+// Turn は会話の 1 つの発言。Files は user の発言に添えるファイル。
 type Turn struct {
-	Role Role
-	Text string
+	Role  Role
+	Text  string
+	Files []File
+}
+
+// File は LLM に直接見せるファイル(PDF か画像)。
+type File struct {
+	Name string
+	// MediaType は application/pdf・image/png・image/jpeg・image/gif・image/webp のどれか。
+	MediaType string
+	Data      []byte
+}
+
+// MaxFileSize は LLM に直接見せる 1 つのファイルの大きさの上限。どの API も受け付ける大きさにとどめる。
+const MaxFileSize = 20 << 20
+
+// mediaTypes は LLM に直接見せられるファイルの拡張子ごとの種類。
+var mediaTypes = map[string]string{
+	".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+	".gif": "image/gif", ".webp": "image/webp",
+}
+
+// NewFile は、名前の拡張子で種類を決めて LLM に見せるファイルを作る。PDF と画像だけを受け付ける。
+func NewFile(name string, data []byte) (File, error) {
+	mt, ok := mediaTypes[strings.ToLower(filepath.Ext(name))]
+	if !ok {
+		return File{}, fmt.Errorf("%s: LLM に直接見せられるのは PDF と画像(PNG・JPEG・GIF・WebP)だけです", name)
+	}
+	if len(data) > MaxFileSize {
+		return File{}, fmt.Errorf("%s: LLM に直接見せられるファイルは %d MB まで", name, MaxFileSize>>20)
+	}
+	return File{Name: name, MediaType: mt, Data: data}, nil
 }
 
 // Request は LLM への問い合わせ。
@@ -136,6 +167,7 @@ func normalize(turns []Turn) []Turn {
 		}
 		if n := len(out); n > 0 && out[n-1].Role == t.Role {
 			out[n-1].Text += "\n\n" + t.Text
+			out[n-1].Files = append(out[n-1].Files, t.Files...)
 			continue
 		}
 		out = append(out, t)

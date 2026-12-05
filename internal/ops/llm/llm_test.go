@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -355,5 +357,45 @@ func TestSettingsSchema(t *testing.T) {
 		if errs := catalog.CheckSettings(map[string]json.RawMessage{"llm": json.RawMessage(raw)}); (len(errs) == 0) != ok {
 			t.Errorf("%s: %v", raw, errs)
 		}
+	}
+}
+
+// スキャンした PDF や画像は、文字を取り出さずにそのまま LLM に見せる。
+func TestGenerateWithFiles(t *testing.T) {
+	t.Parallel()
+	s := serve(t, fakeai.AI{})
+	dir := t.TempDir()
+	pdf := []byte("%PDF-1.4 scanned")
+	png := []byte("\x89PNG\r\n\x1a\nimage")
+	if err := os.WriteFile(filepath.Join(dir, "scan.pdf"), pdf, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "photo.PNG"), png, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "note.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { root.Close() })
+	for name, p := range providers(s) {
+		t.Run(name, func(t *testing.T) {
+			e := env(t, with(p.provider), map[string]string{s.URL: "k"})
+			e.Workdir = root
+			got, err := run(e, "llm", map[string]any{"prompt": "読んで", "files": []any{"scan.pdf", "photo.PNG"}})
+			want := fakeai.Attachment("application/pdf", len(pdf)) + "\n" + fakeai.Attachment("image/png", len(png)) + "\n読んで"
+			if err != nil || got != want {
+				t.Errorf("got %q, %v\nwant %q", got, err, want)
+			}
+			if _, err := run(e, "llm", map[string]any{"prompt": "読んで", "files": []any{"note.txt"}}); err == nil || !strings.Contains(err.Error(), "PDF と画像") {
+				t.Errorf("テキストのファイル: %v", err)
+			}
+			if _, err := run(e, "llm", map[string]any{"prompt": "読んで", "files": []any{"../x.pdf"}}); err == nil {
+				t.Error("作業フォルダの外を読みました")
+			}
+		})
 	}
 }

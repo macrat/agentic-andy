@@ -10,7 +10,8 @@ import (
 
 // Flow は、承認画面に出す、どの操作がどこへ、どこから来たデータを渡すか。
 // 出どころは参照・関数・foreach・while・try を辿った推移的なもので、条件分岐や繰り返しの条件の出どころも含める。
-// 出どころは `param:引数`・`secret:名前`・`操作名:ステップ`・`watch:見張るフォルダ` で表す。
+// 出どころは `param:引数`・`secret:名前`・`操作名:ステップ`・`watch:見張るフォルダ`・`file:作業フォルダのパス` で表す。
+// 作業フォルダのファイルの中身を渡す引数(op.Arg.Reads)は、書いたままのパスなら `file:パス`、式なら `file:*` を足す。
 type Flow struct {
 	// Step は操作のステップ。関数の中なら `呼んだステップ.関数の中のステップ`。
 	Step string `json:"step"`
@@ -77,6 +78,13 @@ func Flows(s *Scenario, origins map[string]string) []Flow {
 			switch st := step.(type) {
 			case *OpStep:
 				src := from(e, st.Args)
+				for _, a := range st.Spec.Args {
+					if v, ok := st.Written[a.Name]; ok && a.Reads {
+						for _, p := range readPaths(v) {
+							src["file:"+p] = true
+						}
+					}
+				}
 				to := st.Spec.To(st.Written)
 				key := id + "\x00" + to
 				trial := st.Spec.Traceless || st.Spec.Navigate != "" && st.Written[st.Spec.Navigate] == true && trialSafe(src)
@@ -172,4 +180,19 @@ func mergeSorted(list []string, add sources) []string {
 		set[s] = true
 	}
 	return slices.Sorted(maps.Keys(set))
+}
+
+// readPaths は、ファイルを読む引数に書いた値のパス。書いたままの文字列でなければ * にする。
+func readPaths(v any) []string {
+	switch v := v.(type) {
+	case string:
+		return []string{v}
+	case []any:
+		var out []string
+		for _, x := range v {
+			out = append(out, readPaths(x)...)
+		}
+		return out
+	}
+	return []string{"*"}
 }

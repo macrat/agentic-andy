@@ -246,3 +246,22 @@ func TestDuration(t *testing.T) {
 		}
 	}
 }
+
+// LLM に直接見せるファイルは、作業フォルダのファイルとして出どころに出す。式で決めるパスは * にする。
+func TestFlowsShowFilesRead(t *testing.T) {
+	t.Parallel()
+	s, err := scenario.Load([]byte(`{
+		"params": {"path": {"type": "string"}},
+		"steps": [
+			{"id": "read", "op": "llm", "args": {"prompt": "読んで", "files": ["in/scan.pdf", {"$ref": "path"}]}}
+		]
+	}`), ops.Catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := scenario.Flows(s, nil)
+	want := []scenario.Flow{{Step: "read", Path: "/steps/0", To: "llm", From: []string{"file:*", "file:in/scan.pdf", "param:path"}, Trial: true}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Flows =\n%+v\nwant\n%+v", got, want)
+	}
+}

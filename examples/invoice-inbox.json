@@ -37,10 +37,15 @@
             "id": "invoice",
             "op": "llm",
             "args": {
-              "prompt": "請求書から項目を抜き出す",
+              "prompt": "請求書から項目を抜き出す。スキャンした請求書は文字を取り出せないので、添えた PDF を読む",
               "input": {
                 "$ref": "text"
               },
+              "files": [
+                {
+                  "$ref": "file"
+                }
+              ],
               "schema": {
                 "type": "object",
                 "properties": {

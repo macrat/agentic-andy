@@ -28,7 +28,7 @@ function Destination({ to }: { to: string }) {
 }
 
 /**
- * 渡すデータの出どころ(`param:引数`・`secret:名前`・`watch:フォルダ`・`操作:ステップ`)。
+ * 渡すデータの出どころ(`param:引数`・`secret:名前`・`watch:フォルダ`・`file:パス`・`操作:ステップ`)。
  * 引数・秘密情報・見張るフォルダは名前で、操作で得たものは操作の種類ごとにまとめて出す。
  */
 function sources(from: string[]) {
@@ -39,6 +39,9 @@ function sources(from: string[]) {
     if (kind === "param") named.push(`引数 ${name}`);
     else if (kind === "secret") named.push(`秘密情報 ${name}`);
     else if (kind === "watch") named.push(`フォルダ ${name} に置かれたファイル`);
+    else if (kind === "file") {
+      named.push(name === "*" ? "作業フォルダのファイル" : `作業フォルダのファイル ${name}`);
+    }
     else families.add(family(kind));
   }
   if (families.size) named.push(`${[...families].join("・")}で得た内容`);

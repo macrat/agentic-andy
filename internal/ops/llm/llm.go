@@ -5,6 +5,7 @@ package llm
 import (
 	"context"
 	"fmt"
+	"io"
 	"maps"
 
 	"github.com/macrat/agentic-andy/internal/expr"
@@ -74,6 +75,10 @@ var Family = op.Family{
 			Args: []*op.Arg{
 				{Name: "prompt", Description: "指示。文字列以外は JSON にする"},
 				{Name: "input", Optional: true, Description: "指示の後ろに付ける材料。文字列以外は JSON にする"},
+				{Name: "files", Optional: true, Reads: true,
+					Schema: map[string]any{"type": "array", "items": op.NonEmptyString, "minItems": 1},
+					Description: "LLM に直接見せる PDF か画像(PNG・JPEG・GIF・WebP)の、作業フォルダからのパスの配列。" +
+						"スキャンした PDF のように文字を取り出せないもの(pdf.text が空を返すもの)を読ませるときに使う。1 つ 20 MB まで"},
 				{Name: "schema", Kind: op.Literal, Optional: true, Schema: map[string]any{"type": "object"},
 					Check: func(v any) error {
 						_, err := compileSchema(v)
@@ -114,11 +119,39 @@ func generate(ctx context.Context, c *op.Call) (any, error) {
 	if _, ok := c.Args["input"]; ok {
 		prompt += "\n\n" + c.String("input")
 	}
-	text, err := client.Generate(ctx, c.Env, model, client.Request{Turns: []client.Turn{{Role: client.User, Text: prompt}}, Schema: sch})
+	files, err := readFiles(c)
+	if err != nil {
+		return nil, err
+	}
+	text, err := client.Generate(ctx, c.Env, model, client.Request{Turns: []client.Turn{{Role: client.User, Text: prompt, Files: files}}, Schema: sch})
 	if err != nil || compiled == nil {
 		return text, err
 	}
 	return compiled.Decode([]byte(text), "LLM の出力")
+}
+
+// readFiles は引数 files のファイルを作業フォルダから読む。
+func readFiles(c *op.Call) ([]client.File, error) {
+	paths, _ := c.Args["files"].([]any)
+	var files []client.File
+	for _, p := range paths {
+		name := p.(string)
+		f, err := c.Env.Workdir.Open(name)
+		if err != nil {
+			return nil, err
+		}
+		data, err := io.ReadAll(io.LimitReader(f, client.MaxFileSize+1))
+		f.Close()
+		if err != nil {
+			return nil, err
+		}
+		file, err := client.NewFile(name, data)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, file)
+	}
+	return files, nil
 }
 
 func compileSchema(v any) (*schema.Schema, error) {

@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,12 +70,20 @@ func generateAnthropic(ctx context.Context, r request) (string, error) {
 		MaxTokens: anthropicMaxTokens,
 	}
 	for _, t := range r.turns {
-		block := anthropic.NewTextBlock(t.Text)
 		if t.Role == Assistant {
-			params.Messages = append(params.Messages, anthropic.NewAssistantMessage(block))
-		} else {
-			params.Messages = append(params.Messages, anthropic.NewUserMessage(block))
+			params.Messages = append(params.Messages, anthropic.NewAssistantMessage(anthropic.NewTextBlock(t.Text)))
+			continue
 		}
+		var blocks []anthropic.ContentBlockParamUnion
+		for _, f := range t.Files {
+			data := base64.StdEncoding.EncodeToString(f.Data)
+			if f.MediaType == "application/pdf" {
+				blocks = append(blocks, anthropic.NewDocumentBlock(anthropic.Base64PDFSourceParam{Data: data}))
+			} else {
+				blocks = append(blocks, anthropic.NewImageBlockBase64(f.MediaType, data))
+			}
+		}
+		params.Messages = append(params.Messages, anthropic.NewUserMessage(append(blocks, anthropic.NewTextBlock(t.Text))...))
 	}
 	if r.system != "" {
 		params.System = []anthropic.TextBlockParam{{Text: r.system}}
@@ -167,10 +176,24 @@ func generateOpenAI(ctx context.Context, r request) (string, error) {
 		params.Messages = append(params.Messages, openai.SystemMessage(r.system))
 	}
 	for _, t := range r.turns {
-		if t.Role == Assistant {
+		switch {
+		case t.Role == Assistant:
 			params.Messages = append(params.Messages, openai.AssistantMessage(t.Text))
-		} else {
+		case len(t.Files) == 0:
 			params.Messages = append(params.Messages, openai.UserMessage(t.Text))
+		default:
+			var parts []openai.ChatCompletionContentPartUnionParam
+			for _, f := range t.Files {
+				url := "data:" + f.MediaType + ";base64," + base64.StdEncoding.EncodeToString(f.Data)
+				if f.MediaType == "application/pdf" {
+					parts = append(parts, openai.FileContentPart(openai.ChatCompletionContentPartFileFileParam{
+						FileData: openai.String(url), Filename: openai.String(f.Name),
+					}))
+				} else {
+					parts = append(parts, openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{URL: url}))
+				}
+			}
+			params.Messages = append(params.Messages, openai.UserMessage(append(parts, openai.TextContentPart(t.Text))))
 		}
 	}
 	for _, t := range r.tools {
@@ -258,7 +281,11 @@ func generateGoogle(ctx context.Context, r request) (string, error) {
 		if t.Role == Assistant {
 			role = genai.RoleModel
 		}
-		contents = append(contents, genai.NewContentFromText(t.Text, genai.Role(role)))
+		var parts []*genai.Part
+		for _, f := range t.Files {
+			parts = append(parts, genai.NewPartFromBytes(f.Data, f.MediaType))
+		}
+		contents = append(contents, genai.NewContentFromParts(append(parts, genai.NewPartFromText(t.Text)), genai.Role(role)))
 	}
 	for range maxRounds {
 		res, err := client.Models.GenerateContent(ctx, r.model, contents, config)

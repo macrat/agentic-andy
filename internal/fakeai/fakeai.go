@@ -12,6 +12,7 @@ package fakeai
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -266,7 +267,11 @@ func (ai AI) generateContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type part struct {
-		Text         string `json:"text"`
+		Text       string `json:"text"`
+		InlineData *struct {
+			MimeType string `json:"mimeType"`
+			Data     string `json:"data"`
+		} `json:"inlineData"`
 		FunctionCall *struct {
 			ID   string          `json:"id"`
 			Name string          `json:"name"`
@@ -301,6 +306,8 @@ func (ai AI) generateContent(w http.ResponseWriter, r *http.Request) {
 				msg.Calls = append(msg.Calls, Call{ID: p.FunctionCall.ID, Name: p.FunctionCall.Name, Input: p.FunctionCall.Args})
 			case p.FunctionResponse != nil:
 				msg.Results = append(msg.Results, Result{ID: p.FunctionResponse.ID, Output: string(p.FunctionResponse.Response)})
+			case p.InlineData != nil:
+				texts = append(texts, attachment(p.InlineData.MimeType, p.InlineData.Data))
 			default:
 				texts = append(texts, p.Text)
 			}
@@ -383,7 +390,23 @@ func (ai AI) systemOne(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// text は、メッセージの内容のうち文字列と text の部分。ほかの部分は JSON のまま入れる。
+// Attachment は、添えたファイル(PDF や画像)を指示の中に書くときの形。どの API で添えても同じになる。
+func Attachment(mediaType string, size int) string {
+	return fmt.Sprintf("[添付 %s %d バイト]", mediaType, size)
+}
+
+// attachment は、Base64 か data: URL のファイルを Attachment の形にする。
+func attachment(mediaType, data string) string {
+	if rest, ok := strings.CutPrefix(data, "data:"); ok {
+		var encoded string
+		mediaType, encoded, _ = strings.Cut(rest, ";base64,")
+		data = encoded
+	}
+	raw, _ := base64.StdEncoding.DecodeString(data)
+	return Attachment(mediaType, len(raw))
+}
+
+// text は、メッセージの内容のうち文字列と text の部分と、添えたファイル(Attachment)。ほかの部分は JSON のまま入れる。
 func text(content any) string {
 	if s, ok := content.(string); ok {
 		return s
@@ -391,9 +414,20 @@ func text(content any) string {
 	var texts []string
 	parts, _ := content.([]any)
 	for _, part := range parts {
-		if p, ok := part.(map[string]any); ok && p["type"] == "text" {
+		p, _ := part.(map[string]any)
+		file, _ := p["file"].(map[string]any)
+		image, _ := p["image_url"].(map[string]any)
+		source, _ := p["source"].(map[string]any)
+		switch {
+		case p["type"] == "text":
 			texts = append(texts, fmt.Sprint(p["text"]))
-		} else {
+		case p["type"] == "file" && file != nil:
+			texts = append(texts, attachment("", fmt.Sprint(file["file_data"])))
+		case p["type"] == "image_url" && image != nil:
+			texts = append(texts, attachment("", fmt.Sprint(image["url"])))
+		case (p["type"] == "document" || p["type"] == "image") && source != nil:
+			texts = append(texts, attachment(fmt.Sprint(source["media_type"]), fmt.Sprint(source["data"])))
+		default:
 			b, _ := json.Marshal(part)
 			texts = append(texts, string(b))
 		}
