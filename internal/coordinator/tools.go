@@ -1,0 +1,132 @@
+package coordinator
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+
+	"github.com/macrat/agentic-andy/internal/diag"
+	"github.com/macrat/agentic-andy/internal/ops/llm"
+	"github.com/macrat/agentic-andy/internal/origin"
+	"github.com/macrat/agentic-andy/internal/scenario"
+	"github.com/macrat/agentic-andy/internal/store"
+)
+
+// tool は、入力を T に読んでから run に渡すツールを作る。入力は Agent が schema で確かめてある。
+func tool[T any](name, description string, schema map[string]any, run func(ctx context.Context, in T) (any, error)) llm.Tool {
+	return llm.Tool{Name: name, Description: description, Schema: schema, Run: func(ctx context.Context, input json.RawMessage) (any, error) {
+		var in T
+		if err := json.Unmarshal(input, &in); err != nil {
+			return nil, err
+		}
+		return run(ctx, in)
+	}}
+}
+
+func object(required []any, properties map[string]any) map[string]any {
+	return map[string]any{"type": "object", "additionalProperties": false, "required": required, "properties": properties}
+}
+
+var (
+	str      = map[string]any{"type": "string"}
+	taskName = map[string]any{"type": "string", "pattern": scenario.NameRe.String(), "description": "タスクの名前(小文字・数字・ハイフン)"}
+	byName   = object([]any{"name"}, map[string]any{"name": taskName})
+	byID     = object([]any{"id"}, map[string]any{"id": str})
+	nothing  = object([]any{}, map[string]any{})
+)
+
+type (
+	nameInput struct{ Name string }
+	idInput   struct{ ID string }
+)
+
+// tools はコーディネーターの LLM に渡すツール。タスクの承認と秘密情報の値には触れさせない。
+func (t *turnState) tools() []llm.Tool {
+	s := t.svc
+	return []llm.Tool{
+		tool("list_tasks", "登録済みと承認待ちのタスクの一覧(有効か、起動のきっかけ、次回、前回の実行)", nothing,
+			func(ctx context.Context, _ struct{}) (any, error) { return s.Tasks(ctx) }),
+		tool("read_task", "タスクの承認済みの版と承認待ちの下書き(JSON とデータの流れ)", byName,
+			func(ctx context.Context, in nameInput) (any, error) { return s.Task(ctx, in.Name) }),
+		tool("put_task",
+			"タスクを検証し、承認待ちの下書きとして置く。同じ名前の下書きは置き換える。登録済みのタスクと同じ名前なら、その変更の下書きになる。"+
+				"誤りがあればその位置(task の中の JSON Pointer)と理由を返すので、直してまた呼ぶ。"+
+				"通れば利用者に承認のカードを見せ、データの流れ(flows: どのステップが、どこから来たデータを、どこへ渡すか)を返す",
+			object([]any{"name", "task"}, map[string]any{
+				"name": taskName,
+				"task": map[string]any{"type": "object", "description": "タスクの JSON。形はシステムプロンプトの JSON Schema のとおり"},
+			}),
+			func(ctx context.Context, in struct {
+				Name string
+				Task json.RawMessage
+			}) (any, error) {
+				rev, err := s.PutDraft(ctx, in.Name, in.Task)
+				if diag.Is(err) {
+					return nil, fmt.Errorf("下書きに誤りがあります。直してまた put_task を呼んでください:\n%w", err)
+				}
+				if err != nil {
+					return nil, err
+				}
+				t.attach(Ref{Kind: KindTask, ID: in.Name})
+				return map[string]any{"version": rev.Version, "flows": rev.Flows}, nil
+			}),
+		tool("delete_draft", "タスクの承認待ちの下書きを消す。登録済みの版はそのまま残る", byName,
+			func(ctx context.Context, in nameInput) (any, error) {
+				return "消しました", s.DeleteDraft(ctx, in.Name)
+			}),
+		tool("start_task", "承認済みのタスクを今すぐ動かす。利用者が動かすよう頼んだときだけ使う。実行のカードを利用者に見せ、実行 ID を返す",
+			object([]any{"name"}, map[string]any{
+				"name":   taskName,
+				"params": map[string]any{"type": "object", "description": "シナリオの引数"},
+			}),
+			func(ctx context.Context, in struct {
+				Name   string
+				Params map[string]any
+			}) (any, error) {
+				id, err := s.Start(ctx, in.Name, in.Params)
+				if err != nil {
+					return nil, err
+				}
+				t.attach(Ref{Kind: KindRun, ID: id})
+				return map[string]any{"id": id}, nil
+			}),
+		tool("list_runs", "実行の一覧を新しい順に返す。task を書くとそのタスクの実行だけ",
+			object([]any{}, map[string]any{"task": taskName}),
+			func(ctx context.Context, in struct{ Task string }) (any, error) { return s.Runs(ctx, in.Task) }),
+		tool("read_run", "実行の詳細(始めたときのシナリオと引数、出力、エラーと止まった位置、記録)", byID,
+			func(ctx context.Context, in idInput) (any, error) { return s.Run(ctx, in.ID) }),
+		tool("show_run", "実行のカード(状態・出力・エラー)を、この答えに添えて利用者に見せる", byID,
+			func(ctx context.Context, in idInput) (any, error) {
+				if err := s.RunExists(ctx, in.ID); err != nil {
+					return nil, err
+				}
+				t.attach(Ref{Kind: KindRun, ID: in.ID})
+				return "添えました", nil
+			}),
+		tool("request_secret",
+			"秘密情報(パスワードや API キー)の入力欄を、この答えに添えて利用者に見せる。値は利用者が保管庫へ直接入れ、会話にもコーディネーターにも渡らない。"+
+				"シナリオでは {\"$secret\": name} で指し、origin のページにだけ入力できる",
+			object([]any{"origin", "name"}, map[string]any{
+				"origin": map[string]any{"type": "string", "description": "入力先のオリジン(例: https://example.com)"},
+				"name":   map[string]any{"type": "string", "minLength": 1, "description": "秘密情報の名前(例: password)"},
+			}),
+			func(ctx context.Context, in struct{ Origin, Name string }) (any, error) {
+				o, err := origin.Of(in.Origin)
+				if err != nil {
+					return nil, err
+				}
+				registered, err := s.Secrets(ctx)
+				if err != nil {
+					return nil, err
+				}
+				t.attach(Ref{Kind: KindSecret, Origin: o, Name: in.Name})
+				if slices.Contains(registered, store.SecretName{Origin: o, Name: in.Name}) {
+					return "登録済みです(入れ直す欄を添えました)", nil
+				}
+				return "入力欄を添えました", nil
+			}),
+		tool("read_settings", "設定(LLM の接続先、MCP サーバーなど)。秘密情報は名前だけで、値は入っていない", nothing,
+			func(ctx context.Context, _ struct{}) (any, error) { return s.Settings(ctx) }),
+	}
+}

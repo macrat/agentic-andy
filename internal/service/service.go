@@ -1,5 +1,5 @@
 // Package service は常駐して、タスクの下書き・承認・起動と、実行の再開・記録を受け持つ。
-// GUI・CLI・コーディネーターは、api パッケージの HTTP API を通してこれを使う。
+// GUI と CLI は api パッケージの HTTP API を通して、コーディネーターは直接これを使う。
 package service
 
 import (
@@ -1044,4 +1044,12 @@ func (s *Service) PutSettings(ctx context.Context, settings map[string]json.RawM
 		return errs
 	}
 	return s.store.PutSettings(ctx, settings)
+}
+
+// Chat はコーディネーターとの会話の発言を古い順に返す。
+func (s *Service) Chat(ctx context.Context) ([]json.RawMessage, error) { return s.store.Chat(ctx) }
+
+// AddChat はコーディネーターとの会話に発言を順に足す。すべて足すか、何も足さない。
+func (s *Service) AddChat(ctx context.Context, bodies ...json.RawMessage) error {
+	return s.store.AddChat(ctx, bodies...)
 }
