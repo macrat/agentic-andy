@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/macrat/agentic-andy/internal/ops/llm"
 	"github.com/macrat/agentic-andy/internal/secrets"
 )
 
@@ -51,8 +52,8 @@ cause と fix は、プログラムを書かない人が読んで分かる日本
 // Run は失敗を調べる。
 func (i Investigator) Run(ctx context.Context, in Input) (Report, error) {
 	var report *Report
-	agent := shimAgent{Settings: in.Settings, Secrets: i.Secrets}
-	tools := []shimTool{
+	agent := llm.Agent{Settings: in.Settings, Secrets: i.Secrets}
+	tools := []llm.Tool{
 		{
 			Name:        "report",
 			Description: "調べた結果を渡す。最後に 1 度だけ呼ぶ。誤りがあれば理由を返すので、直してもう一度呼ぶ",
@@ -135,7 +136,7 @@ func (i Investigator) Run(ctx context.Context, in Input) (Report, error) {
 			},
 		},
 	}
-	_, err := agent.Run(ctx, system, []shimTurn{{Role: "user", Text: material(in)}}, tools)
+	_, err := agent.Run(ctx, system, []llm.Turn{{Role: llm.User, Text: material(in)}}, tools)
 	if err != nil {
 		return Report{}, err
 	}

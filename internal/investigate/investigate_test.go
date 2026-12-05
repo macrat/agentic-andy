@@ -4,9 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
+
+	"github.com/macrat/agentic-andy/internal/fakeai"
+	"github.com/macrat/agentic-andy/internal/secrets"
 )
 
 func input() Input {
@@ -36,51 +42,55 @@ func input() Input {
 	}
 }
 
-// fakeLoop は、ツールを順に呼ぶ LLM の真似。calls は [ツール名, 引数] の列。
-func fakeLoop(t *testing.T, calls [][2]string, results *[]string) {
+// run は、calls のツールを順に呼んでから文章で答える模擬の LLM で調べる。calls は [ツール名, 引数] の列。
+// results はツールの結果(LLM に返した文)。
+func run(t *testing.T, in Input, calls [][2]string) (Report, []string, error) {
 	t.Helper()
-	shimLoop = func(ctx context.Context, system string, history []shimTurn, tools []shimTool) (string, error) {
-		if !strings.Contains(history[0].Text, "#old がありません") {
-			t.Errorf("material has no error:\n%s", history[0].Text)
+	var mu sync.Mutex
+	var results []string
+	step := 0
+	srv := httptest.NewServer(fakeai.AI{Converse: func(messages []fakeai.Message) fakeai.Reply {
+		mu.Lock()
+		defer mu.Unlock()
+		if step == 0 && !strings.Contains(messages[len(messages)-1].Text, "#old がありません") {
+			t.Errorf("material has no error: %+v", messages)
 		}
-		for _, c := range calls {
-			var tool *shimTool
-			for i := range tools {
-				if tools[i].Name == c[0] {
-					tool = &tools[i]
-				}
+		for _, r := range messages[len(messages)-1].Results {
+			// 成功なら JSON。文字列ならほどく。失敗ならエラーの文そのもの。
+			out := r.Output
+			var text string
+			if json.Unmarshal([]byte(out), &text) == nil {
+				out = text
 			}
-			if tool == nil {
-				t.Fatalf("no tool %s", c[0])
-			}
-			out, err := tool.Run(ctx, json.RawMessage(c[1]))
-			if err != nil {
-				*results = append(*results, "error: "+err.Error())
-				continue
-			}
-			text, ok := out.(string)
-			if !ok {
-				b, _ := json.Marshal(out)
-				text = string(b)
-			}
-			*results = append(*results, text)
+			results = append(results, out)
 		}
-		return "おわり", nil
-	}
-	t.Cleanup(func() { shimLoop = nil })
+		if step == len(calls) {
+			return fakeai.Reply{Text: "おわり"}
+		}
+		c := calls[step]
+		step++
+		return fakeai.Reply{Calls: []fakeai.Call{{ID: fmt.Sprint(step), Name: c[0], Input: json.RawMessage(c[1])}}}
+	}}.Handler())
+	t.Cleanup(srv.Close)
+	llmSettings, _ := json.Marshal(map[string]any{
+		"model":     "fake/m",
+		"providers": map[string]any{"fake": map[string]any{"type": "openai", "baseURL": srv.URL + "/v1"}},
+	})
+	in.Settings = map[string]json.RawMessage{"llm": llmSettings}
+	r, err := Investigator{Secrets: &secrets.Memory{}}.Run(context.Background(), in)
+	mu.Lock()
+	defer mu.Unlock()
+	return r, results, err
 }
 
-// shimLoop を差し替えるので、このパッケージのテストは並べて動かさない。
-
 func TestReportIsCheckedUntilValid(t *testing.T) {
-	var results []string
-	fakeLoop(t, [][2]string{
+	t.Parallel()
+	r, results, err := run(t, input(), [][2]string{
 		{"read_schema", `{}`},
 		{"report", `{"cause":"c","fix":"f","action":"edit"}`},
 		{"report", `{"cause":"c","fix":"f","action":"edit","proposal":{"scenario":"#old"}}`},
 		{"report", `{"cause":" セレクタが変わった ","fix":"#new にした","action":"edit","proposal":{"scenario":"#new"}}`},
-	}, &results)
-	r, err := Investigator{}.Run(context.Background(), input())
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,14 +104,13 @@ func TestReportIsCheckedUntilValid(t *testing.T) {
 }
 
 func TestRetryDropsProposalAndDeletedTaskCannotBeEdited(t *testing.T) {
-	var results []string
-	fakeLoop(t, [][2]string{
-		{"report", `{"cause":"c","fix":"f","action":"edit","proposal":{"scenario":"#new"}}`},
-		{"report", `{"cause":"c","fix":"f","action":"retry","proposal":{"scenario":"#new"}}`},
-	}, &results)
+	t.Parallel()
 	in := input()
 	in.Current = nil
-	r, err := Investigator{}.Run(context.Background(), in)
+	r, results, err := run(t, in, [][2]string{
+		{"report", `{"cause":"c","fix":"f","action":"edit","proposal":{"scenario":"#new"}}`},
+		{"report", `{"cause":"c","fix":"f","action":"retry","proposal":{"scenario":"#new"}}`},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,16 +120,15 @@ func TestRetryDropsProposalAndDeletedTaskCannotBeEdited(t *testing.T) {
 }
 
 func TestNoReportFails(t *testing.T) {
-	var results []string
-	fakeLoop(t, nil, &results)
-	if _, err := (Investigator{}).Run(context.Background(), input()); err == nil {
+	t.Parallel()
+	if _, _, err := run(t, input(), nil); err == nil {
 		t.Error("no error")
 	}
 }
 
 func TestReadLongValues(t *testing.T) {
-	var results []string
-	fakeLoop(t, [][2]string{
+	t.Parallel()
+	_, results, err := run(t, input(), [][2]string{
 		{"read_page", `{"name":"browser","offset":20000}`},
 		{"read_page", `{"name":"nothing"}`},
 		{"read_journal", `{"key":"a","offset":2000}`},
@@ -129,8 +137,8 @@ func TestReadLongValues(t *testing.T) {
 		{"read_file", `{"path":"doc.pdf"}`},
 		{"read_file", `{"path":"../x"}`},
 		{"report", `{"cause":"c","fix":"f","action":"manual"}`},
-	}, &results)
-	if _, err := (Investigator{}).Run(context.Background(), input()); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	page := "URL: https://example.com/\n" + strings.Repeat("p", chunk+5)
@@ -144,12 +152,13 @@ func TestReadLongValues(t *testing.T) {
 		t.Errorf("journal = %q", results[2])
 	}
 	if results[3] != "doc.pdf\t6\nout/a.txt\t9\n" || results[4] != "いう" ||
-		!strings.Contains(results[5], "文章ではない") || !strings.HasPrefix(results[6], "error: ") {
+		!strings.Contains(results[5], "文章ではない") || !strings.Contains(results[6], "../x") {
 		t.Errorf("files = %q", results[3:7])
 	}
 }
 
 func TestMaterialTruncatesLongValues(t *testing.T) {
+	t.Parallel()
 	m := material(input())
 	for _, want := range []string{"## エラー", `"#old がありません"`, "先頭 2000 文字", "続きは offset 20000 から", "直すときはこれを元にする"} {
 		if !strings.Contains(m, want) {
