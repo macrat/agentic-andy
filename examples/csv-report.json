@@ -5,6 +5,13 @@
     ],
     "steps": [
       {
+        "id": "input",
+        "op": "artifact.load",
+        "args": {
+          "pattern": "companies.csv"
+        }
+      },
+      {
         "id": "rows",
         "op": "file.read",
         "args": {
@@ -86,6 +93,13 @@
               "\n"
             ]
           }
+        }
+      },
+      {
+        "id": "keep",
+        "op": "artifact.save",
+        "args": {
+          "path": "report.md"
         }
       }
     ]

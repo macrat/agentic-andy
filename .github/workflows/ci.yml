@@ -51,6 +51,14 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      # 画面は実行ファイルに埋め込むので、go build の前に作る
+      - run: npm ci && npm run build
+        working-directory: frontend
       - run: go build -trimpath -ldflags "-s -w ${{ matrix.target.ldflags }}" -o dist/andy${{ matrix.target.ext }} ./cmd/andy
         env:
           GOOS: ${{ matrix.target.goos }}
@@ -60,6 +68,24 @@ jobs:
         with:
           name: andy-${{ matrix.target.goos }}-${{ matrix.target.goarch }}
           path: dist/
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm test -- --trace off
 
   # 実行ファイルだけを各 OS に置いてトレイに常駐させ、2 つ目の起動がすぐ終わること、
   # API でシナリオを登録して動かせること、OS のキーチェーンに書けることまで確かめる。

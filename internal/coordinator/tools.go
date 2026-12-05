@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/macrat/agentic-andy/internal/diag"
 	"github.com/macrat/agentic-andy/internal/ops/llm"
 	"github.com/macrat/agentic-andy/internal/origin"
 	"github.com/macrat/agentic-andy/internal/scenario"
+	"github.com/macrat/agentic-andy/internal/store"
 )
 
 // tool は、入力を T に読んでから run に渡すツールを作る。入力は Agent が schema で確かめてある。
@@ -109,12 +111,19 @@ func (t *turnState) tools() []llm.Tool {
 				"origin": map[string]any{"type": "string", "description": "入力先のオリジン(例: https://example.com)"},
 				"name":   map[string]any{"type": "string", "minLength": 1, "description": "秘密情報の名前(例: password)"},
 			}),
-			func(_ context.Context, in struct{ Origin, Name string }) (any, error) {
+			func(ctx context.Context, in struct{ Origin, Name string }) (any, error) {
 				o, err := origin.Of(in.Origin)
 				if err != nil {
 					return nil, err
 				}
+				registered, err := s.Secrets(ctx)
+				if err != nil {
+					return nil, err
+				}
 				t.attach(Ref{Kind: KindSecret, Origin: o, Name: in.Name})
+				if slices.Contains(registered, store.SecretName{Origin: o, Name: in.Name}) {
+					return "登録済みです(入れ直す欄を添えました)", nil
+				}
 				return "入力欄を添えました", nil
 			}),
 		tool("read_settings", "設定(LLM の接続先、MCP サーバーなど)。秘密情報は名前だけで、値は入っていない", nothing,

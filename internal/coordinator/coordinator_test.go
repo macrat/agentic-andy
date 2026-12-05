@@ -25,10 +25,11 @@ func setup(t *testing.T, converse func([]fakeai.Message) fakeai.Reply) (*Coordin
 	srv := httptest.NewServer(fakeai.AI{Converse: converse}.Handler())
 	t.Cleanup(srv.Close)
 	svc, err := service.Open(service.Options{
-		Dir:     t.TempDir(),
-		Secrets: &secrets.Memory{},
-		Catalog: op.NewCatalog(file.Family, llm.Family),
-		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Dir:      t.TempDir(),
+		TempDir:  t.TempDir(),
+		Secrets:  &secrets.Memory{},
+		Families: []op.Family{file.Family, llm.Family},
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)
