@@ -32,20 +32,20 @@ func unionSources(a ...[]string) []string {
 
 // 出どころと送り先の名前。オリジン(https://example.com など)はそのまま使う。
 const (
-	SrcTrigger  = "trigger"  // 起動したきっかけ(監視フォルダのファイルなど)
-	SrcFile     = "file"     // 作業フォルダのファイル
-	SrcStore    = "store"    // 全タスク共通のデータストア
-	SrcArtifact = "artifact" // アーティファクト
-	SrcTime     = "time"
+	SrcTrigger   = "trigger"  // 起動したきっかけ(監視フォルダのファイルなど)
+	SrcFile      = "file"     // 作業フォルダのファイル
+	SrcStore     = "store"    // 全タスク共通のデータストア
+	SrcArtifact  = "artifact" // アーティファクト
+	SrcTime      = "time"
 	DestStore    = "store"
 	DestArtifact = "artifact"
 	DestJev      = "jev"
 )
 
-func DestLLM(conn string) string    { return "llm:" + conn }
-func DestMCP(server string) string  { return "mcp:" + server }
-func SrcMCP(server string) string   { return "mcp:" + server }
-func SrcLLM(conn string) string     { return "llm:" + conn }
+func DestLLM(conn string) string   { return "llm:" + conn }
+func DestMCP(server string) string { return "mcp:" + server }
+func SrcMCP(server string) string  { return "mcp:" + server }
+func SrcLLM(conn string) string    { return "llm:" + conn }
 
 // Report は静的チェックの結果。承認ではこれを利用者に示す。
 type Report struct {
@@ -492,7 +492,6 @@ func assigned(steps []*Step) []string {
 	return names
 }
 
-
 // expr は式をコンパイルし、誤りなら記録して nil を返す。
 func (c *checker) expr(step, src string, scope []string) *Expr {
 	key := strings.Join(scope, ",") + "\x00" + src
@@ -786,7 +785,9 @@ func (o *OpCheck) Send(dest string, data ...Value) {
 }
 
 // Secret は秘密情報を使うことを記録する。
-func (o *OpCheck) Secret(origin, name string) { o.c.secrets[SecretUse{Origin: origin, Name: name}] = true }
+func (o *OpCheck) Secret(origin, name string) {
+	o.c.secrets[SecretUse{Origin: origin, Name: name}] = true
+}
 
 // Browser は開いているページで行き来できるオリジン。ページを開いていなければ nil。
 func (o *OpCheck) Browser() []string { return o.st.browser }

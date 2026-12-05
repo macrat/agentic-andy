@@ -117,7 +117,7 @@ type Machine struct {
 	index  map[string]loc
 	blocks map[string]scenario.Block
 	exprs  map[string]*scenario.Expr
-	main  []string
+	main   []string
 }
 
 type loc struct {
