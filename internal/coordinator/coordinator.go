@@ -125,8 +125,8 @@ func (c *Coordinator) Send(ctx context.Context, text string, refs []Ref, files [
 		text = "(ファイルを添えました)"
 	}
 	for i, f := range files {
-		if f.Name == "" || strings.ContainsAny(f.Name, `/\`) || f.Name == "." || f.Name == ".." {
-			return nil, diag.List{{Path: diag.Pointer("/files", i, "name"), Message: "ファイルの名前にフォルダは含められません: " + f.Name}}
+		if err := service.CheckArtifactName(f.Name); err != nil {
+			return nil, diag.List{{Path: diag.Pointer("/files", i, "name"), Message: err.Error()}}
 		}
 	}
 	for i, r := range refs {

@@ -5,6 +5,7 @@ import Markdown from "react-markdown";
 import { Link } from "wouter";
 import {
   api,
+  artifactUrl,
   base64,
   type ChatMessage,
   pretty,
@@ -221,7 +222,7 @@ const Message = memo((
           {files.map((f) => (
             <li key={f.run + f.name}>
               <Icon name="file" />
-              <a href={`/api/runs/${f.run}/artifacts/${encodeURIComponent(f.name)}`} target="_blank">
+              <a href={artifactUrl(f.run, f.name)} target="_blank" rel="noreferrer">
                 {f.name}
               </a>
             </li>
@@ -310,24 +311,25 @@ function Compose() {
 
 /**
  * コーディネーターとの、ただ 1 本の会話。頼む・承認する・結果を受け取るはここで済む。
- * focus を渡すと、それを指すいちばん新しい発言(OS の通知で知らせた失敗のカードなど)まで送って印を付ける。
+ * run を渡すと、その実行を指すいちばん新しい発言(OS の通知で知らせた失敗のカードなど)まで送って印を付ける。
  */
 export function Chat(
-  { side = false, focus }: { side?: boolean; focus?: Ref },
+  { side = false, run }: { side?: boolean; run?: string },
 ) {
   const { data: messages = [], error } = useQuery({
     queryKey: ["chat"],
     queryFn: () => api<ChatMessage[]>("/chat"),
   });
-  const end = useRef<HTMLDivElement>(null);
-  const focused = useRef<HTMLDivElement>(null);
-  const target = focus
+  const list = useRef<HTMLDivElement>(null);
+  const target = run
     ? messages.findLastIndex((m) =>
-      m.refs?.some((r) => JSON.stringify(r) === JSON.stringify(focus))
+      m.refs?.some((r) => r.kind === "run" && r.id === run)
     )
     : -1;
   useEffect(() => {
-    (focused.current ?? end.current)?.scrollIntoView();
+    const messages = list.current;
+    (messages?.querySelector(".focused") ?? messages?.lastElementChild)
+      ?.scrollIntoView();
   }, [messages.length, target]);
   return (
     <section
@@ -335,23 +337,17 @@ export function Chat(
       aria-label="コーディネーター"
     >
       <h2>コーディネーター</h2>
-      <div className="messages">
-        {messages.map((m, i) =>
-          i === target
-            ? (
-              <div key={i} ref={focused}>
-                <Message {...m} focused />
-              </div>
-            )
-            : <Message key={i} {...m} />
-        )}
+      <div className="messages" ref={list}>
+        {messages.map((m, i) => (
+          <Message key={i} {...m} focused={i === target} />
+        ))}
         <Failure error={error} />
         {messages.length === 0 && !error && (
           <p className="empty">
             やりたいことを書いてください。コーディネーターがタスクにして、承認を頼みます。
           </p>
         )}
-        <div ref={end} />
+        <div />
       </div>
       <Compose />
     </section>

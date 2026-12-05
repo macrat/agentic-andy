@@ -40,7 +40,7 @@ func checkLogin(s *Scenario) diag.List {
 	f, ok := s.Functions[s.Login.Call]
 	switch {
 	case !ok:
-		errs.Add("/login/call", "関数 %s がありません", s.Login.Call)
+		errs.Add("/login/call", "未定義の関数です: %s", s.Login.Call)
 		return errs
 	case len(f.Params) > 0:
 		errs.Add("/login/call", "ログインする関数は引数を取れない")

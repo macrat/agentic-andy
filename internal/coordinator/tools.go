@@ -20,6 +20,7 @@ var (
 	taskName = map[string]any{"type": "string", "pattern": scenario.NameRe.String(), "description": "タスクの名前(小文字・数字・ハイフン)"}
 	byName   = llm.Object([]any{"name"}, map[string]any{"name": taskName})
 	byID     = llm.Object([]any{"id"}, map[string]any{"id": str})
+	taskJSON = map[string]any{"type": "object", "description": "タスクの JSON。形はシステムプロンプトの JSON Schema のとおり"}
 	nothing  = llm.Object([]any{}, map[string]any{})
 )
 
@@ -42,7 +43,7 @@ func (t *turnState) tools() []llm.Tool {
 				"通れば利用者に承認のカードを見せ、データの流れ(flows: どのステップが、どこから来たデータを、どこへ渡すか)を返す",
 			llm.Object([]any{"name", "task"}, map[string]any{
 				"name": taskName,
-				"task": map[string]any{"type": "object", "description": "タスクの JSON。形はシステムプロンプトの JSON Schema のとおり"},
+				"task": taskJSON,
 			}),
 			func(ctx context.Context, in struct {
 				Name string
@@ -66,7 +67,7 @@ func (t *turnState) tools() []llm.Tool {
 				"ログインに要る秘密情報は、先に request_secret で利用者に入れてもらう",
 			llm.Object([]any{"name", "task"}, map[string]any{
 				"name":   taskName,
-				"task":   map[string]any{"type": "object", "description": "タスクの JSON。形はシステムプロンプトの JSON Schema のとおり"},
+				"task":   taskJSON,
 				"params": map[string]any{"type": "object", "description": "シナリオの引数。省くと起動のきっかけの引数"},
 			}),
 			func(ctx context.Context, in struct {

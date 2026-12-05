@@ -111,9 +111,17 @@ func (s *Service) SaveAttachment(ctx context.Context, name string, content io.Re
 	return s.putArtifact(ctx, "chat-", "", name, content)
 }
 
-func (s *Service) putArtifact(ctx context.Context, prefix, task, name string, content io.Reader) (Artifact, error) {
+// CheckArtifactName は、アーティファクトの名前がフォルダを含まない 1 つのファイルの名前かを確かめる。
+func CheckArtifactName(name string) error {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-		return Artifact{}, diag.List{{Path: "/name", Message: "アーティファクトの名前にフォルダは含められません: " + name}}
+		return errors.New("アーティファクトの名前にフォルダは含められません: " + name)
+	}
+	return nil
+}
+
+func (s *Service) putArtifact(ctx context.Context, prefix, task, name string, content io.Reader) (Artifact, error) {
+	if err := CheckArtifactName(name); err != nil {
+		return Artifact{}, diag.List{{Path: "/name", Message: err.Error()}}
 	}
 	run := prefix + rand.Text()
 	if err := (runArtifacts{s: s, run: run, task: task}).Save(ctx, name, content); err != nil {

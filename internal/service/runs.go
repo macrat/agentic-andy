@@ -319,6 +319,9 @@ func (s *Service) finish(ctx context.Context, r store.Run, output any, pages map
 		return
 	}
 	s.publish(ctx, r.ID, event)
+	if len(chat) > 0 {
+		s.publish(ctx, r.ID, runner.Event{Type: "report"})
+	}
 	s.log.Info("実行が終わりました", "run", r.ID, "task", r.Task, "state", state)
 	// 試しに動かした実行は、承認の前に人がその場で結果を見るので調べも知らせもしない
 	if state == store.Failed && !r.Trial {

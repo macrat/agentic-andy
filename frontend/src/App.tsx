@@ -111,7 +111,7 @@ export function App() {
             <Chat />
           </Route>
           <Route path="/chat/run/:id">
-            {({ id }) => <Chat focus={{ kind: "run", id }} />}
+            {({ id }) => <Chat run={id} />}
           </Route>
           <Route path="/tasks" component={TaskList} />
           <Route path="/tasks/:name">

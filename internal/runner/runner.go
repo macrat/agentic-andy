@@ -55,6 +55,7 @@ type Event struct {
 	Time time.Time `json:"time"`
 	// Type は start(操作や待ちを始めた)、done(終えた。出力は記録の Key にある)、error(ステップが失敗した)、
 	// skip(試しに動かしたので、操作を動かさなかった)、state(実行の状態が変わった)。
+	// サービスは wait(待ち終わる日時が変わった)、investigation(失敗の調査が進んだ)、report(結果を会話に足した)も足す。
 	Type string `json:"type"`
 	// Key は記録のキー。state では、動いたか分からないまま止まった操作の記録のキー。
 	Key string `json:"key,omitempty"`

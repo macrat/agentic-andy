@@ -84,7 +84,7 @@ func TestLoadErrors(t *testing.T) {
 		{"origins", `{"steps":[{"id":"s","op":"browser.open","args":{"url":"https://a.example"}}]}`, "/steps/0/op", "origins が要る", false},
 		{"outside origin", `{"origins":["https://a.example"],"steps":[{"id":"s","op":"browser.open","args":{"url":"https://b.example/x"}}]}`, "/steps/0/args/url", "origins の外", false},
 		{"bad origin", `{"origins":["file:///x"],"steps":[]}`, "/origins/0", "http か https", false},
-		{"login function missing", `{"login":{"when":"#pw","call":"f"},"steps":[]}`, "/login/call", "関数 f がありません", false},
+		{"login function missing", `{"login":{"when":"#pw","call":"f"},"steps":[]}`, "/login/call", "未定義の関数です: f", false},
 		{"login function params", `{"login":{"when":"#pw","call":"f"},"functions":{"f":{"params":{"x":{}},"steps":[]}},"steps":[]}`, "/login/call", "引数を取れない", false},
 		{"login function called", `{"login":{"when":"#pw","call":"f"},"functions":{"f":{"steps":[]}},"steps":[{"id":"s","call":"f"}]}`, "/steps/0/call", "自動で呼ぶ", false},
 		{"login when empty", `{"login":{"when":"","call":"f"},"functions":{"f":{"steps":[]}},"steps":[]}`, "/login/when", "空", true},

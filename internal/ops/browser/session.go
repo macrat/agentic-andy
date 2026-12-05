@@ -2,7 +2,6 @@ package browser
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/rand"
 	_ "embed"
@@ -82,9 +81,9 @@ type session struct {
 	name  string                     // 分離された世界で page.js の関数を置く、推測できない名前
 	saved []byte                     // 最後に state に書いた内容
 
-	last string // 最後に開いていた、ログインのページではないページの URL
-	next string // 今の操作が開こうとしているページの URL。browser.open が置く
-	back string // ログインし直したあとに戻るページの URL
+	last    string // 最後に開いていた、ログインのページではないページの URL
+	back    string // ログインし直したあとに戻るページの URL
+	checked bool   // 前の操作の後で、ログインのページが出ていないことを確かめた
 
 	blockedMu sync.Mutex
 	blocked   []string // origins の外なので止めたページ遷移の URL
@@ -231,20 +230,23 @@ func (s *session) do(ctx context.Context, f func(ctx context.Context) error) err
 	defer cancel()
 	login, watch := op.LoginOf(ctx)
 	watch = watch && !login.Active
-	s.next = ""
+	checked := s.checked
+	s.checked = false
 	err := s.settle(tab)
 	if err == nil && watch && s.back != "" {
 		err = s.navigate(tab, s.back)
 		s.back = ""
 	}
-	if err == nil && watch {
-		err = s.checkLogin(tab, login.When, s.last)
+	// 前の操作の後で確かめていれば、ページは変わっていない
+	if err == nil && watch && !checked {
+		err = s.checkLogin(tab, login.When)
 	}
 	if err == nil {
 		err = f(tab)
 	}
 	if err == nil && watch {
-		err = s.checkLogin(tab, login.When, cmp.Or(s.next, s.last))
+		err = s.checkLogin(tab, login.When)
+		s.checked = err == nil
 	}
 	s.blockedMu.Lock()
 	blocked := s.blocked
@@ -261,14 +263,20 @@ func (s *session) do(ctx context.Context, f func(ctx context.Context) error) err
 	return s.save(tab, login)
 }
 
-// checkLogin は、ログインのページが出ていたら、ログインし直したあとに戻る先を back にして op.ErrLoginRequired を返す。
-func (s *session) checkLogin(ctx context.Context, when, back string) error {
-	r, err := eval(ctx, s, "read", when, nil, nil)
-	if err != nil || len(r.Values) == 0 {
+// checkLogin は、ログインのページが出ていたら、ログインし直したあとに前のページへ戻るようにして op.ErrLoginRequired を返す。
+func (s *session) checkLogin(ctx context.Context, when string) error {
+	on, err := s.onLoginPage(ctx, when)
+	if err != nil || !on {
 		return err
 	}
-	s.back = back
+	s.back = s.last
 	return op.ErrLoginRequired
+}
+
+// onLoginPage は、ログインのページにだけある要素 when があるかを返す。
+func (s *session) onLoginPage(ctx context.Context, when string) (bool, error) {
+	r, err := eval(ctx, s, "read", when, nil, nil)
+	return len(r.Values) > 0, err
 }
 
 // save は開いている URL と Cookie を保存する。ログインし直している最中にログインのページを開いていたら、
@@ -280,11 +288,9 @@ func (s *session) save(ctx context.Context, login op.Login) error {
 	}
 	onLogin := false
 	if login.Active {
-		r, err := eval(ctx, s, "read", login.When, nil, nil)
-		if err != nil {
+		if onLogin, err = s.onLoginPage(ctx, login.When); err != nil {
 			return err
 		}
-		onLogin = len(r.Values) > 0
 	}
 	if !onLogin {
 		s.last = u

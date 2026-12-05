@@ -91,7 +91,7 @@ export type Run = RunSummary & {
 /** 実行の経過。 */
 export type RunEvent = {
   time: string;
-  type: "start" | "done" | "error" | "skip" | "state" | "investigation" | "wait";
+  type: "start" | "done" | "error" | "skip" | "state" | "investigation" | "wait" | "report";
   key?: string;
   path?: string;
   error?: string;
@@ -182,3 +182,7 @@ export const base64 = (file: File) =>
     reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(file);
   });
+
+/** アーティファクトを開く URL。 */
+export const artifactUrl = (run: string, name: string) =>
+  `/api/runs/${run}/artifacts/${encodeURIComponent(name)}`;

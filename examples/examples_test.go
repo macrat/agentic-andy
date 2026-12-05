@@ -377,14 +377,14 @@ func (w *world) setValue(name, key string, value any) {
 	}
 }
 
-// values は共有する値の置き場 name の中身。
-func (w *world) values(name string) []store.Entry {
+// value は共有する値の置き場 name の key の値。なければ空。
+func (w *world) value(name, key string) string {
 	w.t.Helper()
-	list, err := w.openStore().Values(context.Background(), name)
+	v, _, err := w.openStore().GetValue(context.Background(), name, key)
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	return list
+	return string(v)
 }
 
 // readJSON は、タスク name のいちばん新しい artifact のアーティファクトを JSON として v に読む。
@@ -527,10 +527,8 @@ func TestApplyListings(t *testing.T) {
 		if !strings.Contains(message, "貴社の求人に応募します") || !strings.Contains(message, "勤務形態: フルリモート可") {
 			t.Errorf("%s: message = %q", id, message)
 		}
-		if sent := w.values("applied-listings"); !slices.ContainsFunc(sent, func(v store.Entry) bool {
-			return v.Key == id && string(v.Value) == strconv.Quote(message)
-		}) {
-			t.Errorf("applied-listings に %s の応募文がありません: %v", id, sent)
+		if sent := w.value("applied-listings", id); sent != strconv.Quote(message) {
+			t.Errorf("applied-listings の %s = %s", id, sent)
 		}
 	}
 }
@@ -552,8 +550,10 @@ func TestApplyListingsTrial(t *testing.T) {
 	if len(w.applications) != 0 {
 		t.Errorf("applied = %v", w.applications)
 	}
-	if sent := w.values("applied-listings"); len(sent) != 0 {
-		t.Errorf("applied-listings = %v", sent)
+	for _, l := range listings {
+		if sent := w.value("applied-listings", l.id); sent != "" {
+			t.Errorf("applied-listings の %s = %s", l.id, sent)
+		}
 	}
 }
 

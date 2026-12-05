@@ -35,18 +35,11 @@ type App struct {
 	notifier atomic.Pointer[notifications.NotificationService]
 }
 
-// Notice は OS の通知。押すと窓を出して、画面の Path(/tasks/名前 など)を開く。
-type Notice struct {
-	// ID は通知を見分ける。同じ ID の通知は置き換わることがある。
-	ID    string
-	Title string
-	Body  string
-	Path  string
-}
-
-// Notify は OS の通知を出す。窓が前に出ていれば、見えているので出さない。
+// Notify は OS の通知を出す。待たずに返す。窓が前に出ていれば、見えているので出さない。
 // OS の通知が使えない(macOS で .app に入っていない、Linux で通知を出す側がいないなど)ときや、使えるようになる前は出さない。
-func (a *App) Notify(n Notice) {
+func (a *App) Notify(n Notice) { go a.notify(n) }
+
+func (a *App) notify(n Notice) {
 	ns := a.notifier.Load()
 	if ns == nil {
 		a.log.Info("OS の通知を使えないので知らせません", "title", n.Title)

@@ -97,8 +97,7 @@ func open(ctx context.Context, c *op.Call) (any, error) {
 			}
 			u = base.ResolveReference(u)
 		}
-		s.next = u.String()
-		return s.navigate(ctx, s.next)
+		return s.navigate(ctx, u.String())
 	})
 }
 

@@ -5,7 +5,7 @@ import { Link } from "wouter";
 import { api, pretty, type Run, type RunEvent } from "./api.ts";
 import { Artifacts } from "./Artifacts.tsx";
 import { JsonEditor } from "./JsonEditor.tsx";
-import { runIcon, runLabel, states, useRun, useSkip, when } from "./queries.ts";
+import { runIcon, runLabel, states, useRun, when } from "./queries.ts";
 import { Failure, Header, Icon } from "./ui.tsx";
 
 /** 実行の経過。始めにこれまでの経過が届き、そのあと新しい経過が届く。 */
@@ -27,6 +27,7 @@ const eventLabels = {
   state: "状態",
   investigation: "調査",
   wait: "待機",
+  report: "報告",
 };
 
 /** 実行を止める、続ける、動いたか分からない操作に答える。どれもチャットを通さずに効く。 */
@@ -34,7 +35,7 @@ function Controls({ run }: { run: Run }) {
   const client = useQueryClient();
   const reload = () => client.invalidateQueries({ queryKey: ["runs", run.id] });
   const act = useMutation({
-    mutationFn: (action: "cancel" | "resume") =>
+    mutationFn: (action: "cancel" | "resume" | "skip") =>
       api(`/runs/${run.id}/${action}`, "POST"),
     onSettled: reload,
   });
@@ -46,8 +47,7 @@ function Controls({ run }: { run: Run }) {
     },
     onSettled: reload,
   });
-  const skip = useSkip(run.id);
-  const busy = act.isPending || resolve.isPending || skip.isPending;
+  const busy = act.isPending || resolve.isPending;
   const stopped = run.state === "failed" || run.state === "cancelled";
   return (
     <>
@@ -62,7 +62,7 @@ function Controls({ run }: { run: Run }) {
         </VscodeButton>
       )}
       {stopped && (
-        <VscodeButton secondary disabled={busy} onClick={() => skip.mutate()}>
+        <VscodeButton secondary disabled={busy} onClick={() => act.mutate("skip")}>
           <Icon name="debug-step-over" slot="content-before" /> 今回は見送る
         </VscodeButton>
       )}
@@ -85,7 +85,7 @@ function Controls({ run }: { run: Run }) {
           </div>
         </div>
       )}
-      <Failure error={act.error ?? resolve.error ?? skip.error} />
+      <Failure error={act.error ?? resolve.error} />
     </>
   );
 }
