@@ -72,7 +72,7 @@ func waitRun(t *testing.T, a *App, id string, statuses ...string) *store.Run {
 			t.Fatal(err)
 		}
 		for _, s := range statuses {
-			if r.Status == s && a.activeRunning(id) == false {
+			if r.Status == s && !a.activeRunningOf(id) {
 				return r
 			}
 		}
@@ -83,10 +83,6 @@ func waitRun(t *testing.T, a *App, id string, statuses ...string) *store.Run {
 	return nil
 }
 
-func (a *App) activeRunning(id string) bool {
-	ar := a.activeOf(id)
-	return ar != nil && ar.running()
-}
 
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()

@@ -113,6 +113,55 @@ func copyFile(src, dst string) error {
 
 // startOneShot はタスクにしないシナリオを 1 回実行する(コーディネーターが頼んだもの)。終わったらコーディネーターに伝える。
 func (a *App) startOneShot(raw json.RawMessage, purpose string) (*store.Run, error) {
+	return a.startScenario(raw, map[string]any{"type": triggerOneShot, "purpose": purpose})
+}
+
+// triggerOneShot は、コーディネーターが頼んだ単発実行の印。
+const triggerOneShot = "oneshot"
+
+// RunScenario は、利用者が渡したシナリオを 1 回実行し、終わるまで待つ(CLI の run)。
+func (a *App) RunScenario(ctx context.Context, raw json.RawMessage) (*store.Run, error) {
+	if _, rep := a.Check(raw, nil); !rep.OK() {
+		return nil, &ProblemsError{rep}
+	}
+	run, err := a.startScenario(raw, map[string]any{"type": "manual"})
+	if err != nil {
+		return nil, err
+	}
+	done := make(chan struct{}, 1)
+	unsub := a.Bus.Subscribe(func(topic string, data any) {
+		if topic == TopicRuns && data == run.ID {
+			select {
+			case done <- struct{}{}:
+			default:
+			}
+		}
+	})
+	defer unsub()
+	for {
+		r, err := a.DB.Run(run.ID)
+		if err != nil {
+			return nil, err
+		}
+		if r.EndedAt != nil && !a.activeRunningOf(run.ID) {
+			return r, nil
+		}
+		select {
+		case <-ctx.Done():
+			_ = a.Cancel(run.ID)
+			return r, ctx.Err()
+		case <-done:
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func (a *App) activeRunningOf(id string) bool {
+	ar := a.activeOf(id)
+	return ar != nil && ar.running()
+}
+
+func (a *App) startScenario(raw json.RawMessage, trigger map[string]any) (*store.Run, error) {
 	s, err := scenario.Parse(raw)
 	if err != nil {
 		return nil, err
@@ -121,7 +170,6 @@ func (a *App) startOneShot(raw json.RawMessage, purpose string) (*store.Run, err
 	if err != nil {
 		return nil, err
 	}
-	trigger := map[string]any{"type": "oneshot", "purpose": purpose}
 	run := &store.Run{ID: store.NewID("r"), Scenario: raw, Trigger: mustJSON(trigger), Status: store.RunRunning, WorkDir: work}
 	if err := a.DB.CreateRun(run); err != nil {
 		os.RemoveAll(work)
@@ -199,7 +247,8 @@ func (a *App) finish(ar *activeRun, run *store.Run, out engine.Outcome) {
 			a.goBackground(func(ctx context.Context) { a.investigate(ctx, run.ID) })
 		}
 	}
-	if run.TaskID == "" {
+	var trig struct{ Type string }
+	if json.Unmarshal(run.Trigger, &trig); trig.Type == triggerOneShot {
 		a.reportOneShot(run, out)
 	}
 }
