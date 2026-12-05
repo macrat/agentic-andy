@@ -34,6 +34,21 @@ func OpenWork(c *engine.Call) (*os.Root, error) {
 	return os.OpenRoot(c.Env.WorkDir)
 }
 
+// WriteWork は作業フォルダの p にデータを書き、p を返す。フォルダがなければ作る。
+func WriteWork(c *engine.Call, p string, data []byte) (string, error) {
+	root, err := OpenWork(c)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	if dir := path.Dir(p); dir != "." {
+		if err := root.MkdirAll(dir, 0o700); err != nil {
+			return "", err
+		}
+	}
+	return p, root.WriteFile(p, data, 0o600)
+}
+
 // CleanPath は作業フォルダの中の相対パスを確かめる。
 func CleanPath(p string) (string, error) {
 	if p == "" {
@@ -135,17 +150,7 @@ var fileWrite = &engine.Op{
 		if err != nil {
 			return nil, err
 		}
-		root, err := OpenWork(c)
-		if err != nil {
-			return nil, err
-		}
-		defer root.Close()
-		if dir := path.Dir(p); dir != "." {
-			if err := root.MkdirAll(dir, 0o700); err != nil {
-				return nil, err
-			}
-		}
-		return p, root.WriteFile(p, data, 0o600)
+		return WriteWork(c, p, data)
 	},
 }
 
@@ -395,17 +400,7 @@ var artifactRead = &engine.Op{
 			if err != nil {
 				return nil, err
 			}
-			root, err := OpenWork(c)
-			if err != nil {
-				return nil, err
-			}
-			defer root.Close()
-			if dir := path.Dir(p); dir != "." {
-				if err := root.MkdirAll(dir, 0o700); err != nil {
-					return nil, err
-				}
-			}
-			return p, root.WriteFile(p, data, 0o600)
+			return WriteWork(c, p, data)
 		}
 		enc, _ := engine.ArgString(args, "encoding")
 		return decode(data, enc)

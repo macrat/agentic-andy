@@ -309,7 +309,10 @@ var jev = &engine.Op{
 var jevHTTP = &http.Client{Timeout: 2 * time.Minute}
 
 func runJev(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
-	name, _ := args["connection"].(string)
+	name, err := engine.ArgString(args, "connection")
+	if err != nil {
+		return nil, err
+	}
 	if name == "" {
 		name = "typesafe"
 	}
@@ -320,7 +323,10 @@ func runJev(ctx context.Context, c *engine.Call, args map[string]any) (any, erro
 	if conn.Provider != "typesafe" {
 		return nil, fmt.Errorf("接続先 %s は Jev(typesafe)ではありません", name)
 	}
-	model, _ := args["model"].(string)
+	model, err := engine.ArgString(args, "model")
+	if err != nil {
+		return nil, err
+	}
 	if model == "" {
 		model = "jev-latest"
 	}

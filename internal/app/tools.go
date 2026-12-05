@@ -137,16 +137,13 @@ func (a *App) tools(r role) []*agent.Tool {
 			})},
 		&agent.Tool{Name: "set_task_enabled", Summary: "タスクを有効・無効にする(無効にするときは利用者の承認を待つ)", Description: "id のタスクを有効(enabled: true)か無効にする。",
 			Schema: agent.Schema(map[string]any{"id": strProp, "enabled": boolProp}, "id", "enabled"),
-			Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			Run: refuse(func(ctx context.Context, raw json.RawMessage) (string, error) {
 				args, err := agent.Decode[struct {
 					ID      string
 					Enabled bool
 				}](raw)
 				if err != nil {
 					return "", err
-				}
-				if inv {
-					return "", errRefused
 				}
 				ap, err := a.SetEnabled(AuthorAI, args.ID, args.Enabled)
 				if err != nil {
@@ -156,7 +153,7 @@ func (a *App) tools(r role) []*agent.Tool {
 					return "無効にする確認カードを出しました。", nil
 				}
 				return "有効にしました。", nil
-			}},
+			})},
 		&agent.Tool{Name: "run_task", Summary: "タスクを今すぐ 1 回実行する", Description: "id のタスクの有効なバージョンを、今すぐ実行する。承認待ちのバージョンは動かない。",
 			Schema: agent.Schema(map[string]any{"id": strProp}, "id"),
 			Run: refuse(func(ctx context.Context, raw json.RawMessage) (string, error) {

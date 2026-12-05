@@ -48,6 +48,9 @@ func DestMCP(server string) string { return "mcp:" + server }
 func SrcMCP(server string) string  { return "mcp:" + server }
 func SrcLLM(conn string) string    { return "llm:" + conn }
 
+// SrcSecret は秘密情報の値の出どころ。
+func SrcSecret(origin, name string) string { return "secret:" + origin + " " + name }
+
 // Report は静的チェックの結果。承認ではこれを利用者に示す。
 type Report struct {
 	Errors  []Problem   `json:"errors,omitempty"`

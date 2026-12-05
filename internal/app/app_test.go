@@ -318,9 +318,9 @@ func TestFolderTrigger(t *testing.T) {
 	os.WriteFile(p, []byte("hello"), 0o600)
 	old := time.Now().Add(-time.Minute)
 	os.Chtimes(p, old, old)
-	sizes := map[string]int64{}
+	sizes := folderFiles{}
 	scan := func() {
-		next := map[string]int64{}
+		next := folderFiles{}
 		a.tick(time.Now(), time.Now(), sizes, next)
 		sizes = next
 	}

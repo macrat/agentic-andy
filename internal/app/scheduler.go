@@ -14,8 +14,7 @@ const scanInterval = 5 * time.Second
 // schedule はスケジュールと監視フォルダでタスクを起動する。一時停止中は起動しない。
 func (a *App) schedule(ctx context.Context) {
 	last := time.Now()
-	// sizes は監視フォルダのファイルの前回の大きさ。書き込み中のファイルを渡さないように、大きさが変わらなくなってから渡す。
-	sizes := map[string]int64{}
+	sizes := folderFiles{}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	nextScan := time.Now()
@@ -29,9 +28,9 @@ func (a *App) schedule(ctx context.Context) {
 				last = now
 				continue
 			}
-			var next map[string]int64 // 今回見たファイルだけを覚え直す
+			var next folderFiles // 今回見たファイルだけを覚え直す
 			if !now.Before(nextScan) {
-				nextScan, next = now.Add(scanInterval), map[string]int64{}
+				nextScan, next = now.Add(scanInterval), folderFiles{}
 			}
 			a.tick(last, now, sizes, next)
 			if next != nil {
@@ -43,7 +42,7 @@ func (a *App) schedule(ctx context.Context) {
 }
 
 // tick は last より後で now までに来たスケジュールのタスクを起動する。next があれば監視フォルダも見て、見たファイルの大きさを next に入れる。
-func (a *App) tick(last, now time.Time, sizes, next map[string]int64) {
+func (a *App) tick(last, now time.Time, sizes, next folderFiles) {
 	active, err := a.DB.ActiveTriggers()
 	if err != nil {
 		a.log.Error("タスクを読めません", "err", err)
@@ -74,7 +73,16 @@ func (a *App) startLogged(taskID string, trigger RunTrigger, file string) {
 }
 
 // scanFolder は監視フォルダの、まだ渡していないファイルを 1 つずつ渡して起動する。
-func (a *App) scanFolder(taskID, folder string, sizes, next map[string]int64) {
+// folderFiles は監視フォルダで前回見たファイル(タスクとパスごと)。
+// 書き込み中のファイルを渡さないように、大きさが変わらなくなってから渡す。渡したものは andy.db に問い合わせ直さない。
+type folderFiles map[string]folderFile
+
+type folderFile struct {
+	size, mtime int64
+	handled     bool
+}
+
+func (a *App) scanFolder(taskID, folder string, sizes, next folderFiles) {
 	entries, err := os.ReadDir(folder)
 	if err != nil {
 		return
@@ -89,15 +97,23 @@ func (a *App) scanFolder(taskID, folder string, sizes, next map[string]int64) {
 		}
 		path := filepath.Join(folder, e.Name())
 		key := taskID + "\x00" + path
+		cur := folderFile{size: info.Size(), mtime: info.ModTime().UnixMilli()}
 		prev, ok := sizes[key]
-		next[key] = info.Size()
-		if !ok || prev != info.Size() || time.Since(info.ModTime()) < scanInterval {
+		if ok && prev.size == cur.size && prev.mtime == cur.mtime {
+			cur.handled = prev.handled
+		}
+		next[key] = cur
+		if cur.handled || !ok || prev.size != cur.size || time.Since(info.ModTime()) < scanInterval {
 			continue
 		}
-		seen, err := a.DB.FolderSeen(taskID, path, info.Size(), info.ModTime().UnixMilli())
-		if err != nil || seen {
+		seen, err := a.DB.FolderSeen(taskID, path, cur.size, cur.mtime)
+		if err != nil {
 			continue
 		}
-		a.startLogged(taskID, RunTrigger{Type: TriggerFolder}, path)
+		cur.handled = true
+		next[key] = cur
+		if !seen {
+			a.startLogged(taskID, RunTrigger{Type: TriggerFolder}, path)
+		}
 	}
 }

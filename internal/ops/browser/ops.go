@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -201,7 +200,7 @@ var typeText = &engine.Op{
 				c.Secret(origin, name)
 				for _, o := range onPage(c) {
 					if MatchDest(o, origin) {
-						c.Send(origin, Value{Type: TString, Sources: []string{"secret:" + origin + " " + name}})
+						c.Send(origin, Value{Type: TString, Sources: []string{SrcSecret(origin, name)}})
 					}
 				}
 				return nil
@@ -536,21 +535,7 @@ func moveIntoWork(c *engine.Call, src, dest string) (any, error) {
 		return nil, err
 	}
 	_ = os.Remove(src)
-	return writeWork(c, dest, data)
-}
-
-func writeWork(c *engine.Call, dest string, data []byte) (any, error) {
-	root, err := core.OpenWork(c)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	if dir := path.Dir(dest); dir != "." {
-		if err := root.MkdirAll(dir, 0o700); err != nil {
-			return nil, err
-		}
-	}
-	return dest, root.WriteFile(dest, data, 0o600)
+	return core.WriteWork(c, dest, data)
 }
 
 var screenshot = &engine.Op{
@@ -580,7 +565,7 @@ var screenshot = &engine.Op{
 		if dest, err = core.CleanPath(dest); err != nil {
 			return nil, err
 		}
-		return writeWork(c, dest, png)
+		return core.WriteWork(c, dest, png)
 	},
 }
 

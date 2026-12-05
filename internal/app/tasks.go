@@ -136,15 +136,11 @@ func (a *App) SaveTask(author, id string, spec TaskSpec) (*SaveResult, error) {
 	if spec.Triggers == nil {
 		spec.Triggers = []Trigger{}
 	}
-	_, report := a.Check(spec.Scenario, spec.Triggers)
+	s, report := a.Check(spec.Scenario, spec.Triggers)
 	if !report.OK() {
 		return nil, &ProblemsError{report}
 	}
-	scen, err := indentJSON(spec.Scenario)
-	if err != nil {
-		return nil, err
-	}
-	v := &store.Version{Scenario: scen, Triggers: mustJSON(spec.Triggers), Report: mustJSON(report),
+	v := &store.Version{Scenario: s.JSON(), Triggers: mustJSON(spec.Triggers), Report: mustJSON(report),
 		Signature: report.Signature(), Author: author, Status: store.VersionActive}
 	var res SaveResult
 	if id == "" {
@@ -195,14 +191,6 @@ func (a *App) SaveTask(author, id string, spec TaskSpec) (*SaveResult, error) {
 	res.Task, _ = a.DB.Task(res.Task.ID)
 	a.Bus.Publish(TopicTasks, res.Task.ID)
 	return &res, nil
-}
-
-func indentJSON(raw json.RawMessage) (json.RawMessage, error) {
-	var v any
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return nil, err
-	}
-	return json.MarshalIndent(v, "", "  ")
 }
 
 func mustJSON(v any) json.RawMessage {
