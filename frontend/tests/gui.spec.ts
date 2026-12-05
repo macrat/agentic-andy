@@ -214,6 +214,7 @@ test("承認の前に、外へ送らずに試しに動かして結果を見る",
   state.tasks["daily-report"].draft = revision("v2");
   await page.goto("/#/tasks/daily-report");
   const card = page.getByRole("region", { name: "daily-report の承認" });
+  await expect(card.getByText("試しに動かすときも押すボタン")).toBeVisible();
   await card.getByRole("button", { name: "試しに動かす" }).click();
   await expect(card.getByRole("link", { name: /試し · 完了/ })).toBeVisible();
   expect(state.calls).toContain("POST /tasks/daily-report/runs");

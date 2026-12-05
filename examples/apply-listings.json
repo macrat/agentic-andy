@@ -27,6 +27,7 @@
             "op": "browser.click",
             "args": {
               "selector": "button[type=submit]",
+              "navigate": true,
               "fill": [
                 {
                   "selector": "#user",

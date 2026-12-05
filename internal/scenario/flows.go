@@ -3,6 +3,7 @@ package scenario
 import (
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/macrat/agentic-andy/internal/expr"
 )
@@ -17,6 +18,20 @@ type Flow struct {
 	Path string   `json:"path"`
 	To   string   `json:"to"`
 	From []string `json:"from"`
+	// Trial なら、試しに動かすときも動かす。外に何も残さない操作(op.Spec.Traceless)か、読むための印を付けた呼び出しで、
+	// 書いたままの値・引数・秘密情報・ブラウザで読んだもの以外を渡さないもの。関数の中なら、どこから呼んでもそうであること。
+	Trial bool `json:"trial"`
+}
+
+// trialSafe は、出どころが書いたままの値・引数・秘密情報・ブラウザで読んだものだけかを返す。
+func trialSafe(from sources) bool {
+	for src := range from {
+		kind, _, _ := strings.Cut(src, ":")
+		if kind != "param" && kind != "secret" && !strings.HasPrefix(kind, "browser.") {
+			return false
+		}
+	}
+	return true
 }
 
 type sources map[string]bool
@@ -64,13 +79,15 @@ func Flows(s *Scenario) []Flow {
 				src := from(e, st.Args)
 				to := st.Spec.To(st.Written)
 				key := id + "\x00" + to
+				trial := st.Spec.Traceless || st.Spec.Navigate != "" && st.Written[st.Spec.Navigate] == true && trialSafe(src)
 				f, ok := found[key]
 				if !ok {
-					f = &Flow{Step: id, Path: b.Path, To: to}
+					f = &Flow{Step: id, Path: b.Path, To: to, Trial: trial}
 					found[key] = f
 					order = append(order, key)
 				}
 				f.From = mergeSorted(f.From, src)
+				f.Trial = f.Trial && trial
 				out := src.union()
 				out[st.Op+":"+id] = true
 				e[b.ID] = out

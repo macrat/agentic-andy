@@ -14,7 +14,14 @@ export type Trigger = { schedule: string; args?: Record<string, unknown> };
 export type TaskDocument = { trigger?: Trigger; scenario: Scenario };
 
 /** どのステップ(path はシナリオの中の位置)が、どこから来たデータを、どこへ渡すか。 */
-export type Flow = { step: string; path: string; to: string; from: string[] };
+export type Flow = {
+  step: string;
+  path: string;
+  to: string;
+  from: string[];
+  /** 試しに動かすときも動かす。 */
+  trial: boolean;
+};
 
 /** タスクの 1 つの版。承認するときは version を送り返す。 */
 export type Revision = TaskDocument & { version: string; flows: Flow[] };
@@ -68,11 +75,7 @@ export type Run = RunSummary & {
 /** 実行の経過。 */
 export type RunEvent = {
   time: string;
-<<<<<<< HEAD
-  type: "start" | "done" | "error" | "skip" | "state";
-=======
-  type: "start" | "done" | "error" | "state" | "investigation";
->>>>>>> origin/main
+  type: "start" | "done" | "error" | "skip" | "state" | "investigation";
   key?: string;
   path?: string;
   error?: string;

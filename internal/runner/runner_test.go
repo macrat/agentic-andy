@@ -61,7 +61,7 @@ func newFixture() *fixture {
 			count("send", c)
 			return c.Args["value"], nil
 		}},
-		{Name: "t.nav", Effect: true, Navigate: true, Args: []*op.Arg{{Name: "value"}}, Run: func(_ context.Context, c *op.Call) (any, error) {
+		{Name: "t.nav", Effect: true, Navigate: "nav", Args: []*op.Arg{{Name: "value"}, {Name: "nav", Kind: op.Literal, Optional: true}}, Run: func(_ context.Context, c *op.Call) (any, error) {
 			count("nav", c)
 			return nil, nil
 		}},
@@ -355,16 +355,17 @@ func TestTrialSkipsSends(t *testing.T) {
 		t.Errorf("events = %+v", events)
 	}
 
-	// ページを移る操作は、ほかの操作で得たデータを渡さない限り動かす
+	// 読むための印を付けた呼び出しは、ほかの操作で得たデータを渡さない限り動かす。印がなければ動かさない
 	f.calls = map[string]int{}
 	if _, err := run(`{"steps": [
-		{"id": "login", "op": "t.nav", "args": {"value": "literal"}},
+		{"id": "login", "op": "t.nav", "args": {"value": "literal", "nav": true}},
+		{"id": "confirm", "op": "t.nav", "args": {"value": "confirm"}},
 		{"id": "read", "op": "t.echo", "args": {"value": "text"}},
-		{"id": "post", "op": "t.nav", "args": {"value": {"$ref": "read"}}}
+		{"id": "post", "op": "t.nav", "args": {"value": {"$ref": "read"}, "nav": true}}
 	]}`); err != nil {
 		t.Fatal(err)
 	}
-	if f.count("nav:literal") != 1 || f.count("nav:text") != 0 {
+	if f.count("nav:literal") != 1 || f.count("nav:confirm") != 0 || f.count("nav:text") != 0 {
 		t.Errorf("calls = %v", f.calls)
 	}
 

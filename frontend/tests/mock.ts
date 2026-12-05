@@ -32,6 +32,7 @@ export const revision = (version: string, extra: Partial<Revision> = {}): Revisi
     path: "/steps/1",
     to: "browser.click:https://example.com",
     from: ["param:keyword"],
+    trial: false,
   }],
   ...extra,
 });

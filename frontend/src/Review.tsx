@@ -67,6 +67,9 @@ export function Facts(
     ),
   ];
   const params = Object.keys(scenario.params ?? {});
+  // ボタンは既定では試しでも押さない。読むための印を付けたものだけを見せる
+  const clicks = flows.filter((f) => f.to.startsWith("browser.click"));
+  const pressed = clicks.filter((f) => f.trial).map((f) => f.step);
   return (
     <>
       <dl className="facts">
@@ -93,6 +96,19 @@ export function Facts(
             ? secrets.map((s) => <code key={s}>{s.slice(7)}</code>)
             : "ありません"}
         </dd>
+        {clicks.length > 0 && (
+          <>
+            <dt>試しに動かすときも押すボタン</dt>
+            <dd>
+              {pressed.length
+                ? pressed.map((s) => <code key={s}>{s}</code>)
+                : "ありません"}
+              <span className="description">
+                {" "}ほかのボタンは押さずに記録だけします
+              </span>
+            </dd>
+          </>
+        )}
         {params.length > 0 && (
           <>
             <dt>引数</dt>
@@ -184,7 +200,7 @@ export function Approval({ task }: { task: Task & { draft: Revision } }) {
         <VscodeButton
           secondary
           disabled={trial.isPending}
-          title="ログインや検索は動かし、ほかで得たデータの送信や保存は動かさずに記録だけします"
+          title="読むための印を付けたボタン(ログイン・検索など)は押し、ほかのボタンと保存は動かさずに記録だけします"
           onClick={() => trial.mutate()}
         >
           試しに動かす

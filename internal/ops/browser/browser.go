@@ -39,9 +39,11 @@ var Family = op.Family{
 			Output:   "null",
 			Browser:  true,
 			Effect:   true,
-			Navigate: true,
+			Navigate: "navigate",
 			Args: []*op.Arg{
 				{Name: "selector", Schema: str, Description: "クリックする要素の CSS セレクタ。ただ 1 つの要素に一致すること"},
+				{Name: "navigate", Kind: op.Literal, Optional: true, Schema: map[string]any{"type": "boolean"},
+					Description: "ログイン・検索・ページ移動のように、読むために押すなら true。試しに動かすときも押す。確定や送信のボタンには付けない"},
 				{Name: "fill", Kind: op.Fill, Optional: true, Schema: map[string]any{"type": "string"},
 					Description: "クリックの前に、書いた順に入力する。selector は入力する欄の CSS セレクタ(ただ 1 つの要素に一致すること)。入力と送信を 1 つの操作として記録する。秘密情報は入力するページのオリジンで引く"},
 			},

@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -54,7 +53,7 @@ func ResolveEffect(j Journal, key string, done bool) error {
 type Event struct {
 	Time time.Time `json:"time"`
 	// Type は start(操作や待ちを始めた)、done(終えた。出力は記録の Key にある)、error(ステップが失敗した)、
-	// skip(試しに動かしたので、作業フォルダの外に何かを残しうる操作を動かさなかった)、state(実行の状態が変わった)。
+	// skip(試しに動かしたので、操作を動かさなかった)、state(実行の状態が変わった)。
 	Type string `json:"type"`
 	// Key は記録のキー。state では、動いたか分からないまま止まった操作の記録のキー。
 	Key string `json:"key,omitempty"`
@@ -90,8 +89,7 @@ type Runner struct {
 	Scenario *scenario.Scenario
 	Journal  Journal
 	Env      *op.Env
-	// Trial なら試しに動かす。作業フォルダの外に何かを残しうる操作(Traceless でないもの)は動かさずに経過に残し、
-	// その出力を使うステップで止める。ただし Navigate の操作は、ほかの操作で得たデータを渡さない限り動かす。
+	// Trial なら試しに動かす。scenario.Flow.Trial でない操作は動かさずに経過に残し、その出力を使うステップで止める。
 	Trial bool
 	// Event は経過を受け取る。nil なら捨てる。
 	Event func(Event)
@@ -100,14 +98,14 @@ type Runner struct {
 	Sleep func(ctx context.Context, until time.Time) error
 
 	mu sync.Mutex
-	// carries は、試しに動かすときに、ほかの操作で得たデータを渡しうる操作のステップの位置。
-	carries map[string]bool
+	// trial は、試しに動かすときも動かす操作のステップの位置。
+	trial map[string]bool
 }
 
 // Run はシナリオを params で動かし、output を返す。
 func (r *Runner) Run(ctx context.Context, params map[string]any) (any, error) {
 	if r.Trial {
-		r.carries = carriedData(r.Scenario)
+		r.trial = trialSteps(r.Scenario)
 	}
 	return r.block(ctx, r.Scenario.Block, expr.Scope(params), "", r.Scenario.Path)
 }
@@ -235,7 +233,7 @@ func (r *Runner) op(ctx context.Context, s *scenario.OpStep, scope expr.Scope, k
 	if err := s.Spec.CheckArgs(args); err != nil {
 		return nil, err
 	}
-	if r.Trial && !s.Spec.Traceless && (!s.Spec.Navigate || r.carries[s.Path]) {
+	if r.Trial && !r.trial[s.Path] {
 		r.emit(Event{Type: "skip", Key: key, Path: s.Path})
 		return expr.Unavailable{Reason: "試しに動かしたので " + s.Op + " は動かしていません"}, nil
 	}
@@ -447,16 +445,12 @@ func sleepUntil(ctx context.Context, until time.Time) error {
 	}
 }
 
-// carriedData は、書いたままの値・引数・秘密情報・ブラウザで読んだもの以外のデータを渡しうる操作のステップの位置を返す。
-// 関数の中のステップは、呼んだどこかで渡しうるなら含める。
-func carriedData(s *scenario.Scenario) map[string]bool {
+// trialSteps は、試しに動かすときも動かす操作のステップの位置を返す。関数の中のステップは、どこから呼んでも動かすものに限る。
+func trialSteps(s *scenario.Scenario) map[string]bool {
 	out := map[string]bool{}
 	for _, f := range scenario.Flows(s) {
-		for _, src := range f.From {
-			kind, _, _ := strings.Cut(src, ":")
-			if kind != "param" && kind != "secret" && !strings.HasPrefix(kind, "browser.") {
-				out[f.Path] = true
-			}
+		if v, seen := out[f.Path]; !seen || v {
+			out[f.Path] = f.Trial
 		}
 	}
 	return out
