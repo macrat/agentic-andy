@@ -196,8 +196,9 @@ func (d *DB) AddEvent(runID, taskID string, e Event) error {
 	return err
 }
 
-func (d *DB) Events(runID string) ([]Event, error) {
-	rows, err := d.db.Query(`SELECT seq, at, step, kind, message, data FROM run_events WHERE run_id = ? ORDER BY seq`, runID)
+// Events は実行の記録のうち、番号が after より後のものを返す。
+func (d *DB) Events(runID string, after int) ([]Event, error) {
+	rows, err := d.db.Query(`SELECT seq, at, step, kind, message, data FROM run_events WHERE run_id = ? AND seq > ? ORDER BY seq`, runID, after)
 	if err != nil {
 		return nil, err
 	}

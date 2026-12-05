@@ -215,7 +215,7 @@ func TestFailureInvestigationFixAndResume(t *testing.T) {
 	if r.Version != 2 {
 		t.Fatalf("直したバージョンで続いていない: %d", r.Version)
 	}
-	ev, _ := a.DB.Events(run.ID)
+	ev, _ := a.DB.Events(run.ID, 0)
 	n := 0
 	for _, x := range ev {
 		if x.Kind == "op" && x.Step == "a" {

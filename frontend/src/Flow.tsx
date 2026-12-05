@@ -1,6 +1,6 @@
 // シナリオをフロー図で示し、その場で編集する。入れ子の手順(分岐・繰り返し)は折りたためる。
 import { useState } from "preact/hooks";
-import type { Scenario, Step } from "./api";
+import { errorText, type Scenario, type Step } from "./api";
 import { perLabel } from "./labels";
 
 type Marks = { errors: Record<string, string[]>; stopped?: string; stoppedReason?: string };
@@ -196,7 +196,7 @@ function StepEditor({ step, onSave, onCancel }: { step: Step; onSave: (s: Step) 
       blockKeys.forEach((k) => { if (step[k] !== undefined && next[k] === undefined) next[k] = step[k]; });
       onSave(next);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errorText(e));
     }
   };
   return (

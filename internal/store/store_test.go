@@ -76,7 +76,7 @@ func TestRunsAndEvents(t *testing.T) {
 	if n, _ := d.DeleteRunsBefore(time.Now().Add(time.Second)); n != 1 {
 		t.Fatalf("消した数 %d", n)
 	}
-	if ev, _ := d.Events("r1"); len(ev) != 0 {
+	if ev, _ := d.Events("r1", 0); len(ev) != 0 {
 		t.Fatal("実行と一緒に記録も消す")
 	}
 }

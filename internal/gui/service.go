@@ -155,7 +155,12 @@ func (s *Service) Runs(taskID string, limit int) ([]*store.Run, error) {
 
 func (s *Service) Run(id string) (*app.RunView, error) { return s.a.RunView(id) }
 func (s *Service) CancelRun(id string) error           { return s.a.Cancel(id) }
-func (s *Service) ResumeRun(id string) error           { return s.a.Resume(id) }
+
+// RunEvents は実行の記録のうち、番号が after より後のもの(実行中に増えた分を読むため)。
+func (s *Service) RunEvents(id string, after int) ([]store.Event, error) {
+	return s.a.DB.Events(id, after)
+}
+func (s *Service) ResumeRun(id string) error { return s.a.Resume(id) }
 
 // Chat はチャットの発言を古い順に返す。before が 0 でなければ、それより前のもの。
 func (s *Service) Chat(before int64) ([]*store.ChatMessage, error) {

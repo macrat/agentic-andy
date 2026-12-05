@@ -1,6 +1,6 @@
 // 画面から Go(internal/gui.Service)を呼ぶ。秘密情報と API キーの値は渡すだけで、受け取ることはない。
 import { Call, Events } from "@wailsio/runtime";
-import { useEffect, useState, useCallback } from "preact/hooks";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 
 export type Problem = { step?: string; message: string };
 export type Value = { Type: string; Sources: string[] | null };
@@ -97,6 +97,7 @@ export const api = {
   run: (id: string) => call<RunView>("Run", id),
   cancelRun: (id: string) => call<void>("CancelRun", id),
   resumeRun: (id: string) => call<void>("ResumeRun", id),
+  runEvents: (id: string, after: number) => call<RunEvent[]>("RunEvents", id, after),
   chat: (before: number) => call<ChatMessage[]>("Chat", before),
   sendChat: (text: string, files: Attachment[]) => call<void>("SendChat", text, files),
   approval: (id: string) => call<Approval>("Approval", id),
@@ -125,14 +126,16 @@ function onChange(fn: Listener): () => void {
 }
 
 // useLive は fetch の結果を持ち、topics のどれかが変わるたびに読み直す。id があれば、その ID の知らせだけで読み直す。
+// topics が空なら読み直さない(もう変わらないもの)。
 export function useLive<T>(fetch: () => Promise<T>, topics: Topic[], deps: unknown[] = [], id?: string): [T | undefined, string | undefined, () => void] {
   const [value, setValue] = useState<T>();
   const [error, setError] = useState<string>();
   const reload = useCallback(() => {
     fetch().then((v) => { setValue(v); setError(undefined); }, (e) => setError(errorText(e)));
   }, deps);
+  useEffect(reload, [reload]);
   useEffect(() => {
-    reload();
+    if (!topics.length) return;
     let timer: number | undefined;
     return onChange((t, data) => {
       if (!topics.includes(t) || (id !== undefined && data !== id)) return;
@@ -140,7 +143,7 @@ export function useLive<T>(fetch: () => Promise<T>, topics: Topic[], deps: unkno
       clearTimeout(timer);
       timer = window.setTimeout(reload, 80);
     });
-  }, [reload]);
+  }, [reload, topics.join(), id]);
   return [value, error, reload];
 }
 
@@ -159,4 +162,30 @@ export function useAction(): [string | undefined, boolean, (fn: () => Promise<un
     setError(undefined);
     return fn().then(() => true, (e) => { setError(errorText(e)); return false; }).finally(() => setBusy(false));
   }];
+}
+
+// useRun は実行の詳細を持つ。状態が変わったら読み直し、記録が増えたら増えた分だけ足す。
+export function useRun(id: string): [RunView | undefined, string | undefined] {
+  const [run, error] = useLive(() => api.run(id), ["runs"], [id], id);
+  const [events, setEvents] = useState<RunEvent[]>([]);
+  const last = useRef(0);
+  useEffect(() => {
+    const ev = run?.events ?? [];
+    setEvents(ev);
+    last.current = ev.length ? ev[ev.length - 1].seq : 0;
+  }, [run]);
+  useEffect(() => {
+    let timer: number | undefined;
+    return onChange((t, data) => {
+      if (t !== "runlog" || data !== id) return;
+      clearTimeout(timer);
+      timer = window.setTimeout(() => api.runEvents(id, last.current).then((more) => {
+        more = more.filter((e) => e.seq > last.current);
+        if (!more.length) return;
+        last.current = more[more.length - 1].seq;
+        setEvents((cur) => [...cur, ...more]);
+      }, () => {}), 80);
+    });
+  }, [id]);
+  return [run && { ...run, events }, error];
 }

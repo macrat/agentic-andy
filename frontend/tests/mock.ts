@@ -54,7 +54,7 @@ export function installMock(initial: { setupNeeded?: boolean } = {}) {
   const runView = (id: string) => {
     const r = s.runs.find((r: Any) => r.id === id);
     const open = !r.endedAt && !["skip", "disable"].includes(r.decision);
-    return { ...r, taskTitle: "応募の送信", canCancel: open, canResume: open && r.status !== "running", awaitingDecision: open && r.status === "failed" && !r.decision };
+    return { ...r, events: [...r.events], taskTitle: "応募の送信", canCancel: open, canResume: open && r.status !== "running", awaitingDecision: open && r.status === "failed" && !r.decision };
   };
   const andy: Record<string, (...a: Any[]) => unknown> = {
     State: () => ({ setupNeeded: s.settings.coordinator === "", paused: s.settings.paused, thinking: s.thinking }),
@@ -100,6 +100,7 @@ export function installMock(initial: { setupNeeded?: boolean } = {}) {
     ImportTask: () => null,
     Runs: (taskId: string) => s.runs.filter((r: Any) => !taskId || r.taskId === taskId),
     Run: (id: string) => runView(id),
+    RunEvents: (id: string, after: number) => s.runs.find((r: Any) => r.id === id).events.filter((e: Any) => e.seq > after),
     CancelRun: (id: string) => { s.calls.push(["CancelRun", id]); },
     ResumeRun: (id: string) => { s.calls.push(["ResumeRun", id]); },
     Chat: () => s.chat,

@@ -1,5 +1,5 @@
 // 実行の詳細。出力、手順ごとの記録、止まった位置と理由、すでに外へ送ったもの。
-import { api, useAction, useLive } from "./api";
+import { api, useAction, useRun } from "./api";
 import { Flow } from "./Flow";
 import { Investigation, sentEvents, StatusIcon, statusLabel, timeText, triggerKind } from "./labels";
 import { navigate } from "./route";
@@ -7,7 +7,7 @@ import { navigate } from "./route";
 const kindLabel: Record<string, string> = { op: "操作", sent: "送信", uncertain: "送信済みとみなした", error: "誤り", wait: "待機", log: "記録" };
 
 export function RunDetail({ id }: { id: string }) {
-  const [run, loadError] = useLive(() => api.run(id), ["runs", "runlog"], [id], id);
+  const [run, loadError] = useRun(id);
   const [error, busy, act] = useAction();
   if (loadError) return <div class="page"><div class="error-text">{loadError}</div></div>;
   if (!run) return <div class="page" />;

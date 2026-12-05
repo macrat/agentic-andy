@@ -495,6 +495,6 @@ func (a *App) RunView(id string) (*RunView, error) {
 	if t, err := a.DB.Task(r.TaskID); err == nil {
 		v.TaskTitle = t.Title
 	}
-	v.Events, err = a.DB.Events(id)
+	v.Events, err = a.DB.Events(id, 0)
 	return v, err
 }

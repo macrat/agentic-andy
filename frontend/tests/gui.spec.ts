@@ -125,3 +125,16 @@ test("一時停止中はそれが分かり、押すと再開する", async ({ pa
   await page.getByTitle("一時停止中(押すと再開)").click();
   await expect(page.getByText(/一時停止中: /)).toHaveCount(0);
 });
+
+test("実行中に増えた記録は、増えた分だけ読んで足す", async ({ page }) => {
+  await open(page, {}, "#/runs/r1");
+  await expect(page.locator(".events tr")).toHaveCount(2);
+  await page.evaluate(() => {
+    const m = (window as any).__mock; // eslint-disable-line @typescript-eslint/no-explicit-any
+    m.runs[0].events.push({ seq: 3, at: new Date().toISOString(), step: "send", kind: "log", message: "三つ目" });
+    (window as any).__andyEmit("runlog", "r1"); // eslint-disable-line @typescript-eslint/no-explicit-any
+  });
+  await expect(page.locator(".events tr")).toHaveCount(3);
+  await expect(page.getByText("三つ目")).toBeVisible();
+  expect((await calls(page)).length).toBe(0);
+});

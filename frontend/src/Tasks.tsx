@@ -1,6 +1,6 @@
 // タスクの一覧と詳細。詳細ではシナリオをフローで示し、その場で編集できる。
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { api, errorText, useLive, type Report, type Scenario, type TaskRow, type TaskSpec, type TaskView, type Trigger } from "./api";
+import { api, errorText, useAction, useLive, type Report, type Scenario, type TaskRow, type TaskSpec, type TaskView, type Trigger } from "./api";
 import { DataFlow } from "./DataFlow";
 import { errorMarks, Flow } from "./Flow";
 import { authorLabel, StatusIcon, statusLabel, timeText, triggerKind, triggerText } from "./labels";
@@ -54,13 +54,14 @@ export function TaskDetail({ id }: { id: string }) {
   const isNew = id === "new";
   const [task, loadError] = useLive(() => (isNew ? Promise.resolve(undefined) : api.task(id)), ["tasks", "runs"], [id]);
   const [runs] = useLive(() => (isNew ? Promise.resolve([]) : api.runs(id, 20)), ["runs"], [id]);
-  const [draft, setDraft] = useState<Draft>();
+  const [draft, setDraft] = useState<TaskSpec>();
   const [problems, setProblems] = useState<Report>();
-  const [error, setError] = useState<string>();
+  const [error, busy, act] = useAction();
   const [showFlow, setShowFlow] = useState(true);
   const [showJson, setShowJson] = useState(false);
 
-  useEffect(() => { setDraft(isNew ? newDraft() : undefined); setProblems(undefined); setError(undefined); }, [id]);
+  const reset = (d?: TaskSpec) => { setDraft(d); setProblems(undefined); };
+  useEffect(() => reset(isNew ? newDraft() : undefined), [id]);
 
   // 編集中は、保存する前に誤りを示す。
   useEffect(() => {
@@ -75,19 +76,13 @@ export function TaskDetail({ id }: { id: string }) {
   const report = draft ? problems : task?.active?.report;
   const marks = errorMarks(draft ? problems?.errors : undefined);
   const lastFailed = runs?.find((r) => r.status === "failed" && !r.endedAt);
-  const edit = (patch: Partial<Draft>) => setDraft({ ...shown, ...patch });
-  const save = async () => {
-    setError(undefined);
-    try {
-      const res = await api.saveTask(isNew ? "" : id, shown);
-      if (res.problems) { setProblems(res.problems); setError("シナリオに誤りがあるので保存できません。"); return; }
-      setDraft(undefined);
-      if (isNew && res.task) navigate(`/tasks/${res.task.id}`);
-    } catch (e) {
-      setError(errorText(e));
-    }
-  };
-  const act = (fn: () => Promise<unknown>) => fn().then(() => setError(undefined), (e) => setError(errorText(e)));
+  const edit = (patch: Partial<TaskSpec>) => setDraft({ ...shown, ...patch });
+  const save = () => act(async () => {
+    const res = await api.saveTask(isNew ? "" : id, shown);
+    if (res.problems) { setProblems(res.problems); throw new Error("シナリオに誤りがあるので保存できません。"); }
+    setDraft(undefined);
+    if (isNew && res.task) navigate(`/tasks/${res.task.id}`);
+  });
 
   return (
     <div class="page task-detail">
@@ -99,7 +94,7 @@ export function TaskDetail({ id }: { id: string }) {
               <input type="checkbox" checked={task.enabled} onChange={(e) => act(() => api.setEnabled(id, (e.target as HTMLInputElement).checked))} />
               {task.enabled ? "有効" : "無効"}
             </label>
-            <button disabled={!task.activeVersion} onClick={() => act(() => api.runTask(id))}><i class="codicon codicon-play" /> 今すぐ実行</button>
+            <button disabled={busy || !task.activeVersion} onClick={() => act(() => api.runTask(id))}><i class="codicon codicon-play" /> 今すぐ実行</button>
             <button title="エクスポート" disabled={!task.activeVersion} onClick={() => act(() => api.exportTask(id))}><i class="codicon codicon-cloud-upload" /></button>
             <DeleteButton onDelete={() => act(() => api.deleteTask(id).then(() => navigate("/tasks")))} />
           </div>
@@ -114,8 +109,8 @@ export function TaskDetail({ id }: { id: string }) {
       {draft && (
         <div class="notice">
           <i class="codicon codicon-edit" /> 編集中です。
-          <button class="primary" onClick={save}>保存</button>
-          {!isNew && <button onClick={() => { setDraft(undefined); setProblems(undefined); setError(undefined); }}>キャンセル</button>}
+          <button class="primary" disabled={busy} onClick={save}>保存</button>
+          {!isNew && <button onClick={() => reset()}>キャンセル</button>}
         </div>
       )}
       {error && <div class="error-text">{error}</div>}
@@ -158,13 +153,11 @@ export function TaskDetail({ id }: { id: string }) {
   );
 }
 
-type Draft = TaskSpec;
-
-function newDraft(): Draft {
+function newDraft(): TaskSpec {
   return { title: "", description: "", scenario: emptyScenario, triggers: [], browserVisible: false };
 }
 
-function fromTask(t: TaskView): Draft {
+function fromTask(t: TaskView): TaskSpec {
   const v = t.active ?? t.pending;
   return { title: t.title, description: t.description, scenario: v?.scenario ?? emptyScenario, triggers: v?.triggers ?? [], browserVisible: t.browserVisible };
 }
