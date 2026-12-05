@@ -125,6 +125,20 @@ func (a *Agent) add(history []llm.Message, m llm.Message) []llm.Message {
 	return append(history, m)
 }
 
+// RunStructured はツールを使い終えたあと、schema の形の JSON で答え直させる。答えの JSON を返す。
+func (a *Agent) RunStructured(ctx context.Context, history []llm.Message, schema map[string]any) ([]llm.Message, string, error) {
+	history, _, err := a.Run(ctx, history)
+	if err != nil {
+		return history, "", err
+	}
+	history = append(history, llm.Message{Role: "user", Text: "ここまでの結果を、指定の形の JSON で答えてください。"})
+	res, err := a.Client.Chat(ctx, llm.Request{Model: a.Model, System: a.System, Messages: history, JSONSchema: schema})
+	if err != nil {
+		return history, "", err
+	}
+	return history, res.Text, nil
+}
+
 // Run は、history に続けて答えが出るまで LLM とツールを往復する。足した発言を含む会話と、最後の答えを返す。
 func (a *Agent) Run(ctx context.Context, history []llm.Message) ([]llm.Message, string, error) {
 	turns := a.MaxTurns

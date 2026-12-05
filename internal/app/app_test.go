@@ -181,6 +181,7 @@ func TestRunTaskAndCleanup(t *testing.T) {
 
 func TestFailureInvestigationFixAndResume(t *testing.T) {
 	a, e := openApp(t)
+	e.llm.Push(fakeai.Reply{Text: "調べました"})
 	e.llm.Push(fakeai.Reply{Text: `{"cause": "式の誤り", "confidence": "高", "fix": "fail を消す"}`})
 	steps := `[{"id": "a", "op": "store.set", "args": {"key": "a"}, "with": {"value": "1"}},
 		{"id": "b", "fail": "\"だめ\""},

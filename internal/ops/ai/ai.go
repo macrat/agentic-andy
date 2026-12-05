@@ -140,18 +140,13 @@ func runChat(ctx context.Context, c *engine.Call, args map[string]any) (any, err
 		text = res.Text
 	} else {
 		a := &agent.Agent{Client: client, Model: model, System: system + "\n\n" + Guide, Tools: tools(c, allow), MaxTurns: 30}
-		history, text, err = a.Run(ctx, history)
+		if schema != nil {
+			_, text, err = a.RunStructured(ctx, history, schema)
+		} else {
+			_, text, err = a.Run(ctx, history)
+		}
 		if err != nil {
 			return nil, err
-		}
-		if schema != nil {
-			// ツールを使い終えたあと、決められた形で答え直させる。
-			history = append(history, llm.Message{Role: "user", Text: "ここまでの結果を、指定の形の JSON で答えてください。"})
-			res, err := client.Chat(ctx, llm.Request{Model: model, System: system, Messages: history, JSONSchema: schema})
-			if err != nil {
-				return nil, err
-			}
-			text = res.Text
 		}
 	}
 	if schema == nil {
