@@ -1,7 +1,7 @@
 // 実行の詳細。出力、手順ごとの記録、止まった位置と理由、すでに外へ送ったもの。
 import { api, useAction, useRun } from "./api";
 import { Flow } from "./Flow";
-import { Investigation, sentEvents, StatusIcon, statusLabel, timeText, triggerKind } from "./labels";
+import { Investigation, SentList, StatusIcon, statusLabel, timeText, triggerKind } from "./labels";
 import { navigate } from "./route";
 
 const kindLabel: Record<string, string> = { op: "操作", sent: "送信", uncertain: "送信済みとみなした", error: "誤り", wait: "待機", log: "記録" };
@@ -11,7 +11,6 @@ export function RunDetail({ id }: { id: string }) {
   const [error, busy, act] = useAction();
   if (loadError) return <div class="page"><div class="error-text">{loadError}</div></div>;
   if (!run) return <div class="page" />;
-  const sent = sentEvents(run);
   const stopped = run.status === "failed" || run.status === "canceled" || run.status === "waiting";
   return (
     <div class="page run-detail">
@@ -37,9 +36,7 @@ export function RunDetail({ id }: { id: string }) {
         <><h3>出力</h3><pre class="output">{JSON.stringify(run.output, null, 2)}</pre></>
       )}
       <h3>すでに外へ送ったもの</h3>
-      {sent.length === 0 ? <div class="muted">なし</div> : (
-        <ul>{sent.map((e) => <li><code>{e.step}</code> {e.message}{e.kind === "uncertain" ? "(途中で止まったため送信済みとみなしました)" : ""}</li>)}</ul>
-      )}
+      <SentList run={run} />
       {run.scenario && (
         <details><summary>シナリオ</summary><Flow scenario={run.scenario} marks={{ errors: {}, stopped: stopped ? run.errorStep : undefined, stoppedReason: run.error }} /></details>
       )}
@@ -47,7 +44,7 @@ export function RunDetail({ id }: { id: string }) {
       <table class="events">
         <tbody>
           {run.events.map((e) => (
-            <tr class={`ev-${e.kind}`}>
+            <tr key={e.seq} class={`ev-${e.kind}`}>
               <td class="muted">{new Date(e.at).toLocaleTimeString("ja-JP")}</td>
               <td><code>{e.step}</code></td>
               <td>{kindLabel[e.kind] ?? e.kind}</td>

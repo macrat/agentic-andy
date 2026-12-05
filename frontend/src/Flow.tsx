@@ -54,10 +54,6 @@ function summary(s: Step): string {
 
 type Path = (string | number)[];
 
-function getAt(root: unknown, path: Path): unknown {
-  return path.reduce<unknown>((v, k) => (v as Record<string | number, unknown>)?.[k], root);
-}
-
 function setAt<T>(root: T, path: Path, value: unknown): T {
   if (path.length === 0) return value as T;
   const [k, ...rest] = path;
@@ -112,18 +108,14 @@ export function Flow({ scenario, marks, onChange }: Props) {
 type BlockProps = { steps?: Step[]; path: Path; scenario: Scenario; marks?: Marks; edit?: (p: Path, v: unknown) => void };
 
 function Block({ steps = [], path, scenario, marks, edit }: BlockProps) {
-  const insert = (i: number) => {
-    const next = [...steps];
-    next.splice(i, 0, { id: newId(scenario), set: {} });
-    edit!(path, next);
-  };
+  const append = () => edit!(path, [...steps, { id: newId(scenario), set: {} }]);
   return (
     <div class="flow-block">
       {steps.map((st, i) => (
         <Node key={st.id + i} step={st} index={i} steps={steps} path={path} scenario={scenario} marks={marks} edit={edit} />
       ))}
       {edit && (
-        <button class="flow-add" title="手順を足す" onClick={() => insert(steps.length)}>
+        <button class="flow-add" title="手順を足す" onClick={append}>
           <i class="codicon codicon-add" />{steps.length === 0 ? " 手順を足す" : ""}
         </button>
       )}
@@ -169,7 +161,7 @@ function Node({ step, index, steps, path, scenario, marks, edit }: NodeProps) {
         </div>
         {step.note && <div class="flow-note">{step.note}</div>}
         {stopped && <div class="flow-stop"><i class="codicon codicon-debug-pause" /> ここで止まりました{marks?.stoppedReason ? `: ${marks.stoppedReason}` : ""}</div>}
-        {errors.map((e) => <div class="flow-error"><i class="codicon codicon-error" /> {e}</div>)}
+        {errors.map((e) => <div class="flow-error" key={e}><i class="codicon codicon-error" /> {e}</div>)}
         {editing && edit && <StepEditor step={step} onSave={(s) => { edit([...path, index], s); setEditing(false); }} onCancel={() => setEditing(false)} />}
       </div>
       {open && children.map((k) => (
@@ -223,5 +215,3 @@ export function errorMarks(problems?: { step?: string; message: string }[]): { b
   }
   return { byStep, general };
 }
-
-export { getAt };

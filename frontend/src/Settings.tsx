@@ -2,9 +2,11 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, errorText, useAction, useLive, type Connection, type Settings as S } from "./api";
 
+const jev = "typesafe";
 const providerLabel: Record<string, string> = {
-  openai: "OpenAI", anthropic: "Anthropic", google: "Google", "openai-compatible": "OpenAI 互換(Local LLM など)", typesafe: "TypeSafe AI(Jev)",
+  openai: "OpenAI", anthropic: "Anthropic", google: "Google", "openai-compatible": "OpenAI 互換(Local LLM など)", [jev]: "TypeSafe AI(Jev)",
 };
+const llmProviders = Object.keys(providerLabel).filter((p) => p !== jev);
 
 export function Settings() {
   const [settings, loadError, reload] = useLive(() => api.settings(), ["settings"]);
@@ -44,12 +46,12 @@ export function Settings() {
 
 function ModelInput({ s, value, placeholder, onChange }: { s: S; value: string; placeholder?: string; onChange: (v: string) => void }) {
   const [conn, model] = value.includes("/") ? [value.slice(0, value.indexOf("/")), value.slice(value.indexOf("/") + 1)] : ["", ""];
-  const llms = s.connections.filter((c) => c.provider !== "typesafe");
+  const llms = s.connections.filter((c) => c.provider !== jev);
   return (
     <span class="row">
       <select value={conn} onChange={(e) => { const c = (e.target as HTMLSelectElement).value; onChange(c ? `${c}/${model}` : ""); }}>
         <option value="">{placeholder ?? "選んでください"}</option>
-        {llms.map((c) => <option value={c.name}>{c.name}</option>)}
+        {llms.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
       </select>
       <input value={model} placeholder="モデル名" disabled={!conn} onInput={(e) => onChange(`${conn}/${(e.target as HTMLInputElement).value}`)} />
     </span>
@@ -61,10 +63,10 @@ function Connections({ s, keys, onChange, onKey }: { s: S; keys: Record<string, 
   return (
     <div class="connections">
       {s.connections.map((c, i) => (
-        <div class="connection">
+        <div class="connection" key={i}>
           <input value={c.name} placeholder="名前" onInput={(e) => set(i, { ...c, name: (e.target as HTMLInputElement).value })} />
           <select value={c.provider} onChange={(e) => set(i, { ...c, provider: (e.target as HTMLSelectElement).value })}>
-            {s.providers.map((p) => <option value={p}>{providerLabel[p] ?? p}</option>)}
+            {s.providers.map((p) => <option key={p} value={p}>{providerLabel[p] ?? p}</option>)}
           </select>
           <input value={c.baseUrl ?? ""} placeholder={c.provider === "openai-compatible" ? "URL(例: http://localhost:11434/v1)" : "URL(空なら公式)"}
             onInput={(e) => set(i, { ...c, baseUrl: (e.target as HTMLInputElement).value || undefined })} />
@@ -91,7 +93,7 @@ function Secrets() {
           {list?.map((s) => {
             const key = s.origin + " " + s.name;
             return (
-              <tr>
+              <tr key={key}>
                 <td>{s.origin}</td><td>{s.name}</td>
                 <td>
                   {editing === key ? (
@@ -149,7 +151,7 @@ export function Setup({ onDone }: { onDone: () => void }) {
         <p>はじめに、コーディネーターが使う LLM の接続先を入れてください。あとから設定で変えられます。</p>
         <label>接続先
           <select value={provider} onChange={(e) => setProvider((e.target as HTMLSelectElement).value)}>
-            {["openai", "anthropic", "google", "openai-compatible"].map((p) => <option value={p}>{providerLabel[p]}</option>)}
+            {llmProviders.map((p) => <option key={p} value={p}>{providerLabel[p]}</option>)}
           </select>
         </label>
         {provider === "openai-compatible" && (

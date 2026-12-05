@@ -114,7 +114,7 @@ export function TaskDetail({ id }: { id: string }) {
         </div>
       )}
       {error && <div class="error-text">{error}</div>}
-      {marks.general.map((m) => <div class="error-text">{m}</div>)}
+      {marks.general.map((m) => <div class="error-text" key={m}>{m}</div>)}
 
       <h3>起動のきっかけ</h3>
       <TriggersEditor triggers={shown.triggers} onChange={(triggers) => edit({ triggers })} />
@@ -138,7 +138,7 @@ export function TaskDetail({ id }: { id: string }) {
           <table class="runs">
             <tbody>
               {runs?.map((r) => (
-                <tr onClick={() => navigate(`/runs/${r.id}`)}>
+                <tr key={r.id} onClick={() => navigate(`/runs/${r.id}`)}>
                   <td><StatusIcon status={r.status} /> {statusLabel[r.status]}</td>
                   <td>{timeText(r.startedAt)}</td>
                   <td class="muted">{triggerKind(r.trigger)}</td>
@@ -182,7 +182,7 @@ function TriggersEditor({ triggers, onChange }: { triggers: Trigger[]; onChange:
     <div class="triggers">
       {triggers.length === 0 && <div class="muted">なし(手動でだけ実行)</div>}
       {triggers.map((t, i) => (
-        <div class="row">
+        <div class="row" key={i}>
           <select value={t.type} onChange={(e) => set(i, (e.target as HTMLSelectElement).value === "schedule" ? { type: "schedule", cron: "0 9 * * *" } : { type: "folder", folder: "" })}>
             <option value="schedule">スケジュール</option>
             <option value="folder">監視フォルダ</option>

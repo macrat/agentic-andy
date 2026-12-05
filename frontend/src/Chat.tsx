@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { api, errorText, useAction, useLive, useRun, type Attachment, type ChatMessage } from "./api";
 import { DataFlow } from "./DataFlow";
 import { Flow } from "./Flow";
-import { Investigation, sentEvents, timeText, statusLabel } from "./labels";
+import { Investigation, SentList, timeText, statusLabel } from "./labels";
 import { navigate } from "./route";
 
 // 発言の Markdown を HTML にする。HTML は書かれていても文字として出す。
@@ -41,7 +41,7 @@ function Message({ m }: { m: ChatMessage }) {
     <div class={`msg ${m.role}`}>
       {m.cardKind ? <Card m={m} /> : <div class="msg-text" dangerouslySetInnerHTML={markdown(m.text)} />}
       {m.attachments?.map((a) => (
-        <button class="attachment" title="保存" onClick={() => api.saveArtifact(a)}>
+        <button key={a} class="attachment" title="保存" onClick={() => api.saveArtifact(a)}>
           <i class="codicon codicon-file" /> {a.split("/").pop()}
         </button>
       ))}
@@ -143,7 +143,6 @@ function FailureCard({ runId, text }: { runId: string; text: string }) {
   const [run] = useRun(runId);
   const [error, busy, act] = useAction();
   if (!run) return <div class="card">{text}</div>;
-  const sent = sentEvents(run);
   const open = run.awaitingDecision;
   const inv = run.investigation;
   const decision: Record<string, string> = { fix: "修正を頼みました", skip: "スキップしました", disable: "タスクを無効にしました" };
@@ -155,9 +154,7 @@ function FailureCard({ runId, text }: { runId: string; text: string }) {
       {!inv && open && <div class="muted"><i class="codicon codicon-loading codicon-modifier-spin" /> 原因を調べています…</div>}
       <div>
         <b>すでに外へ送ったもの</b>
-        {sent.length === 0 ? <span class="muted"> なし</span> : (
-          <ul>{sent.map((e) => <li>{e.step}: {e.message}</li>)}</ul>
-        )}
+        <SentList run={run} />
       </div>
       {open ? (
         <div class="row">
@@ -192,7 +189,7 @@ function Composer() {
       {files.length > 0 && (
         <div class="composer-files">
           {files.map((f, i) => (
-            <span class="attachment">
+            <span key={i} class="attachment">
               <i class="codicon codicon-file" /> {f.name}
               <i class="codicon codicon-close" onClick={() => setFiles(files.filter((_, j) => j !== i))} />
             </span>

@@ -80,7 +80,15 @@ export function Investigation({ inv }: { inv: Inv }) {
   );
 }
 
-// sentEvents は、実行がすでに外へ送ったもの(送ったか分からないものも含む)。
-export function sentEvents(run: RunView) {
-  return run.events.filter((e) => e.kind === "sent" || e.kind === "uncertain");
+// SentList は、実行がすでに外へ送ったもの(送ったか分からないものも含む)。
+export function SentList({ run }: { run: RunView }) {
+  const sent = run.events.filter((e) => e.kind === "sent" || e.kind === "uncertain");
+  if (sent.length === 0) return <div class="muted">なし</div>;
+  return (
+    <ul>
+      {sent.map((e) => (
+        <li key={e.seq}><code>{e.step}</code> {e.message}{e.kind === "uncertain" ? "(途中で止まったため送信済みとみなしました)" : ""}</li>
+      ))}
+    </ul>
+  );
 }

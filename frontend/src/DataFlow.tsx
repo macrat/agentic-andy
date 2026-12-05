@@ -18,7 +18,7 @@ export function DataFlow({ report, previous, triggers }: { report: Report; previ
         <h4><i class="codicon codicon-arrow-down" /> 読むもの</h4>
         {reads.length === 0 && <div class="muted">なし</div>}
         {reads.map((r) => (
-          <div class={`df-row${changed(prevReads, r.source + "\u0000" + r.type) ? " changed" : ""}`}>
+          <div key={r.source + "\u0000" + r.type} class={`df-row${changed(prevReads, r.source + "\u0000" + r.type) ? " changed" : ""}`}>
             <span class="df-endpoint">{endpoint(r.source)}</span><code class="df-type">{r.type}</code>
           </div>
         ))}
@@ -27,10 +27,10 @@ export function DataFlow({ report, previous, triggers }: { report: Report; previ
         <h4><i class="codicon codicon-arrow-up" /> 送り先と送るもの</h4>
         {sends.length === 0 && <div class="muted">なし</div>}
         {sends.map((s) => (
-          <div class="df-send">
+          <div key={s.dest} class="df-send">
             <div class="df-endpoint">{endpoint(s.dest)}</div>
             {s.data.map((d) => (
-              <div class={`df-row df-data${changed(prevSends, sendKey(s.dest, d.type, d.sources)) ? " changed" : ""}`}>
+              <div key={sendKey(s.dest, d.type, d.sources)} class={`df-row df-data${changed(prevSends, sendKey(s.dest, d.type, d.sources)) ? " changed" : ""}`}>
                 <code class="df-type">{d.type}</code>
                 <span class="muted">出どころ: {d.sources?.length ? d.sources.map(endpoint).join("、") : "シナリオに書いた値"}</span>
               </div>
@@ -42,20 +42,20 @@ export function DataFlow({ report, previous, triggers }: { report: Report; previ
         <section>
           <h4><i class="codicon codicon-key" /> 使う秘密情報</h4>
           {report.secrets.map((s) => (
-            <div class={`df-row${changed(prevSecrets, s.origin + " " + s.name) ? " changed" : ""}`}>{s.origin} の「{s.name}」</div>
+            <div key={s.origin + " " + s.name} class={`df-row${changed(prevSecrets, s.origin + " " + s.name) ? " changed" : ""}`}>{s.origin} の「{s.name}」</div>
           ))}
         </section>
       )}
       {report.limits.length > 0 && (
         <section>
           <h4><i class="codicon codicon-dashboard" /> 送信の上限</h4>
-          {report.limits.map((l) => <div class="df-row">手順 {l.step}({l.op}): {perLabel[l.per] ?? l.per}に {l.max} 件まで</div>)}
+          {report.limits.map((l) => <div class="df-row" key={l.step}>手順 {l.step}({l.op}): {perLabel[l.per] ?? l.per}に {l.max} 件まで</div>)}
         </section>
       )}
       {triggers && triggers.length > 0 && (
         <section>
           <h4><i class="codicon codicon-clock" /> 起動のきっかけ</h4>
-          {triggers.map((t) => <div class="df-row">{triggerText(t)}</div>)}
+          {triggers.map((t, i) => <div class="df-row" key={i}>{triggerText(t)}</div>)}
         </section>
       )}
     </div>
