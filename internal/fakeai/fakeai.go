@@ -27,11 +27,42 @@ type Question struct {
 	Criteria     json.RawMessage `json:"criteria,omitempty"`
 }
 
+// Message は、API の種類によらない会話の 1 つの発言。
+// Role は system・user・assistant。ツールの結果は user の発言の Results に入る。
+type Message struct {
+	Role    string
+	Text    string
+	Calls   []Call
+	Results []Result
+}
+
+// Call はツールの呼び出し。
+type Call struct {
+	ID    string
+	Name  string
+	Input json.RawMessage
+}
+
+// Result はツールの結果。ID は呼び出しの ID。
+type Result struct {
+	ID     string
+	Output string
+}
+
+// Reply は、ツールを渡されたときの答え。Calls があればツールを呼び、なければ Text を答える。
+type Reply struct {
+	Text  string
+	Calls []Call
+}
+
 // AI は答え方。nil の関数は既定の答え方を使う。
 type AI struct {
 	// Generate は文章を返す。schema があれば、それに合う値を返す。
 	// 既定は prompt そのものか、schema の型ごとの空の値。
 	Generate func(prompt string, schema map[string]any) any
+	// Converse は、ツールを渡されたときの答え。既定は Generate の答えを文章で返す。
+	// Calls の ID は省いてよい(省くと順に振る)。
+	Converse func(messages []Message) Reply
 	// Decide は質問への答え。noul は true の確率、choice は選択肢の名前、score は段階の番号。
 	// 既定は noul が 1、choice が最初の選択肢、score が最も高い段階。
 	Decide func(state any, key string, q Question) any
@@ -49,12 +80,45 @@ func (ai AI) Handler() http.Handler {
 	return mux
 }
 
+// respond は会話への答え。ツールがなければ、発言の文章を改行でつないだものを指示として Generate に作らせる。
+func (ai AI) respond(messages []Message, schema map[string]any, tools bool) Reply {
+	if tools && ai.Converse != nil {
+		reply := ai.Converse(messages)
+		for i := range reply.Calls {
+			if reply.Calls[i].ID == "" {
+				reply.Calls[i].ID = fmt.Sprintf("call_%d_%d", len(messages), i)
+			}
+			if len(reply.Calls[i].Input) == 0 {
+				reply.Calls[i].Input = json.RawMessage("{}")
+			}
+		}
+		return reply
+	}
+	var prompt []string
+	for _, m := range messages {
+		if m.Text != "" {
+			prompt = append(prompt, m.Text)
+		}
+	}
+	return Reply{Text: ai.generate(prompt, schema)}
+}
+
 func (ai AI) chat(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Model    string `json:"model"`
 		Messages []struct {
-			Content any `json:"content"`
+			Role      string `json:"role"`
+			Content   any    `json:"content"`
+			ToolCalls []struct {
+				ID       string `json:"id"`
+				Function struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
+			ToolCallID string `json:"tool_call_id"`
 		} `json:"messages"`
+		Tools          []any `json:"tools"`
 		ResponseFormat *struct {
 			JSONSchema *struct {
 				Schema map[string]any `json:"schema"`
@@ -64,24 +128,47 @@ func (ai AI) chat(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	var prompt []string
+	var messages []Message
 	for _, m := range body.Messages {
-		prompt = append(prompt, text(m.Content))
+		if m.Role == "tool" {
+			result := Result{ID: m.ToolCallID, Output: text(m.Content)}
+			if n := len(messages); n > 0 && messages[n-1].Role == "user" && len(messages[n-1].Results) > 0 {
+				messages[n-1].Results = append(messages[n-1].Results, result)
+			} else {
+				messages = append(messages, Message{Role: "user", Results: []Result{result}})
+			}
+			continue
+		}
+		msg := Message{Role: m.Role, Text: text(m.Content)}
+		for _, c := range m.ToolCalls {
+			msg.Calls = append(msg.Calls, Call{ID: c.ID, Name: c.Function.Name, Input: json.RawMessage(c.Function.Arguments)})
+		}
+		messages = append(messages, msg)
 	}
 	var schema map[string]any
 	if f := body.ResponseFormat; f != nil && f.JSONSchema != nil {
 		schema = f.JSONSchema.Schema
 	}
+	ans := ai.respond(messages, schema, len(body.Tools) > 0)
 	finish := "stop"
+	message := map[string]any{"role": "assistant", "content": ans.Text}
+	if len(ans.Calls) > 0 {
+		finish = "tool_calls"
+		var calls []any
+		for _, c := range ans.Calls {
+			calls = append(calls, map[string]any{"id": c.ID, "type": "function",
+				"function": map[string]any{"name": c.Name, "arguments": string(c.Input)}})
+		}
+		message["tool_calls"] = calls
+	}
 	if ai.Truncate {
 		finish = "length"
 	}
-	content := ai.generate(prompt, schema)
 	reply(w, map[string]any{
 		"id": "fake", "object": "chat.completion", "created": 0, "model": body.Model,
 		"choices": []any{map[string]any{
 			"index":         0,
-			"message":       map[string]any{"role": "assistant", "content": content},
+			"message":       message,
 			"finish_reason": finish,
 		}},
 		"usage": map[string]int{"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
@@ -92,9 +179,12 @@ func (ai AI) chat(w http.ResponseWriter, r *http.Request) {
 func (ai AI) messages(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Model    string `json:"model"`
+		System   any    `json:"system"`
 		Messages []struct {
-			Content any `json:"content"`
+			Role    string `json:"role"`
+			Content any    `json:"content"`
 		} `json:"messages"`
+		Tools        []any `json:"tools"`
 		OutputConfig *struct {
 			Format *struct {
 				Schema map[string]any `json:"schema"`
@@ -104,30 +194,65 @@ func (ai AI) messages(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	var prompt []string
+	var messages []Message
+	if body.System != nil {
+		messages = append(messages, Message{Role: "system", Text: text(body.System)})
+	}
 	for _, m := range body.Messages {
-		prompt = append(prompt, text(m.Content))
+		msg := Message{Role: m.Role}
+		var texts []string
+		blocks, ok := m.Content.([]any)
+		if !ok {
+			blocks = []any{map[string]any{"type": "text", "text": m.Content}}
+		}
+		for _, b := range blocks {
+			b, _ := b.(map[string]any)
+			switch b["type"] {
+			case "tool_use":
+				input, _ := json.Marshal(b["input"])
+				msg.Calls = append(msg.Calls, Call{ID: fmt.Sprint(b["id"]), Name: fmt.Sprint(b["name"]), Input: input})
+			case "tool_result":
+				msg.Results = append(msg.Results, Result{ID: fmt.Sprint(b["tool_use_id"]), Output: text(b["content"])})
+			default:
+				texts = append(texts, text([]any{b}))
+			}
+		}
+		msg.Text = strings.Join(texts, "\n")
+		messages = append(messages, msg)
 	}
 	var schema map[string]any
 	if c := body.OutputConfig; c != nil && c.Format != nil {
 		schema = c.Format.Schema
 	}
+	ans := ai.respond(messages, schema, len(body.Tools) > 0)
 	stop := "end_turn"
+	usage := map[string]int{"input_tokens": 0, "output_tokens": 0}
+	events := []map[string]any{{"type": "message_start", "message": map[string]any{
+		"id": "fake", "type": "message", "role": "assistant", "model": body.Model,
+		"content": []any{}, "stop_reason": nil, "usage": usage}}}
+	block := func(start, delta map[string]any) {
+		i := (len(events) - 1) / 3
+		events = append(events,
+			map[string]any{"type": "content_block_start", "index": i, "content_block": start},
+			map[string]any{"type": "content_block_delta", "index": i, "delta": delta},
+			map[string]any{"type": "content_block_stop", "index": i})
+	}
+	if ans.Text != "" || len(ans.Calls) == 0 {
+		block(map[string]any{"type": "text", "text": ""}, map[string]any{"type": "text_delta", "text": ans.Text})
+	}
+	for _, c := range ans.Calls {
+		stop = "tool_use"
+		block(map[string]any{"type": "tool_use", "id": c.ID, "name": c.Name, "input": map[string]any{}},
+			map[string]any{"type": "input_json_delta", "partial_json": string(c.Input)})
+	}
 	if ai.Truncate {
 		stop = "max_tokens"
 	}
+	events = append(events,
+		map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": stop}, "usage": usage},
+		map[string]any{"type": "message_stop"})
 	w.Header().Set("Content-Type", "text/event-stream")
-	usage := map[string]int{"input_tokens": 0, "output_tokens": 0}
-	for _, e := range []map[string]any{
-		{"type": "message_start", "message": map[string]any{
-			"id": "fake", "type": "message", "role": "assistant", "model": body.Model,
-			"content": []any{}, "stop_reason": nil, "usage": usage}},
-		{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}},
-		{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": ai.generate(prompt, schema)}},
-		{"type": "content_block_stop", "index": 0},
-		{"type": "message_delta", "delta": map[string]any{"stop_reason": stop}, "usage": usage},
-		{"type": "message_stop"},
-	} {
+	for _, e := range events {
 		b, _ := json.Marshal(e)
 		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", e["type"], b)
 	}
@@ -140,28 +265,71 @@ func (ai AI) generateContent(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	type part struct {
+		Text         string `json:"text"`
+		FunctionCall *struct {
+			ID   string          `json:"id"`
+			Name string          `json:"name"`
+			Args json.RawMessage `json:"args"`
+		} `json:"functionCall"`
+		FunctionResponse *struct {
+			ID       string          `json:"id"`
+			Response json.RawMessage `json:"response"`
+		} `json:"functionResponse"`
+	}
+	type content struct {
+		Role  string `json:"role"`
+		Parts []part `json:"parts"`
+	}
 	var body struct {
-		Contents []struct {
-			Parts []struct {
-				Text string `json:"text"`
-			} `json:"parts"`
-		} `json:"contents"`
-		GenerationConfig *struct {
+		SystemInstruction *content  `json:"systemInstruction"`
+		Contents          []content `json:"contents"`
+		Tools             []any     `json:"tools"`
+		GenerationConfig  *struct {
 			ResponseJSONSchema map[string]any `json:"responseJsonSchema"`
 		} `json:"generationConfig"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	var prompt []string
-	for _, c := range body.Contents {
+	convert := func(role string, c content) Message {
+		msg := Message{Role: role}
+		var texts []string
 		for _, p := range c.Parts {
-			prompt = append(prompt, p.Text)
+			switch {
+			case p.FunctionCall != nil:
+				msg.Calls = append(msg.Calls, Call{ID: p.FunctionCall.ID, Name: p.FunctionCall.Name, Input: p.FunctionCall.Args})
+			case p.FunctionResponse != nil:
+				msg.Results = append(msg.Results, Result{ID: p.FunctionResponse.ID, Output: string(p.FunctionResponse.Response)})
+			default:
+				texts = append(texts, p.Text)
+			}
 		}
+		msg.Text = strings.Join(texts, "\n")
+		return msg
+	}
+	var messages []Message
+	if body.SystemInstruction != nil {
+		messages = append(messages, convert("system", *body.SystemInstruction))
+	}
+	for _, c := range body.Contents {
+		role := "user"
+		if c.Role == "model" {
+			role = "assistant"
+		}
+		messages = append(messages, convert(role, c))
 	}
 	var schema map[string]any
 	if c := body.GenerationConfig; c != nil {
 		schema = c.ResponseJSONSchema
+	}
+	ans := ai.respond(messages, schema, len(body.Tools) > 0)
+	parts := []any{}
+	if ans.Text != "" || len(ans.Calls) == 0 {
+		parts = append(parts, map[string]any{"text": ans.Text})
+	}
+	for _, c := range ans.Calls {
+		parts = append(parts, map[string]any{"functionCall": map[string]any{"id": c.ID, "name": c.Name, "args": c.Input}})
 	}
 	finish := "STOP"
 	if ai.Truncate {
@@ -169,7 +337,7 @@ func (ai AI) generateContent(w http.ResponseWriter, r *http.Request) {
 	}
 	reply(w, map[string]any{
 		"candidates": []any{map[string]any{
-			"content":      map[string]any{"role": "model", "parts": []any{map[string]any{"text": ai.generate(prompt, schema)}}},
+			"content":      map[string]any{"role": "model", "parts": parts},
 			"finishReason": finish,
 		}},
 		"modelVersion": model,

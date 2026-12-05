@@ -104,6 +104,12 @@ type Spec struct {
 	Args   []*Arg
 	// Effect なら、2 回動かすと外に影響が残りうる。
 	Effect bool
+	// Traceless なら、実行の作業フォルダの外に何も残さない(読むだけか、作業フォルダの中だけを変える)。
+	// 試しに動かすときは、Traceless の操作と、次の Navigate の印を付けた呼び出しだけを動かす。
+	Traceless bool
+	// Navigate は、書いたままの値が true なら、読むための呼び出し(ログイン・検索・ページ移動)だという印の引数の名前。
+	// 印を付けた呼び出しは、書いたままの値・引数・秘密情報・ブラウザで読んだものだけを渡すなら、試しに動かすときも動かす。
+	Navigate string
 	// Browser なら、ブラウザを使う。シナリオの origins が要り、同時に動く回の中では使えない。
 	Browser bool
 	// URL は開くページの URL の引数の名前。書いたままの URL は origins の中にあるかを読み込むときに確かめ、
@@ -259,6 +265,25 @@ func (c *Call) String(name string) string {
 	return expr.Text(c.Args[name])
 }
 
+// Artifacts は実行のアーティファクトの保存先と、同じタスクのアーティファクトの読み出し元。
+type Artifacts interface {
+	// Save は content を name のアーティファクトとして置く。同じ実行の同じ名前は置き換える。
+	Save(ctx context.Context, name string, content io.Reader) error
+	// Find は、同じタスクのアーティファクトのうち、名前が pattern(path.Match)に合うものの名前を返す。
+	Find(ctx context.Context, pattern string) ([]string, error)
+	// Open は、同じタスクの name のアーティファクトのうち、いちばん新しいものを開く。
+	Open(ctx context.Context, name string) (io.ReadCloser, error)
+}
+
+// Values は、タスクや実行をまたいで共有する値の置き場。store は置き場の名前。
+type Values interface {
+	// Get は値を返す。なければ ok が false。
+	Get(ctx context.Context, store, key string) (value any, ok bool, err error)
+	Set(ctx context.Context, store, key string, value any) error
+	// Delete は値を消す。なくてもよい。
+	Delete(ctx context.Context, store, key string) error
+}
+
 // Env は 1 回の実行の中で操作が共有するもの。
 type Env struct {
 	RunID string
@@ -271,6 +296,10 @@ type Env struct {
 	Settings map[string]json.RawMessage
 	// StateDir は、この実行が再開のために状態(ブラウザの Cookie など)を置くフォルダ。
 	StateDir string
+	// Artifacts は、この実行のアーティファクトの保存先。作業フォルダは実行が終わると消えるので、残すものはここに置く。
+	Artifacts Artifacts
+	// Values は、タスクや実行をまたいで共有する値の置き場。
+	Values Values
 
 	mu       sync.Mutex
 	sessions map[string]*session
@@ -307,11 +336,14 @@ func (env *Env) Redact(err error) error {
 	if len(env.revealed) == 0 {
 		return err
 	}
-	msg := err.Error()
+	return errors.New(env.redact(err.Error()))
+}
+
+func (env *Env) redact(text string) string {
 	for _, v := range env.revealed {
-		msg = strings.ReplaceAll(msg, v, "***")
+		text = strings.ReplaceAll(text, v, "***")
 	}
-	return errors.New(msg)
+	return text
 }
 
 type session struct {
@@ -343,6 +375,40 @@ func Session[T io.Closer](ctx context.Context, env *Env, key string, open func(c
 		s.value = v
 	}
 	return s.value.(T), nil
+}
+
+// Inspector は、実行が失敗したときに、調べる材料として今の状態を文章で書き出せるもの。Session で作るものが持つ。
+type Inspector interface {
+	Inspect(ctx context.Context) (string, error)
+}
+
+// Inspect は、実行の中で作ったもののうち Inspector を持つものの今の状態を、Session のキーごとに返す。
+// この実行で引いた秘密情報は伏せる。書き出せなかったものは、その理由を書く。
+func (env *Env) Inspect(ctx context.Context) map[string]string {
+	env.mu.Lock()
+	inspectors := map[string]*session{}
+	for key, s := range env.sessions {
+		if _, ok := s.value.(Inspector); ok {
+			inspectors[key] = s
+		}
+	}
+	env.mu.Unlock()
+	out := map[string]string{}
+	for key, s := range inspectors {
+		s.mu.Lock()
+		text, err := s.value.(Inspector).Inspect(ctx)
+		s.mu.Unlock()
+		if err != nil {
+			text = "書き出せませんでした: " + err.Error()
+		}
+		out[key] = text
+	}
+	env.mu.Lock()
+	defer env.mu.Unlock()
+	for key, text := range out {
+		out[key] = env.redact(text)
+	}
+	return out
 }
 
 // Close は実行の中で作ったものをすべて閉じる。

@@ -4,6 +4,7 @@
 package examples_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -118,11 +119,11 @@ func newWorld(t *testing.T, news []string) *world {
 	)
 
 	svc, err := service.Open(service.Options{
-		Dir:     w.dir,
-		Secrets: &secrets.Memory{},
-		Catalog: ops.Catalog,
-		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Sleep:   func(context.Context, time.Time) error { return nil },
+		Dir:      w.dir,
+		Secrets:  &secrets.Memory{},
+		Families: ops.Families,
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Sleep:    func(context.Context, time.Time) error { return nil },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -332,35 +333,35 @@ func called[T any](w *world, name string) []T {
 	return out
 }
 
-// put は、タスク name の作業フォルダにファイルを置く。
-func (w *world) put(name, path string, data []byte) {
+// put は、タスク name に入力のファイルをアーティファクトとして置く。
+func (w *world) put(name, artifact string, data []byte) {
 	w.t.Helper()
-	p := filepath.Join(w.workdir(name), path)
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		w.t.Fatal(err)
-	}
-	if err := os.WriteFile(p, data, 0o600); err != nil {
+	if _, err := w.svc.PutArtifact(context.Background(), name, artifact, bytes.NewReader(data)); err != nil {
 		w.t.Fatal(err)
 	}
 }
 
-func (w *world) workdir(name string) string { return filepath.Join(w.dir, "work", name) }
-
-// readJSON は、タスク name の作業フォルダのファイルを JSON として v に読む。
-func (w *world) readJSON(name, path string, v any) {
+// readJSON は、タスク name のいちばん新しい artifact のアーティファクトを JSON として v に読む。
+func (w *world) readJSON(name, artifact string, v any) {
 	w.t.Helper()
-	b, err := os.ReadFile(filepath.Join(w.workdir(name), path))
+	if err := json.Unmarshal([]byte(w.read(name, artifact)), v); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *world) read(name, artifact string) string {
+	w.t.Helper()
+	ctx := context.Background()
+	list, err := w.svc.Artifacts(ctx, service.ArtifactFilter{Task: name, Name: artifact})
+	if err != nil || len(list) == 0 {
+		w.t.Fatalf("artifact %s: %v", artifact, err)
+	}
+	f, _, err := w.svc.OpenArtifact(ctx, list[0].Run, artifact)
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	if err := json.Unmarshal(b, v); err != nil {
-		w.t.Fatal(err)
-	}
-}
-
-func (w *world) read(name, path string) string {
-	w.t.Helper()
-	b, err := os.ReadFile(filepath.Join(w.workdir(name), path))
+	defer f.Close()
+	b, err := io.ReadAll(f)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -368,8 +369,14 @@ func (w *world) read(name, path string) string {
 }
 
 // run は examples の name.json を登録・承認して params で動かし、終わるのを待って、出力かエラーを返す。
-// 作業フォルダは workdir(name)。待つステップはすぐに終わる。
+// 待つステップはすぐに終わる。
 func (w *world) run(name string, params map[string]any) (any, error) {
+	w.t.Helper()
+	return w.start(name, params, false)
+}
+
+// start は run と同じだが、trial なら承認せずに試しに動かす。
+func (w *world) start(name string, params map[string]any, trial bool) (any, error) {
 	w.t.Helper()
 	raw, err := os.ReadFile(name + ".json")
 	if err != nil {
@@ -380,12 +387,16 @@ func (w *world) run(name string, params map[string]any) (any, error) {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	if err := w.svc.Approve(ctx, name, rev.Version); err != nil {
-		w.t.Fatal(err)
+	begin := w.svc.Trial
+	if !trial {
+		if err := w.svc.Approve(ctx, name, rev.Version); err != nil {
+			w.t.Fatal(err)
+		}
+		begin = w.svc.Start
 	}
 	notify, cancel := w.svc.Subscribe()
 	defer cancel()
-	id, err := w.svc.Start(ctx, name, params)
+	id, err := begin(ctx, name, params)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -458,7 +469,9 @@ func TestApplyListings(t *testing.T) {
 	w := newWorld(t, nil)
 	const name = "apply-listings"
 	w.put(name, "template.txt", []byte("貴社の求人に応募します"))
-	w.put(name, "sent-A-101", []byte("前回の応募"))
+	if err := w.svc.SetValue(context.Background(), "applied-listings", "A-101", "前回の応募"); err != nil {
+		t.Fatal(err)
+	}
 	out := w.must(name, map[string]any{"keyword": "", "limit": 2})
 	equal(t, "output", out, map[string]any{"i": 4, "sent": 2, "errors": []any{}})
 	w.mu.Lock()
@@ -470,9 +483,33 @@ func TestApplyListings(t *testing.T) {
 		if !strings.Contains(message, "貴社の求人に応募します") || !strings.Contains(message, "勤務形態: フルリモート可") {
 			t.Errorf("%s: message = %q", id, message)
 		}
-		if sent := w.read(name, "sent-"+id); sent != message {
-			t.Errorf("sent-%s = %q, want %q", id, sent, message)
+		if sent, _ := w.svc.Values(context.Background(), "applied-listings"); !slices.ContainsFunc(sent, func(v service.Value) bool {
+			return v.Key == id && string(v.Value) == strconv.Quote(message)
+		}) {
+			t.Errorf("applied-listings に %s の応募文がありません: %v", id, sent)
 		}
+	}
+}
+
+// 試しに動かすと、ログインして読み、文章を作るところまで動き、送信も送信済みの記録もしない。
+func TestApplyListingsTrial(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, nil)
+	const name = "apply-listings"
+	w.put(name, "template.txt", []byte("貴社の求人に応募します"))
+	out, err := w.start(name, map[string]any{"keyword": "", "limit": 2}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 送ったことにして数えるが、実際には送っていない
+	equal(t, "output", out, map[string]any{"i": 3, "sent": 2, "errors": []any{}})
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.applications) != 0 {
+		t.Errorf("applied = %v", w.applications)
+	}
+	if sent, _ := w.svc.Values(context.Background(), "applied-listings"); len(sent) != 0 {
+		t.Errorf("applied-listings = %v", sent)
 	}
 }
 
@@ -541,11 +578,11 @@ func TestInvoiceInbox(t *testing.T) {
 	const name = "invoice-inbox"
 	invoices := []bill{{"株式会社サンプル", 12345, "2026-12-31"}, {"見本商店", 800, "2027-01-15"}, {"例示運輸", 1500000, "2027-02-28"}}
 	for i, b := range invoices {
-		w.put(name, fmt.Sprintf("inbox/%d.pdf", i), pdftest.Text([]string{
+		w.put(name, fmt.Sprintf("%d.pdf", i), pdftest.Text([]string{
 			"請求書", "請求元: " + b.Vendor, "合計: " + strconv.Itoa(b.Amount) + " 円", "支払期限: " + b.Due,
 		}))
 	}
-	w.put(name, "inbox/memo.txt", []byte("PDF ではない"))
+	w.put(name, "memo.txt", []byte("PDF ではない"))
 	w.must(name, nil)
 
 	got := called[bill](w, "create_bill")

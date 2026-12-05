@@ -8,13 +8,18 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/macrat/agentic-andy/internal/api"
+	"github.com/macrat/agentic-andy/internal/coordinator"
 	"github.com/macrat/agentic-andy/internal/op"
+	"github.com/macrat/agentic-andy/internal/ops/artifact"
 	"github.com/macrat/agentic-andy/internal/ops/file"
+	"github.com/macrat/agentic-andy/internal/ops/kv"
 	"github.com/macrat/agentic-andy/internal/secrets"
 	"github.com/macrat/agentic-andy/internal/service"
 )
@@ -41,18 +46,22 @@ func setup(t *testing.T) *env {
 					return nil, ctx.Err()
 				}
 			}},
+			{Name: "t.send", Effect: true, Args: []*op.Arg{{Name: "value"}}, Run: func(context.Context, *op.Call) (any, error) {
+				panic("試しに動かすときは送らない")
+			}},
 		},
 	}
 	svc, err := service.Open(service.Options{
-		Dir:     t.TempDir(),
-		Secrets: &secrets.Memory{},
-		Catalog: op.NewCatalog(file.Family, test),
-		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Dir:      t.TempDir(),
+		TempDir:  t.TempDir(),
+		Secrets:  &secrets.Memory{},
+		Families: []op.Family{file.Family, artifact.Family, kv.Family, test},
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(api.New(svc, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	srv := httptest.NewServer(api.New(svc, coordinator.New(svc, &secrets.Memory{}), slog.New(slog.NewTextHandler(io.Discard, nil))))
 	t.Cleanup(func() {
 		srv.Close()
 		svc.Close()
@@ -169,12 +178,7 @@ func TestRunLifecycle(t *testing.T) {
 	}
 
 	// 経過を購読しておく
-	req, _ := http.NewRequest("GET", e.url+"/api/runs/"+started.ID+"/events", nil)
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
+	stream := e.stream("/api/runs/" + started.ID + "/events")
 
 	close(e.gate)
 	run := e.waitState(started.ID, "done")
@@ -186,7 +190,7 @@ func TestRunLifecycle(t *testing.T) {
 	}
 
 	types := []string{}
-	for ev := range events(res.Body) {
+	for ev := range events(stream) {
 		types = append(types, ev["type"].(string))
 		if ev["state"] == "done" {
 			break
@@ -194,6 +198,14 @@ func TestRunLifecycle(t *testing.T) {
 	}
 	if got := strings.Join(types, ","); got != "state,start,done,start,done,start,done,state" {
 		t.Errorf("events = %s", got)
+	}
+
+	var runs []map[string]any
+	if e.do("GET", "/api/runs?task=demo", "", &runs); len(runs) != 1 {
+		t.Errorf("runs of demo = %v", runs)
+	}
+	if e.do("GET", "/api/runs?task=other", "", &runs); len(runs) != 0 {
+		t.Errorf("runs of other = %v", runs)
 	}
 }
 
@@ -224,14 +236,10 @@ func TestAllEventsStreamsNewEventsOfEveryRun(t *testing.T) {
 	e.waitState(first.ID, "done")
 
 	// 購読する前の経過は送らない
-	res, err := http.Get(e.url + "/api/events")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
+	stream := e.stream("/api/events")
 	var second struct{ ID string }
 	e.do("POST", "/api/tasks/demo/runs", `{"params":{"n":2}}`, &second)
-	for ev := range events(res.Body) {
+	for ev := range events(stream) {
 		if ev["run"] != second.ID || ev["task"] != "demo" {
 			t.Fatalf("event = %v", ev)
 		}
@@ -245,20 +253,27 @@ func TestAllEventsStreamsNewEventsOfEveryRun(t *testing.T) {
 func TestTaskManagement(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
-	e.approve(`{"trigger": {"schedule": "0 8 * * *", "args": {"n": 1}}, "scenario": ` + scenarioJSON + `}`)
-
 	type task struct {
-		Name    string
-		Enabled bool
-		Pending bool
-		Next    *time.Time
-		Trigger map[string]any
-		Current *struct{ Version string }
-		Draft   *struct{ Version string }
+		Name     string
+		Approved bool
+		Enabled  bool
+		Pending  bool
+		Next     *time.Time
+		Trigger  map[string]any
+		Current  *struct{ Version string }
+		Draft    *struct{ Version string }
 	}
+	// 承認を待つ新しいタスクは、承認済みの版がない
 	var list []task
+	e.do("PUT", "/api/tasks/demo/draft", taskJSON, nil)
 	e.do("GET", "/api/tasks", "", &list)
-	if len(list) != 1 || !list[0].Enabled || list[0].Pending || list[0].Next == nil || list[0].Trigger["schedule"] != "0 8 * * *" {
+	if len(list) != 1 || list[0].Approved || !list[0].Pending {
+		t.Fatalf("new = %+v", list)
+	}
+
+	e.approve(`{"trigger": {"schedule": "0 8 * * *", "args": {"n": 1}}, "scenario": ` + scenarioJSON + `}`)
+	e.do("GET", "/api/tasks", "", &list)
+	if len(list) != 1 || !list[0].Approved || !list[0].Enabled || list[0].Pending || list[0].Next == nil || list[0].Trigger["schedule"] != "0 8 * * *" {
 		t.Fatalf("tasks = %+v", list)
 	}
 
@@ -367,6 +382,30 @@ func TestSettings(t *testing.T) {
 	}
 }
 
+func TestSecretsListNamesOnly(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	e.do("PUT", "/api/secrets", `{"origin":"https://B.example.com/login","name":"password","value":"x"}`, nil)
+	e.do("PUT", "/api/secrets", `{"origin":"https://a.example.com","name":"user","value":"y"}`, nil)
+	e.do("PUT", "/api/secrets", `{"origin":"https://a.example.com","name":"user","value":"z"}`, nil)
+	var got []map[string]any
+	e.do("GET", "/api/secrets", "", &got)
+	want := []map[string]any{
+		{"origin": "https://a.example.com", "name": "user"},
+		{"origin": "https://b.example.com", "name": "password"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("secrets = %v", got)
+	}
+	if code := e.do("DELETE", "/api/secrets", `{"origin":"https://a.example.com","name":"user"}`, nil); code != 204 {
+		t.Errorf("delete: %d", code)
+	}
+	e.do("GET", "/api/secrets", "", &got)
+	if !reflect.DeepEqual(got, want[1:]) {
+		t.Errorf("after delete = %v", got)
+	}
+}
+
 func TestGuard(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
@@ -382,4 +421,197 @@ func TestGuard(t *testing.T) {
 	if code := e.do("GET", "/api/nothing", "", nil); code != 404 {
 		t.Errorf("unknown: %d", code)
 	}
+}
+
+func TestArtifacts(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	e.approve(`{"scenario": {"steps": [
+		{"id": "pdf", "op": "file.write", "args": {"path": "out/a.pdf", "content": "%PDF-1.4"}},
+		{"id": "html", "op": "file.write", "args": {"path": "page.html", "content": "<script>alert(1)</script>"}},
+		{"id": "a", "op": "artifact.save", "args": {"path": "out/a.pdf", "name": "請求書.pdf"}},
+		{"id": "b", "op": "artifact.save", "args": {"path": "page.html"}}
+	]}}`)
+	var started struct{ ID string }
+	e.do("POST", "/api/tasks/demo/runs", "", &started)
+	run := e.waitState(started.ID, "done")
+	if got := run["artifacts"].([]any); len(got) != 2 {
+		t.Fatalf("artifacts = %v", got)
+	}
+
+	var list []map[string]any
+	if code := e.do("GET", "/api/artifacts?task=demo", "", &list); code != 200 || len(list) != 2 {
+		t.Fatalf("list: %d %v", code, list)
+	}
+	for _, a := range list {
+		created, _ := time.Parse(time.RFC3339Nano, a["createdAt"].(string))
+		expires, _ := time.Parse(time.RFC3339Nano, a["expiresAt"].(string))
+		if a["run"] != started.ID || expires.Sub(created) < 364*24*time.Hour {
+			t.Errorf("artifact = %v", a)
+		}
+	}
+
+	get := func(path string) *http.Response {
+		t.Helper()
+		res, err := http.Get(e.url + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res
+	}
+	pdf := "/api/runs/" + started.ID + "/artifacts/" + url.PathEscape("請求書.pdf")
+	if res := get(pdf); res.StatusCode != 200 || res.Header.Get("Content-Type") != "application/pdf" ||
+		!strings.HasPrefix(res.Header.Get("Content-Disposition"), "inline") {
+		t.Errorf("pdf: %d %v", res.StatusCode, res.Header)
+	}
+	if res := get(pdf + "?download=1"); !strings.HasPrefix(res.Header.Get("Content-Disposition"), "attachment") {
+		t.Errorf("download: %v", res.Header)
+	}
+	// 外から来うる HTML は、API と同じオリジンで開かせない
+	if res := get("/api/runs/" + started.ID + "/artifacts/page.html"); !strings.HasPrefix(res.Header.Get("Content-Disposition"), "attachment") {
+		t.Errorf("html: %v", res.Header)
+	}
+
+	if code := e.do("DELETE", "/api/runs/"+started.ID+"/artifacts/page.html", "", nil); code != 204 {
+		t.Errorf("delete: %d", code)
+	}
+	if res := get("/api/runs/" + started.ID + "/artifacts/page.html"); res.StatusCode != 404 {
+		t.Errorf("deleted: %d", res.StatusCode)
+	}
+	// 外から渡すファイルは、タスクのアーティファクトとして置く
+	var put map[string]any
+	if code := e.do("PUT", "/api/tasks/demo/artifacts/in.csv", `{"content":"YSxi"}`, &put); code != 200 || put["task"] != "demo" || put["size"] != 3.0 {
+		t.Errorf("put: %d %v", code, put)
+	}
+	if code := e.do("PUT", "/api/tasks/demo/artifacts/a%5Cb", `{"content":"YSxi"}`, nil); code != 400 {
+		t.Errorf("put a\\b: %d", code)
+	}
+	// 実行を消してもアーティファクトは残る
+	if code := e.do("DELETE", "/api/runs/"+started.ID, "", nil); code != 204 {
+		t.Errorf("delete run: %d", code)
+	}
+	if code := e.do("GET", "/api/runs/"+started.ID, "", nil); code != 404 {
+		t.Errorf("deleted run: %d", code)
+	}
+	if res := get(pdf); res.StatusCode != 200 {
+		t.Errorf("artifact after the run is deleted: %d", res.StatusCode)
+	}
+}
+
+// 共有する値は、実行やタスクをまたいで引き継げる。
+func TestValues(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	e.approve(`{"scenario": {"steps": [
+		{"id": "prev", "op": "kv.get", "args": {"store": "counter", "key": "n"}},
+		{"id": "next", "op": "kv.set", "args": {"store": "counter", "key": "n", "value": {"$add": [{"$if": [{"$eq": [{"$ref": "prev"}, null]}, 0, {"$ref": "prev"}]}, 1]}}}
+	], "output": {"$ref": "prev"}}}`)
+	for _, want := range []any{nil, 1.0} {
+		var started struct{ ID string }
+		e.do("POST", "/api/tasks/demo/runs", "", &started)
+		if run := e.waitState(started.ID, "done"); run["output"] != want {
+			t.Errorf("output = %v, want %v", run["output"], want)
+		}
+	}
+	if code := e.do("PUT", "/api/kv/counter/m", `{"value":{"a":1}}`, nil); code != 204 {
+		t.Errorf("put: %d", code)
+	}
+	var list []map[string]any
+	if e.do("GET", "/api/kv?store=counter", "", &list); len(list) != 2 || list[1]["key"] != "n" || list[1]["value"] != 2.0 {
+		t.Errorf("list = %v", list)
+	}
+	if code := e.do("DELETE", "/api/kv/counter/n", "", nil); code != 204 {
+		t.Errorf("delete: %d", code)
+	}
+	if e.do("GET", "/api/kv", "", &list); len(list) != 1 {
+		t.Errorf("after delete = %v", list)
+	}
+}
+
+func TestChat(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	var messages []any
+	if code := e.do("GET", "/api/chat", "", &messages); code != 200 || len(messages) != 0 {
+		t.Errorf("GET /api/chat = %d %v", code, messages)
+	}
+	var errs errorsBody
+	if code := e.do("POST", "/api/chat", `{"text":""}`, &errs); code != 400 || errs.Errors[0].Path != "/text" {
+		t.Errorf("POST /api/chat = %d %+v", code, errs)
+	}
+}
+
+func TestTrialRunsDraftWithoutSending(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	task := `{"trigger": {"schedule": "0 9 * * *", "args": {"n": 1}}, "scenario": {
+		"params": {"n": {"type": "integer"}},
+		"steps": [{"id": "send", "op": "t.send", "args": {"value": {"$ref": "n"}}}],
+		"output": {"$ref": "n"}
+	}}`
+	if code := e.do("PUT", "/api/tasks/demo/draft", task, nil); code != 200 {
+		t.Fatalf("draft: %d", code)
+	}
+	if code := e.do("POST", "/api/tasks/demo/runs", `{}`, nil); code != 404 {
+		t.Errorf("start unapproved: %d", code)
+	}
+	var started struct{ ID string }
+	if code := e.do("POST", "/api/tasks/demo/runs", `{"trial":true}`, &started); code != 200 {
+		t.Fatalf("trial: %d", code)
+	}
+	run := e.waitState(started.ID, "done")
+	if run["trial"] != true || run["output"] != 1.0 {
+		t.Errorf("run = %v", run)
+	}
+	var evs []map[string]any
+	for ev := range events(e.stream("/api/runs/" + started.ID + "/events")) {
+		evs = append(evs, ev)
+		if ev["state"] == "done" {
+			break
+		}
+	}
+	if len(evs) < 2 || evs[1]["type"] != "skip" || evs[1]["path"] != "/steps/0" {
+		t.Errorf("events = %v", evs)
+	}
+	var tasks []map[string]any
+	if e.do("GET", "/api/tasks", "", &tasks); len(tasks) != 1 || tasks[0]["last"] != nil {
+		t.Errorf("trial runs are not the last run of the task: %v", tasks)
+	}
+}
+
+func TestSchedulerPause(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	var got struct{ Paused bool }
+	if e.do("GET", "/api/scheduler", "", &got); got.Paused {
+		t.Fatal("paused at first")
+	}
+	if code := e.do("PUT", "/api/scheduler", `{}`, nil); code != 400 {
+		t.Errorf("empty body: %d", code)
+	}
+	stream := bufio.NewScanner(e.stream("/api/events"))
+	if code := e.do("PUT", "/api/scheduler", `{"paused":true}`, nil); code != 204 {
+		t.Fatalf("pause: %d", code)
+	}
+	if e.do("GET", "/api/scheduler", "", &got); !got.Paused {
+		t.Error("not paused")
+	}
+	// 画面にも知らせる
+	for want := range strings.SplitSeq("event: scheduler\ndata: {\"paused\":true}", "\n") {
+		if !stream.Scan() || stream.Text() != want {
+			t.Fatalf("stream = %q, want %q", stream.Text(), want)
+		}
+	}
+}
+
+// stream は path の Server-Sent Events の本文を返す。テストの終わりに閉じる。
+func (e *env) stream(path string) io.Reader {
+	e.t.Helper()
+	res, err := http.Get(e.url + path)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(func() { res.Body.Close() })
+	return res.Body
 }

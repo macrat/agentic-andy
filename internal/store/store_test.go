@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func open(t *testing.T) (*Store, string) {
@@ -107,5 +108,71 @@ func TestRunsPersist(t *testing.T) {
 	}
 	if running, _ := s.Runs(ctx, RunFilter{States: []State{Running}}); len(running) != 0 {
 		t.Errorf("running runs = %v", running)
+	}
+}
+
+func TestDeleteRun(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _ := open(t)
+	for _, id := range []string{"old", "busy"} {
+		if err := s.CreateRun(ctx, Run{ID: id, Task: "a", Body: json.RawMessage(`{}`), Params: json.RawMessage(`{}`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j, _ := s.OpenJournal(ctx, "old")
+	if err := j.Put("k", json.RawMessage(`1`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddEvent(ctx, "old", json.RawMessage(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Transition(ctx, "old", []State{Running}, Done, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if ids, err := s.StoppedBefore(ctx, time.Now().Add(-time.Hour)); err != nil || len(ids) != 0 {
+		t.Errorf("stopped an hour ago = %v, %v", ids, err)
+	}
+	ids, err := s.StoppedBefore(ctx, time.Now().Add(time.Hour))
+	if err != nil || len(ids) != 1 || ids[0] != "old" {
+		t.Fatalf("stopped before an hour later = %v, %v", ids, err)
+	}
+	if err := s.DeleteRun(ctx, "busy"); !errors.Is(err, ErrState) {
+		t.Errorf("delete running: %v", err)
+	}
+	if err := s.DeleteRun(ctx, "none"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("delete missing: %v", err)
+	}
+	if err := s.DeleteRun(ctx, "old"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Run(ctx, "old"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("run remains: %v", err)
+	}
+	if j, _ := s.OpenJournal(ctx, "old"); len(j.Entries()) != 0 {
+		t.Errorf("journal remains: %v", j.Entries())
+	}
+	if events, _ := s.Events(ctx, "old", 0); len(events) != 0 {
+		t.Errorf("events remain: %v", events)
+	}
+}
+
+func TestChat(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, path := open(t)
+	if err := s.AddChat(ctx, json.RawMessage(`{"n":1}`), json.RawMessage(`{"n":2}`)); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got, err := s.Chat(ctx)
+	if err != nil || len(got) != 2 || string(got[0]) != `{"n":1}` || string(got[1]) != `{"n":2}` {
+		t.Errorf("Chat = %s, %v", got, err)
 	}
 }

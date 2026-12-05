@@ -1,42 +1,37 @@
 name: CI
 
-# 手元(Linux)で確かめられることは push 前のフック(.githooks/pre-push)が確かめる。
-# CI は手元で動かせない Windows と macOS で、テストと、実行ファイルだけを置いて起動する確認をする。
-# プライベートリポジトリの Actions は月の無料枠(金額)を使い切ると止まるので、走る回数を絞る。
-# - 下書き(draft)の PR では走らない。作業を終えて ready にしたときと、その後の push で走る。
-# - pull_request は PR を main に取り込んだ結果を試すので、競合がなければ main を取り込む必要はない。
-# - 同じ PR の古い実行は新しい push で打ち切る。
-# - main では依存(go.sum)が変わったときだけ走り、PR が使えるキャッシュを作る(PR は main のキャッシュを読める)。
 on:
-  pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
-    paths-ignore: ["**.md", ".claude/**", ".githooks/**"]
   push:
     branches: [main]
-    paths: [go.sum, ".github/workflows/ci.yml"]
+    paths-ignore: ["**.md"]
+  pull_request:
+    paths-ignore: ["**.md"]
   workflow_dispatch:
 
+# 同じ PR(と main)の古い実行は、新しい push で打ち切る。結果は最新のものにしか意味がない。
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # OS ごとに 1 ジョブで、テスト・ビルド・実行ファイルの起動確認までを続けて行う。
+  # ジョブを分けると、チェックアウト・Go と Node の準備・キャッシュの展開を何度も繰り返すことになる。
   test:
-    if: ${{ !github.event.pull_request.draft }}
     strategy:
+      fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: false
-      # setup-go のキャッシュは鍵が go.sum だけで、一度保存すると中身が更新されない。
-      # 鍵に実行ごとのコミットを含めて毎回保存し、前方一致で一番新しいものを読む。
-      # PDFium の WebAssembly を機械語にした結果(なければテストのたびに数十秒かかる)も一緒に置く。
+      # setup-go のキャッシュは鍵が go.sum だけで、一度保存すると依存を変えるまで中身が更新されず、
+      # このリポジトリ自身のパッケージを毎回コンパイルし直していた。鍵にコミットを含めて毎回保存し、
+      # 前方一致で一番新しいものを読む。PDFium の WebAssembly を機械語にした結果も一緒に置く。
       - shell: bash
         run: |
           echo "GOCACHE=$RUNNER_TEMP/go-build" >> "$GITHUB_ENV"
@@ -46,33 +41,63 @@ jobs:
           path: |
             ${{ runner.temp }}/go-build
             ${{ runner.temp }}/go-mod
+            ~/.cache/agentic-andy/wazero
             ~/Library/Caches/agentic-andy/wazero
             ~/AppData/Local/agentic-andy/wazero
           key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: |
             go-${{ runner.os }}-${{ hashFiles('go.sum') }}-
             go-${{ runner.os }}-
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+
+      # OS によらない確認は Linux で 1 回だけ行う。
+      - if: runner.os == 'Linux'
+        run: test -z "$(gofmt -l .)"
+      - if: runner.os == 'Linux'
+        run: go generate ./cmd/andy && git diff --exit-code
+      - if: runner.os == 'Linux'
+        run: npm run lint
+        working-directory: frontend
+      - if: runner.os == 'Linux'
+        run: npx playwright install --with-deps chromium && npm test -- --trace off
+        working-directory: frontend
+
+      # 画面は実行ファイルに埋め込むので、Go より先に作る。
+      - run: npm run build
+        working-directory: frontend
       - run: go vet ./...
-      - run: go test ./...
-      # macOS の画面は cgo が要る。Windows は cgo なしで、コンソールを出さない。
+      # Ubuntu 23.10 以降は AppArmor が非特権のユーザー名前空間を禁じ、ブラウザのテストで Chrome がサンドボックスを作れない。
+      - if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 && go test -race ./...
+      - if: runner.os != 'Linux'
+        run: go test ./...
+
+      # Windows は cgo なしで、コンソールを出さない。macOS の画面は cgo が要る。Linux は画面なし(andy serve)。
       - shell: bash
         run: |
           case "$RUNNER_OS" in
             Windows) CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -H windowsgui" -o dist/andy.exe ./cmd/andy ;;
             macOS)   CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o dist/andy ./cmd/andy ;;
+            Linux)   CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o dist/andy ./cmd/andy ;;
           esac
-      - if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v5
         with:
           name: andy-${{ runner.os }}
           path: dist/
-          retention-days: 7
+
       # 実行ファイルだけを置いてトレイに常駐させ、2 つ目の起動がすぐ終わること、
       # API でタスクを登録して動かせること、OS のキーチェーンに書けることまで確かめる。
-      - shell: bash
-        working-directory: dist
+      - if: runner.os != 'Linux'
+        shell: bash
         timeout-minutes: 5
         run: |
+          mkdir smoke && cp dist/andy* smoke/ && cd smoke
           trap 'cat andy.log' ERR
           (./andy -data ./data > andy.log 2>&1 &)
           api() { curl -sf --retry 30 --retry-delay 1 --retry-connrefused -H 'content-type: application/json' "http://localhost:7391/api$@"; }

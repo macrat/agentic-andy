@@ -1,4 +1,4 @@
-// Package store は、下書き・承認済みのタスク・実行とその記録・経過・設定を 1 つの SQLite ファイルに置く。
+// Package store は、下書き・承認済みのタスク・実行とその記録・経過・失敗の調査・設定・アーティファクトの目録・タスクをまたいで共有する値・コーディネーターとの会話を 1 つの SQLite ファイルに置く。
 // 書き込みはトランザクションで行うので、途中で止まっても壊れない。
 package store
 
@@ -73,6 +73,54 @@ var migrations = []string{
 		section TEXT PRIMARY KEY,
 		body TEXT NOT NULL
 	);`,
+	`CREATE INDEX runs_updated_at ON runs (updated_at);
+	CREATE TABLE artifacts (
+		run_id TEXT NOT NULL,
+		task TEXT NOT NULL,
+		name TEXT NOT NULL,
+		size INTEGER NOT NULL,
+		created_at TEXT NOT NULL,
+		PRIMARY KEY (run_id, name)
+	);
+	CREATE INDEX artifacts_created_at ON artifacts (created_at);
+	CREATE INDEX artifacts_task ON artifacts (task, created_at);
+	CREATE TABLE kv (
+		store TEXT NOT NULL,
+		key TEXT NOT NULL,
+		value TEXT NOT NULL,
+		updated_at TEXT NOT NULL,
+		PRIMARY KEY (store, key)
+	);`,
+	// 保管庫(OS のキーチェーン)は中身を並べられないので、登録した秘密情報のオリジンと名前をここに持つ。値は持たない。
+	`CREATE TABLE secrets (
+		origin TEXT NOT NULL,
+		name TEXT NOT NULL,
+		PRIMARY KEY (origin, name)
+	);`,
+	`CREATE TABLE chat (
+		seq INTEGER PRIMARY KEY AUTOINCREMENT,
+		body TEXT NOT NULL
+	);`,
+	`CREATE TABLE investigations (
+		run_id TEXT PRIMARY KEY REFERENCES runs (id) ON DELETE CASCADE,
+		key TEXT NOT NULL,
+		state TEXT NOT NULL,
+		evidence TEXT NOT NULL,
+		report TEXT,
+		error TEXT NOT NULL,
+		repeat_of TEXT NOT NULL,
+		created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL
+	);
+	CREATE INDEX investigations_key ON investigations (key, state);
+	CREATE INDEX investigations_state ON investigations (state);`,
+	// trial は試しに動かした実行。flags はアプリ全体の切り替え(スケジューラーの一時停止など)
+	`ALTER TABLE runs ADD COLUMN trial INTEGER NOT NULL DEFAULT 0;
+	CREATE INDEX runs_task_real ON runs (task, created_at) WHERE NOT trial;
+	CREATE TABLE flags (
+		name TEXT PRIMARY KEY,
+		value INTEGER NOT NULL
+	);`,
 }
 
 // Open は path の SQLite ファイルを開き、スキーマを最新にする。
@@ -129,7 +177,10 @@ func (s *Store) tx(ctx context.Context, f func(*sql.Tx) error) error {
 	return tx.Commit()
 }
 
-func now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+// formatTime は時刻を保存する形にする。文字列のまま大小を比べられる。
+func formatTime(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+
+func now() string { return formatTime(time.Now()) }
 
 func parseTime(s string) time.Time {
 	t, _ := time.Parse(time.RFC3339Nano, s)
@@ -283,10 +334,12 @@ func (s *Store) SetEnabled(ctx context.Context, name string, enabled bool) error
 // Run はタスクの 1 回の実行。Body と Params は始めたときのシナリオと引数の写しで、
 // タスクが書き換わっても写しのまま続ける。一覧では Body を読まない。
 type Run struct {
-	ID      string
-	Task    string
-	Body    json.RawMessage
-	Params  json.RawMessage
+	ID     string
+	Task   string
+	Body   json.RawMessage
+	Params json.RawMessage
+	// Trial なら試しに動かした実行(runner.Runner.Trial)。
+	Trial   bool
 	State   State
 	Output  json.RawMessage
 	Error   json.RawMessage
@@ -308,8 +361,8 @@ const (
 func (s *Store) CreateRun(ctx context.Context, r Run) error {
 	t := now()
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO runs (id, task, body, params, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.Task, string(r.Body), string(r.Params), string(Running), t, t)
+		`INSERT INTO runs (id, task, body, params, trial, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.Task, string(r.Body), string(r.Params), r.Trial, string(Running), t, t)
 	return err
 }
 
@@ -346,7 +399,7 @@ func scanRun(row interface{ Scan(...any) error }) (Run, error) {
 	var r Run
 	var body, params, state, created, updated string
 	var output, runErr sql.NullString
-	if err := row.Scan(&r.ID, &r.Task, &body, &params, &state, &output, &runErr, &created, &updated); err != nil {
+	if err := row.Scan(&r.ID, &r.Task, &body, &params, &r.Trial, &state, &output, &runErr, &created, &updated); err != nil {
 		return r, err
 	}
 	r.Params, r.State = json.RawMessage(params), State(state)
@@ -366,7 +419,7 @@ func scanRun(row interface{ Scan(...any) error }) (Run, error) {
 // Run は実行を返す。
 func (s *Store) Run(ctx context.Context, id string) (Run, error) {
 	r, err := scanRun(s.db.QueryRowContext(ctx,
-		`SELECT id, task, body, params, state, output, error, created_at, updated_at FROM runs WHERE id = ?`, id))
+		`SELECT id, task, body, params, trial, state, output, error, created_at, updated_at FROM runs WHERE id = ?`, id))
 	return r, notFound(err)
 }
 
@@ -383,7 +436,7 @@ type RunFilter struct {
 	Task string
 	// States が空でなければ、その状態の実行だけ。
 	States []State
-	// LatestPerTask なら、タスクごとに最新の実行だけ。
+	// LatestPerTask なら、タスクごとに最新の実行だけ。試しに動かした実行は数えない。
 	LatestPerTask bool
 }
 
@@ -401,9 +454,10 @@ func (s *Store) Runs(ctx context.Context, f RunFilter) ([]Run, error) {
 		}
 	}
 	if f.LatestPerTask {
-		where = append(where, `created_at = (SELECT MAX(created_at) FROM runs AS r WHERE r.task = runs.task)`)
+		where = append(where, `NOT trial`,
+			`created_at = (SELECT MAX(created_at) FROM runs AS r WHERE r.task = runs.task AND NOT r.trial)`)
 	}
-	query := `SELECT id, task, '', params, state, output, error, created_at, updated_at FROM runs`
+	query := `SELECT id, task, '', params, trial, state, output, error, created_at, updated_at FROM runs`
 	if len(where) > 0 {
 		query += ` WHERE ` + strings.Join(where, " AND ")
 	}
@@ -421,6 +475,40 @@ func (s *Store) Runs(ctx context.Context, f RunFilter) ([]Run, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// DeleteRun は止まっている実行を、その記録と経過ごと消す。動いていれば ErrState を返す。
+func (s *Store) DeleteRun(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM runs WHERE id = ? AND state != ?`, id, string(Running))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		return nil
+	}
+	if _, err := s.RunState(ctx, id); err != nil {
+		return err
+	}
+	return ErrState
+}
+
+// StoppedBefore は、止まっていて、最後に状態が変わったのが before より前の実行の ID を返す。
+func (s *Store) StoppedBefore(ctx context.Context, before time.Time) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM runs WHERE state != ? AND updated_at < ?`,
+		string(Running), formatTime(before))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // Journal は実行の記録。開いたときにすべて読み、読むのはメモリから、書くのは保存先とメモリの両方に行う。
@@ -530,4 +618,213 @@ func (s *Store) PutSettings(ctx context.Context, settings map[string]json.RawMes
 		}
 		return nil
 	})
+}
+
+// Artifact はアーティファクトの目録の 1 件。実行より長く残るので、実行が消えても残る。
+type Artifact struct {
+	Run     string
+	Task    string
+	Name    string
+	Size    int64
+	Created time.Time
+}
+
+// PutArtifact はアーティファクトを目録に載せる。同じ実行の同じ名前は置き換える。
+func (s *Store) PutArtifact(ctx context.Context, a Artifact) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO artifacts (run_id, task, name, size, created_at) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (run_id, name) DO UPDATE SET size = excluded.size, created_at = excluded.created_at`,
+		a.Run, a.Task, a.Name, a.Size, now())
+	return err
+}
+
+// DeleteArtifact はアーティファクトを目録から外す。なければ ErrNotFound。
+func (s *Store) DeleteArtifact(ctx context.Context, run, name string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM artifacts WHERE run_id = ? AND name = ?`, run, name)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ArtifactFilter はアーティファクトの一覧の絞り込み。空の項目では絞らない。
+type ArtifactFilter struct {
+	Run  string
+	Task string
+	Name string
+	// Before が零でなければ、それより前に作ったものだけ。
+	Before time.Time
+}
+
+// Artifacts はアーティファクトを新しい順に返す。
+func (s *Store) Artifacts(ctx context.Context, f ArtifactFilter) ([]Artifact, error) {
+	// 索引を使えるよう、絞り込む項目だけを条件にする
+	where, args := []string{"1"}, []any{}
+	for _, c := range []struct {
+		cond string
+		v    string
+	}{{"run_id = ?", f.Run}, {"task = ?", f.Task}, {"name = ?", f.Name}} {
+		if c.v != "" {
+			where, args = append(where, c.cond), append(args, c.v)
+		}
+	}
+	if !f.Before.IsZero() {
+		where, args = append(where, "created_at < ?"), append(args, formatTime(f.Before))
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT run_id, task, name, size, created_at FROM artifacts WHERE `+
+		strings.Join(where, " AND ")+` ORDER BY created_at DESC, name`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Artifact{}
+	for rows.Next() {
+		var a Artifact
+		var t string
+		if err := rows.Scan(&a.Run, &a.Task, &a.Name, &a.Size, &t); err != nil {
+			return nil, err
+		}
+		a.Created = parseTime(t)
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// Entry は、タスクや実行をまたいで共有する値の 1 件。Store はシナリオで名前を書く値の置き場。
+type Entry struct {
+	Store   string
+	Key     string
+	Value   json.RawMessage
+	Updated time.Time
+}
+
+// GetValue は値を返す。なければ ok が false。
+func (s *Store) GetValue(ctx context.Context, store, key string) (value json.RawMessage, ok bool, err error) {
+	var v string
+	err = s.db.QueryRowContext(ctx, `SELECT value FROM kv WHERE store = ? AND key = ?`, store, key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	return json.RawMessage(v), err == nil, err
+}
+
+// SetValue は値を置く。同じものは置き換える。
+func (s *Store) SetValue(ctx context.Context, store, key string, value json.RawMessage) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO kv (store, key, value, updated_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT (store, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		store, key, string(value), now())
+	return err
+}
+
+// DeleteValue は値を消す。なくてもよい。
+func (s *Store) DeleteValue(ctx context.Context, store, key string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM kv WHERE store = ? AND key = ?`, store, key)
+	return err
+}
+
+// Values は値を置き場とキーの順に返す。store が空でなければ、その置き場だけ。
+func (s *Store) Values(ctx context.Context, store string) ([]Entry, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT store, key, value, updated_at FROM kv WHERE ?1 = '' OR store = ?1 ORDER BY store, key`, store)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Entry{}
+	for rows.Next() {
+		var e Entry
+		var v, t string
+		if err := rows.Scan(&e.Store, &e.Key, &v, &t); err != nil {
+			return nil, err
+		}
+		e.Value, e.Updated = json.RawMessage(v), parseTime(t)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// SecretName は登録した秘密情報のオリジンと名前。値は持たない。
+type SecretName struct {
+	Origin string `json:"origin"`
+	Name   string `json:"name"`
+}
+
+// SecretNames は登録した秘密情報をオリジンと名前の順に返す。
+func (s *Store) SecretNames(ctx context.Context) ([]SecretName, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT origin, name FROM secrets ORDER BY origin, name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []SecretName{}
+	for rows.Next() {
+		var n SecretName
+		if err := rows.Scan(&n.Origin, &n.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// AddSecretName は秘密情報を登録したことを置く。
+func (s *Store) AddSecretName(ctx context.Context, n SecretName) error {
+	_, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO secrets (origin, name) VALUES (?, ?)`, n.Origin, n.Name)
+	return err
+}
+
+// DeleteSecretName は秘密情報を登録したことを消す。
+func (s *Store) DeleteSecretName(ctx context.Context, n SecretName) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM secrets WHERE origin = ? AND name = ?`, n.Origin, n.Name)
+	return err
+}
+
+// Chat はコーディネーターとの会話の発言を古い順に返す。
+func (s *Store) Chat(ctx context.Context) ([]json.RawMessage, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT body FROM chat ORDER BY seq`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []json.RawMessage{}
+	for rows.Next() {
+		var body string
+		if err := rows.Scan(&body); err != nil {
+			return nil, err
+		}
+		out = append(out, json.RawMessage(body))
+	}
+	return out, rows.Err()
+}
+
+// AddChat は会話に発言を順に足す。すべて足すか、何も足さない。
+func (s *Store) AddChat(ctx context.Context, bodies ...json.RawMessage) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		for _, b := range bodies {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO chat (body) VALUES (?)`, string(b)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Flag はアプリ全体の切り替えが入っているか。置いていなければ false。
+func (s *Store) Flag(ctx context.Context, name string) (bool, error) {
+	var v bool
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM flags WHERE name = ?`, name).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return v, err
+}
+
+// SetFlag はアプリ全体の切り替えを置く。
+func (s *Store) SetFlag(ctx context.Context, name string, value bool) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO flags (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value`, name, value)
+	return err
 }

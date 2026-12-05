@@ -40,6 +40,13 @@ func site(t *testing.T) (base, outside string, outsideHits *atomic.Int32) {
 			fmt.Fprintf(w, "<!doctype html><title>t</title><body>%s</body>", body)
 		}
 		switch r.URL.Path {
+		case "/storage":
+			// 前に開いたときの localStorage の値を出し、次のために書く。
+			html(`<h1></h1><script>
+				document.querySelector("h1").textContent = localStorage.getItem("k") ?? "none";
+				localStorage.setItem("k", "kept");
+			</script>`)
+			return
 		case "/login":
 			html(`<form method="post" action="/session">
 				<input name="id"><input name="pw" type="password"><button>login</button>
@@ -251,6 +258,26 @@ func TestResume(t *testing.T) {
 	}
 }
 
+// ロケールが UTF-8 でなく、データフォルダのパスに ASCII 以外の文字があっても(日本語のユーザー名など)、
+// プロファイルに残した localStorage を開き直したときに読める。
+func TestResumeKeepsStorageInNonASCIIPath(t *testing.T) {
+	t.Setenv("LC_ALL", "C")
+	base, _, _ := site(t)
+	state := filepath.Join(t.TempDir(), "状態")
+	first := newHarness(t, base, t.TempDir(), state, nil)
+	first.must("browser.open", map[string]any{"url": base + "/storage"})
+	if got := first.must("browser.read", map[string]any{"selector": "h1"}); got != "none" {
+		t.Errorf("first h1 = %v", got)
+	}
+	if err := first.env.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again := newHarness(t, base, t.TempDir(), state, nil)
+	if got := again.must("browser.read", map[string]any{"selector": "h1"}); got != "kept" {
+		t.Errorf("h1 after resume = %v", got)
+	}
+}
+
 func TestWaitsUntilActionable(t *testing.T) {
 	t.Parallel()
 	base, _, _ := site(t)
@@ -344,5 +371,46 @@ func TestStaysInsideOrigins(t *testing.T) {
 	h.must("browser.click", map[string]any{"selector": "#empty"})
 	if got := h.must("browser.read", map[string]any{"selector": "#hash"}); got != "hash" {
 		t.Errorf("after clicks = %v", got)
+	}
+}
+
+func TestInspectWritesCleanedPage(t *testing.T) {
+	t.Parallel()
+	base, _, _ := site(t)
+	store := &secrets.Memory{}
+	store.Set(context.Background(), base, "pw", "secret-pw")
+	h := newHarness(t, base, t.TempDir(), t.TempDir(), store)
+	h.must("browser.open", map[string]any{"url": base + "/disguised"})
+	h.must("browser.click", map[string]any{"selector": "nothing-here, button", "fill": fill(
+		"[name=pw]", expr.Secret{Name: "pw"},
+	)})
+	pages := h.env.Inspect(context.Background())
+	page := pages["browser"]
+	for _, want := range []string{"URL: " + base + "/disguised", "<title>t</title>", `<input name="pw" type="password"/>`, "<button>login</button>"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("missing %q in\n%s", want, page)
+		}
+	}
+	for _, unwanted := range []string{"<script", "defineProperty", "secret-pw"} {
+		if strings.Contains(page, unwanted) {
+			t.Errorf("unexpected %q in\n%s", unwanted, page)
+		}
+	}
+}
+
+func TestCleanHTML(t *testing.T) {
+	t.Parallel()
+	got, err := cleanHTML(`<!doctype html><html><head><title>T</title><style>p{}</style><meta charset=utf-8></head>
+		<body>  <!-- c -->
+		<p   style="color:red" onclick="x()" class="a">  hello
+		  world </p><svg><path d="M0"/></svg><img src="data:` + strings.Repeat("あ", 300) + `">
+		<input type=PASSWORD value=leak><script>1</script></body></html>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `<html><head><title>T</title></head> <body><p class="a"> hello world </p><svg></svg><img src="data:` +
+		strings.Repeat("あ", 195) + `…"/> <input type="PASSWORD"/></body></html>`
+	if got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 }

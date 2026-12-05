@@ -1,5 +1,6 @@
 // Package file はシナリオの作業フォルダの中のファイルを読み書きする操作。
 // 作業フォルダの外(`..` やシンボリックリンクで抜ける先を含む)には触れない。
+// 作業フォルダは実行ごとに一時ファイルのフォルダにでき、実行が終わると消える。残すファイルは artifact.save で保存する。
 package file
 
 import (
@@ -24,8 +25,9 @@ var str = op.NonEmptyString
 var Family = op.Family{
 	Specs: []*op.Spec{
 		{
-			Name:   "file.read",
-			Output: "ファイルの内容",
+			Name:      "file.read",
+			Traceless: true,
+			Output:    "ファイルの内容",
 			Args: []*op.Arg{
 				{Name: "path", Schema: str, Description: "作業フォルダからのパス"},
 				{Name: "format", Kind: op.Literal, Optional: true,
@@ -35,9 +37,10 @@ var Family = op.Family{
 			Run: read,
 		},
 		{
-			Name:   "file.write",
-			Output: "null",
-			Effect: true,
+			Name:      "file.write",
+			Traceless: true,
+			Output:    "null",
+			Effect:    true,
 			Args: []*op.Arg{
 				{Name: "path", Schema: str, Description: "作業フォルダからのパス。フォルダがなければ作る"},
 				{Name: "content", Description: "文字列はそのまま、それ以外は JSON にして書く"},
@@ -46,18 +49,20 @@ var Family = op.Family{
 			Run: write,
 		},
 		{
-			Name:   "file.list",
-			Output: "一致したファイルのパス(区切りは /)の配列",
+			Name:      "file.list",
+			Traceless: true,
+			Output:    "一致したファイルのパス(区切りは /)の配列",
 			Args: []*op.Arg{
 				{Name: "pattern", Schema: str, Description: "作業フォルダからの glob。** で下の階層まで探す"},
 			},
 			Run: list,
 		},
 		{
-			Name:   "file.exists",
-			Output: "true か false",
-			Args:   []*op.Arg{{Name: "path", Schema: str}},
-			Run:    exists,
+			Name:      "file.exists",
+			Traceless: true,
+			Output:    "true か false",
+			Args:      []*op.Arg{{Name: "path", Schema: str}},
+			Run:       exists,
 		},
 	},
 }

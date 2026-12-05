@@ -29,10 +29,11 @@ import (
 var Family = op.Family{
 	Specs: []*op.Spec{
 		{
-			Name:   "pdf.text",
-			Output: "ページごとの文字列の配列。画像だけのページは空になる",
-			Args:   []*op.Arg{{Name: "path", Schema: op.NonEmptyString, Description: "作業フォルダからのパス"}},
-			Run:    text,
+			Name:      "pdf.text",
+			Traceless: true,
+			Output:    "ページごとの文字列の配列。画像だけのページは空になる",
+			Args:      []*op.Arg{{Name: "path", Schema: op.NonEmptyString, Description: "作業フォルダからのパス"}},
+			Run:       text,
 		},
 	},
 }
