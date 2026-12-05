@@ -12,7 +12,14 @@ import {
   useTasks,
   when,
 } from "./queries.ts";
-import { EnabledToggle, Failure, Header, Icon, RunLink } from "./ui.tsx";
+import {
+  EnabledToggle,
+  Failure,
+  Header,
+  Icon,
+  PauseToggle,
+  RunLink,
+} from "./ui.tsx";
 
 /**
  * タスクを JSON のファイルから読み込む。ファイル名がタスクの名前になり、下書きとして置くので、
@@ -131,6 +138,7 @@ export function TaskList() {
   return (
     <>
       <Header icon="checklist" title="タスク">
+        <PauseToggle />
         <Import />
       </Header>
       <div className="scroll">

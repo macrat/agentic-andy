@@ -49,6 +49,20 @@ export const useSettingsSchema = () =>
     queryFn: () => api<Schema>("/settings/schema"),
     staleTime: Infinity,
   });
+/** 定期起動の一時停止。トレイからも切り替わるので、画面に戻るたびに読み直す。 */
+export const useScheduler = () =>
+  useQuery({
+    queryKey: ["scheduler"],
+    queryFn: () => api<{ paused: boolean }>("/scheduler"),
+    staleTime: 0,
+  });
+export function useSetPaused() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (paused: boolean) => api("/scheduler", "PUT", { paused }),
+    onSettled: () => client.invalidateQueries({ queryKey: ["scheduler"] }),
+  });
+}
 export const useSettings = () =>
   useQuery({
     queryKey: ["settings"],

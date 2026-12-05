@@ -97,6 +97,12 @@ var migrations = []string{
 		name TEXT NOT NULL,
 		PRIMARY KEY (origin, name)
 	);`,
+	// trial は試しに動かした実行。flags はアプリ全体の切り替え(スケジューラーの一時停止など)
+	`ALTER TABLE runs ADD COLUMN trial INTEGER NOT NULL DEFAULT 0;
+	CREATE TABLE flags (
+		name TEXT PRIMARY KEY,
+		value INTEGER NOT NULL
+	);`,
 }
 
 // Open は path の SQLite ファイルを開き、スキーマを最新にする。
@@ -310,10 +316,12 @@ func (s *Store) SetEnabled(ctx context.Context, name string, enabled bool) error
 // Run はタスクの 1 回の実行。Body と Params は始めたときのシナリオと引数の写しで、
 // タスクが書き換わっても写しのまま続ける。一覧では Body を読まない。
 type Run struct {
-	ID      string
-	Task    string
-	Body    json.RawMessage
-	Params  json.RawMessage
+	ID     string
+	Task   string
+	Body   json.RawMessage
+	Params json.RawMessage
+	// Trial なら試しに動かした実行で、外へ送る操作は動かさない。
+	Trial   bool
 	State   State
 	Output  json.RawMessage
 	Error   json.RawMessage
@@ -335,8 +343,8 @@ const (
 func (s *Store) CreateRun(ctx context.Context, r Run) error {
 	t := now()
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO runs (id, task, body, params, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.Task, string(r.Body), string(r.Params), string(Running), t, t)
+		`INSERT INTO runs (id, task, body, params, trial, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.Task, string(r.Body), string(r.Params), r.Trial, string(Running), t, t)
 	return err
 }
 
@@ -373,7 +381,7 @@ func scanRun(row interface{ Scan(...any) error }) (Run, error) {
 	var r Run
 	var body, params, state, created, updated string
 	var output, runErr sql.NullString
-	if err := row.Scan(&r.ID, &r.Task, &body, &params, &state, &output, &runErr, &created, &updated); err != nil {
+	if err := row.Scan(&r.ID, &r.Task, &body, &params, &r.Trial, &state, &output, &runErr, &created, &updated); err != nil {
 		return r, err
 	}
 	r.Params, r.State = json.RawMessage(params), State(state)
@@ -393,7 +401,7 @@ func scanRun(row interface{ Scan(...any) error }) (Run, error) {
 // Run は実行を返す。
 func (s *Store) Run(ctx context.Context, id string) (Run, error) {
 	r, err := scanRun(s.db.QueryRowContext(ctx,
-		`SELECT id, task, body, params, state, output, error, created_at, updated_at FROM runs WHERE id = ?`, id))
+		`SELECT id, task, body, params, trial, state, output, error, created_at, updated_at FROM runs WHERE id = ?`, id))
 	return r, notFound(err)
 }
 
@@ -410,7 +418,7 @@ type RunFilter struct {
 	Task string
 	// States が空でなければ、その状態の実行だけ。
 	States []State
-	// LatestPerTask なら、タスクごとに最新の実行だけ。
+	// LatestPerTask なら、タスクごとに最新の実行だけ。試しに動かした実行は数えない。
 	LatestPerTask bool
 }
 
@@ -428,9 +436,10 @@ func (s *Store) Runs(ctx context.Context, f RunFilter) ([]Run, error) {
 		}
 	}
 	if f.LatestPerTask {
-		where = append(where, `created_at = (SELECT MAX(created_at) FROM runs AS r WHERE r.task = runs.task)`)
+		where = append(where, `NOT trial`,
+			`created_at = (SELECT MAX(created_at) FROM runs AS r WHERE r.task = runs.task AND NOT r.trial)`)
 	}
-	query := `SELECT id, task, '', params, state, output, error, created_at, updated_at FROM runs`
+	query := `SELECT id, task, '', params, trial, state, output, error, created_at, updated_at FROM runs`
 	if len(where) > 0 {
 		query += ` WHERE ` + strings.Join(where, " AND ")
 	}
@@ -752,5 +761,22 @@ func (s *Store) AddSecretName(ctx context.Context, n SecretName) error {
 // DeleteSecretName は秘密情報を登録したことを消す。
 func (s *Store) DeleteSecretName(ctx context.Context, n SecretName) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM secrets WHERE origin = ? AND name = ?`, n.Origin, n.Name)
+	return err
+}
+
+// Flag はアプリ全体の切り替えが入っているか。置いていなければ false。
+func (s *Store) Flag(ctx context.Context, name string) (bool, error) {
+	var v bool
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM flags WHERE name = ?`, name).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return v, err
+}
+
+// SetFlag はアプリ全体の切り替えを置く。
+func (s *Store) SetFlag(ctx context.Context, name string, value bool) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO flags (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value`, name, value)
 	return err
 }

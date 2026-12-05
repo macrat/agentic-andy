@@ -38,6 +38,7 @@ var Family = op.Family{
 			Output:  "null",
 			Browser: true,
 			Effect:  true,
+			Send:    true,
 			Args: []*op.Arg{
 				{Name: "selector", Schema: str, Description: "クリックする要素の CSS セレクタ。ただ 1 つの要素に一致すること"},
 				{Name: "fill", Kind: op.Fill, Optional: true, Schema: map[string]any{"type": "string"},

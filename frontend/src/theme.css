@@ -167,6 +167,7 @@ table.grid th { font-weight: 600; color: var(--vscode-descriptionForeground); }
 }
 .statusbar { --icon-size: 14px; }
 .statusbar .codicon { vertical-align: text-bottom; }
+.statusbar a { color: inherit; }
 
 .narrow { max-width: 640px; }
 .description, .empty { color: var(--vscode-descriptionForeground); }
@@ -205,6 +206,8 @@ details.scenario summary { cursor: pointer; color: var(--vscode-descriptionForeg
 .approval { border-color: var(--vscode-focusBorder); margin-bottom: 24px; }
 .approval h2 { display: flex; align-items: center; gap: 6px; font-size: 13px; margin: 0 0 8px; }
 .card > .approval { margin: 0; border: 0; padding: 0; }
+.trial { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; margin: 8px 0 0; }
+.trial .problem { margin: 0; }
 .card-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .card-row .detail { color: var(--vscode-descriptionForeground); }
 .question {

@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/robfig/cron/v3"
@@ -111,6 +112,7 @@ type Service struct {
 	runs        map[string]*active
 	jobs        map[string]cron.EntryID
 	subscribers map[chan struct{}]struct{}
+	paused      atomic.Bool
 }
 
 type active struct {
@@ -167,6 +169,12 @@ func Open(opts Options) (*Service, error) {
 		st.Close()
 		return nil, err
 	}
+	paused, err := st.Flag(ctx, pausedFlag)
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
+	s.paused.Store(paused)
 	running, err := st.Runs(ctx, store.RunFilter{States: []store.State{store.Running}})
 	if err != nil {
 		st.Close()
@@ -413,8 +421,10 @@ func (s *Service) Approve(ctx context.Context, name, version string) error {
 
 // RunSummary は実行の概要。
 type RunSummary struct {
-	ID      string          `json:"id"`
-	Task    string          `json:"task"`
+	ID   string `json:"id"`
+	Task string `json:"task"`
+	// Trial なら試しに動かした実行。
+	Trial   bool            `json:"trial,omitempty"`
 	State   store.State     `json:"state"`
 	Error   json.RawMessage `json:"error,omitempty"`
 	Created time.Time       `json:"createdAt"`
@@ -422,7 +432,7 @@ type RunSummary struct {
 }
 
 func summary(r store.Run) RunSummary {
-	return RunSummary{ID: r.ID, Task: r.Task, State: r.State, Error: r.Error, Created: r.Created, Updated: r.Updated}
+	return RunSummary{ID: r.ID, Task: r.Task, Trial: r.Trial, State: r.State, Error: r.Error, Created: r.Created, Updated: r.Updated}
 }
 
 // TaskSummary はタスクの一覧の 1 行。
@@ -573,6 +583,10 @@ func (s *Service) schedule(d store.Document) {
 	}
 	name, args := d.Name, t.Trigger.Args
 	id := s.cron.Schedule(t.Trigger.Schedule, cron.FuncJob(func() {
+		if s.paused.Load() {
+			s.log.Info("一時停止中なので定期起動しません", "task", name)
+			return
+		}
 		if _, err := s.Start(s.ctx, name, args); err != nil {
 			s.log.Error("定期起動できません", "task", name, "error", err)
 		}
@@ -591,15 +605,50 @@ func (s *Service) unschedule(name string) {
 	}
 }
 
+const pausedFlag = "scheduler.paused"
+
+// SchedulerPaused は、すべてのタスクの定期起動を一時停止しているかを返す。
+func (s *Service) SchedulerPaused() bool { return s.paused.Load() }
+
+// SetSchedulerPaused は、すべてのタスクの定期起動を一時停止するか再開する。動いている実行と手で動かす実行は止めない。
+func (s *Service) SetSchedulerPaused(ctx context.Context, paused bool) error {
+	if err := s.store.SetFlag(ctx, pausedFlag, paused); err != nil {
+		return err
+	}
+	s.paused.Store(paused)
+	s.notify()
+	return nil
+}
+
 // Start は承認済みのタスクを引数を渡して動かし始め、実行 ID を返す。引数の誤りは本文の params の位置付きの diag.List で返す。
 func (s *Service) Start(ctx context.Context, name string, params map[string]any) (string, error) {
 	d, err := s.store.Document(ctx, store.Tasks, name)
 	if err != nil {
 		return "", fmt.Errorf("承認済みのタスク %s が%w", name, err)
 	}
+	return s.begin(ctx, d, params, false)
+}
+
+// Trial はタスクを試しに動かし始め、実行 ID を返す。承認を待つ下書きがあればそれを、なければ承認済みの版を動かす。
+// 外へ送る操作は動かさない。params が nil なら定期起動の引数を使う。
+func (s *Service) Trial(ctx context.Context, name string, params map[string]any) (string, error) {
+	d, err := s.store.Document(ctx, store.Drafts, name)
+	if errors.Is(err, ErrNotFound) {
+		d, err = s.store.Document(ctx, store.Tasks, name)
+	}
+	if err != nil {
+		return "", fmt.Errorf("タスク %s が%w", name, err)
+	}
+	return s.begin(ctx, d, params, true)
+}
+
+func (s *Service) begin(ctx context.Context, d store.Document, params map[string]any, trial bool) (string, error) {
 	t, err := s.load(d)
 	if err != nil {
 		return "", err
+	}
+	if params == nil && trial && t.Trigger != nil {
+		params = t.Trigger.Args
 	}
 	if params == nil {
 		params = map[string]any{}
@@ -611,7 +660,7 @@ func (s *Service) Start(ctx context.Context, name string, params map[string]any)
 	if err != nil {
 		return "", err
 	}
-	r := store.Run{ID: rand.Text(), Task: name, Body: t.Raw, Params: rawParams, State: store.Running}
+	r := store.Run{ID: rand.Text(), Task: d.Name, Body: t.Raw, Params: rawParams, Trial: trial, State: store.Running}
 	if err := s.store.CreateRun(ctx, r); err != nil {
 		return "", err
 	}
@@ -736,6 +785,7 @@ func (s *Service) execute(ctx context.Context, r store.Run) (any, error) {
 		Scenario: sc,
 		Journal:  journal,
 		Env:      env,
+		Trial:    r.Trial,
 		Event:    func(e runner.Event) { s.publish(context.WithoutCancel(ctx), r.ID, e) },
 		Sleep:    s.sleep,
 	}
@@ -764,6 +814,10 @@ func (s *Service) publish(ctx context.Context, run string, event runner.Event) {
 		s.log.Error("経過を保存できません", "run", run, "error", err)
 		return
 	}
+	s.notify()
+}
+
+func (s *Service) notify() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for ch := range s.subscribers {
@@ -775,7 +829,8 @@ func (s *Service) publish(ctx context.Context, run string, event runner.Event) {
 	}
 }
 
-// Subscribe は新しい経過が保存されたことを知らせる。中身は Events で読む。終わったら cancel を呼ぶ。
+// Subscribe は、新しい経過が保存されたことと、定期起動の一時停止が切り替わったことを知らせる。
+// 経過は Events で、一時停止は SchedulerPaused で読む。終わったら cancel を呼ぶ。
 func (s *Service) Subscribe() (notify <-chan struct{}, cancel func()) {
 	ch := make(chan struct{}, 1)
 	s.mu.Lock()

@@ -53,7 +53,7 @@ func ResolveEffect(j Journal, key string, done bool) error {
 type Event struct {
 	Time time.Time `json:"time"`
 	// Type は start(操作や待ちを始めた)、done(終えた。出力は記録の Key にある)、error(ステップが失敗した)、
-	// state(実行の状態が変わった)。
+	// skip(試しに動かしたので、外へ送る操作を動かさなかった)、state(実行の状態が変わった)。
 	Type string `json:"type"`
 	// Key は記録のキー。state では、動いたか分からないまま止まった操作の記録のキー。
 	Key string `json:"key,omitempty"`
@@ -89,6 +89,8 @@ type Runner struct {
 	Scenario *scenario.Scenario
 	Journal  Journal
 	Env      *op.Env
+	// Trial なら試しに動かす。外へ送る操作は動かさずに経過に残し、その出力を使うステップで止める。
+	Trial bool
 	// Event は経過を受け取る。nil なら捨てる。
 	Event func(Event)
 	// Now と Sleep はテストで差し替える。nil なら実時間。
@@ -223,6 +225,13 @@ func (r *Runner) op(ctx context.Context, s *scenario.OpStep, scope expr.Scope, k
 		return nil, err
 	}
 	key += ":" + hash
+	if r.Trial && s.Spec.Send {
+		if err := s.Spec.CheckArgs(args); err != nil {
+			return nil, err
+		}
+		r.emit(Event{Type: "skip", Key: key, Path: s.Path})
+		return expr.Unavailable{Reason: "試しに動かしたので " + s.Op + " は動かしていません"}, nil
+	}
 	out, fresh, err := r.once(ctx, key, s.Spec.Effect, func() (any, error) {
 		if err := s.Spec.CheckArgs(args); err != nil {
 			return nil, err

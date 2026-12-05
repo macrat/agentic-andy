@@ -138,10 +138,16 @@ func (o Operation) Eval(s Scope) (any, error) {
 	return o.def.eval(args)
 }
 
+// Unavailable は、ステップを動かさなかったので出力がないこと。参照するとエラーになる。
+type Unavailable struct{ Reason string }
+
 func (r Ref) Eval(s Scope) (any, error) {
 	value, ok := s[r.Name]
 	if !ok {
 		return nil, errorf("未定義の参照です: %s", r)
+	}
+	if u, ok := value.(Unavailable); ok {
+		return nil, errorf("%s の出力はありません: %s", r.Name, u.Reason)
 	}
 	for i, key := range r.Path {
 		next, ok := child(value, key)

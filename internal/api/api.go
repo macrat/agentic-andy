@@ -98,14 +98,35 @@ func New(s *service.Service, log *slog.Logger) http.Handler {
 	route("POST /api/tasks/{name}/runs", func(w http.ResponseWriter, r *http.Request) error {
 		var body struct {
 			Params map[string]any `json:"params"`
+			// Trial なら試しに動かす(承認を待つ下書きがあればそれを動かし、外へ送る操作は動かさない)。
+			Trial bool `json:"trial"`
 		}
 		if r.ContentLength != 0 {
 			if err := read(r, &body); err != nil {
 				return err
 			}
 		}
-		id, err := s.Start(r.Context(), r.PathValue("name"), body.Params)
+		start := s.Start
+		if body.Trial {
+			start = s.Trial
+		}
+		id, err := start(r.Context(), r.PathValue("name"), body.Params)
 		return ok(w, map[string]string{"id": id}, err)
+	})
+	route("GET /api/scheduler", func(w http.ResponseWriter, r *http.Request) error {
+		return ok(w, map[string]bool{"paused": s.SchedulerPaused()}, nil)
+	})
+	route("PUT /api/scheduler", func(w http.ResponseWriter, r *http.Request) error {
+		var body struct {
+			Paused *bool `json:"paused"`
+		}
+		if err := read(r, &body); err != nil {
+			return err
+		}
+		if body.Paused == nil {
+			return diag.List{{Path: "/paused", Message: "true か false"}}
+		}
+		return noContent(w, s.SetSchedulerPaused(r.Context(), *body.Paused))
 	})
 	route("GET /api/runs", func(w http.ResponseWriter, r *http.Request) error {
 		v, err := s.Runs(r.Context(), r.URL.Query().Get("task"))

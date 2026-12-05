@@ -2,7 +2,13 @@ import { VscodeCheckbox } from "@vscode-elements/react-elements";
 import type { ReactNode } from "react";
 import { Link } from "wouter";
 import { problemsOf, type RunSummary } from "./api.ts";
-import { states, useSetEnabled, when } from "./queries.ts";
+import {
+  states,
+  useScheduler,
+  useSetEnabled,
+  useSetPaused,
+  when,
+} from "./queries.ts";
 
 export const Icon = ({ name, slot }: { name: string; slot?: string }) => (
   <i className={`codicon codicon-${name}`} slot={slot} aria-hidden />
@@ -41,6 +47,7 @@ export const Header = (
 export const RunLink = ({ run }: { run: RunSummary }) => (
   <Link href={`/runs/${run.id}`} className="run-link">
     <Icon name={states[run.state].icon} />
+    {run.trial && "試し · "}
     {states[run.state].label} · {when(run.createdAt)}
   </Link>
 );
@@ -58,6 +65,25 @@ export function EnabledToggle(
         label="有効"
         aria-label={`${task.name} を有効にする`}
         checked={task.enabled}
+        disabled={set.isPending}
+        onChange={(e) => set.mutate((e.target as HTMLInputElement).checked)}
+      />
+      <Failure error={set.error} />
+    </>
+  );
+}
+
+/** すべてのタスクの定期起動を一時停止するスイッチ。動いている実行と、手で動かす実行は止めない。 */
+export function PauseToggle() {
+  const paused = useScheduler().data?.paused;
+  const set = useSetPaused();
+  if (paused === undefined) return null;
+  return (
+    <>
+      <VscodeCheckbox
+        toggle
+        label="すべて一時停止"
+        checked={paused}
         disabled={set.isPending}
         onChange={(e) => set.mutate((e.target as HTMLInputElement).checked)}
       />

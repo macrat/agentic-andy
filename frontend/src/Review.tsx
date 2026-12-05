@@ -3,8 +3,8 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { api, type Flow, pretty, type Revision, type Task } from "./api.ts";
 import { JsonEditor } from "./JsonEditor.tsx";
-import { when } from "./queries.ts";
-import { Failure, Icon } from "./ui.tsx";
+import { useRun, when } from "./queries.ts";
+import { Failure, Icon, RunLink } from "./ui.tsx";
 
 const families: Record<string, string> = {
   browser: "ブラウザ",
@@ -136,6 +136,18 @@ export function Facts(
   );
 }
 
+/** 試しに動かした実行の今の状態と、止まった理由。 */
+function TrialResult({ id }: { id: string }) {
+  const run = useRun(id).data;
+  if (!run) return null;
+  return (
+    <p className="trial">
+      <RunLink run={run} />
+      {run.error && <span className="problem">{run.error.message}</span>}
+    </p>
+  );
+}
+
 /** 承認を待つ下書きと、承認するかやめるかのボタン。承認では見せた版を送り、見せた後に変わっていれば断られる。 */
 export function Approval({ task }: { task: Task & { draft: Revision } }) {
   const client = useQueryClient();
@@ -150,6 +162,11 @@ export function Approval({ task }: { task: Task & { draft: Revision } }) {
   const discard = useMutation({
     mutationFn: () => api(`/tasks/${task.name}/draft`, "DELETE"),
     onSuccess: done,
+  });
+  // 承認の前に、外へ送る操作を止めて動かし、結果を見てから決められるようにする
+  const trial = useMutation({
+    mutationFn: () =>
+      api<{ id: string }>(`/tasks/${task.name}/runs`, "POST", { trial: true }),
   });
   const pending = approve.isPending || discard.isPending;
   return (
@@ -170,8 +187,17 @@ export function Approval({ task }: { task: Task & { draft: Revision } }) {
         >
           やめる
         </VscodeButton>
+        <VscodeButton
+          secondary
+          disabled={trial.isPending}
+          title="外へ送る操作は動かさずに記録だけします"
+          onClick={() => trial.mutate()}
+        >
+          試しに動かす
+        </VscodeButton>
       </div>
-      <Failure error={approve.error ?? discard.error} />
+      {trial.data && <TrialResult id={trial.data.id} />}
+      <Failure error={approve.error ?? discard.error ?? trial.error} />
     </section>
   );
 }

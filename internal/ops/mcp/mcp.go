@@ -61,6 +61,7 @@ var Family = op.Family{
 			Name:   "mcp",
 			Output: "ツールの structuredContent。なければ content の配列",
 			Effect: true,
+			Send:   true,
 			Destination: func(written map[string]any) string {
 				return fmt.Sprintf("mcp:%v/%v", written["server"], written["tool"])
 			},

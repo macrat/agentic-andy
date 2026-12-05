@@ -45,6 +45,9 @@ func setup(t *testing.T) *env {
 					return nil, ctx.Err()
 				}
 			}},
+			{Name: "t.send", Effect: true, Send: true, Args: []*op.Arg{{Name: "value"}}, Run: func(context.Context, *op.Call) (any, error) {
+				panic("試しに動かすときは送らない")
+			}},
 		},
 	}
 	svc, err := service.Open(service.Options{
@@ -532,4 +535,71 @@ func TestValues(t *testing.T) {
 	if e.do("GET", "/api/kv", "", &list); len(list) != 1 {
 		t.Errorf("after delete = %v", list)
 	}
+}
+
+func TestTrialRunsDraftWithoutSending(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	task := `{"trigger": {"schedule": "0 9 * * *", "args": {"n": 1}}, "scenario": {
+		"params": {"n": {"type": "integer"}},
+		"steps": [{"id": "send", "op": "t.send", "args": {"value": {"$ref": "n"}}}],
+		"output": {"$ref": "n"}
+	}}`
+	if code := e.do("PUT", "/api/tasks/demo/draft", task, nil); code != 200 {
+		t.Fatalf("draft: %d", code)
+	}
+	if code := e.do("POST", "/api/tasks/demo/runs", `{}`, nil); code != 404 {
+		t.Errorf("start unapproved: %d", code)
+	}
+	var started struct{ ID string }
+	if code := e.do("POST", "/api/tasks/demo/runs", `{"trial":true}`, &started); code != 200 {
+		t.Fatalf("trial: %d", code)
+	}
+	run := e.waitState(started.ID, "done")
+	if run["trial"] != true || run["output"] != 1.0 {
+		t.Errorf("run = %v", run)
+	}
+	var evs []map[string]any
+	for ev := range events(e.stream("/api/runs/" + started.ID + "/events")) {
+		evs = append(evs, ev)
+		if ev["state"] == "done" {
+			break
+		}
+	}
+	if len(evs) < 2 || evs[1]["type"] != "skip" || evs[1]["path"] != "/steps/0" {
+		t.Errorf("events = %v", evs)
+	}
+	var tasks []map[string]any
+	if e.do("GET", "/api/tasks", "", &tasks); len(tasks) != 1 || tasks[0]["last"] != nil {
+		t.Errorf("trial runs are not the last run of the task: %v", tasks)
+	}
+}
+
+func TestSchedulerPause(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	var got struct{ Paused bool }
+	if e.do("GET", "/api/scheduler", "", &got); got.Paused {
+		t.Fatal("paused at first")
+	}
+	if code := e.do("PUT", "/api/scheduler", `{}`, nil); code != 400 {
+		t.Errorf("empty body: %d", code)
+	}
+	if code := e.do("PUT", "/api/scheduler", `{"paused":true}`, nil); code != 204 {
+		t.Fatalf("pause: %d", code)
+	}
+	if e.do("GET", "/api/scheduler", "", &got); !got.Paused {
+		t.Error("not paused")
+	}
+}
+
+// stream は path の Server-Sent Events の本文を返す。テストの終わりに閉じる。
+func (e *env) stream(path string) io.Reader {
+	e.t.Helper()
+	res, err := http.Get(e.url + path)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(func() { res.Body.Close() })
+	return res.Body
 }
