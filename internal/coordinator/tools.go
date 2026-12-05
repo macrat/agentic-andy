@@ -58,6 +58,28 @@ func (t *turnState) tools() []llm.Tool {
 				t.attach(Ref{Kind: KindTask, ID: in.Name})
 				return map[string]any{"version": rev.Version, "flows": rev.Flows}, nil
 			}),
+		llm.NewTool("probe_task",
+			"タスクの JSON を、下書きにせず利用者にも見せずに、試しと同じ決まりで動かし(読むための印のない送信や保存はしない)、"+
+				"終わったときに開いていたページの URL と、セレクタを考えるために整えた HTML(pages)と、出力かエラーを返す。"+
+				"サイトの作りを調べてセレクタを決めるのに使う。まず browser.open だけのシナリオでページを見て、"+
+				"ログインや検索やページ移動は navigate: true の browser.click で進め、見たいページまで少しずつ足して調べる。"+
+				"ログインに要る秘密情報は、先に request_secret で利用者に入れてもらう",
+			llm.Object([]any{"name", "task"}, map[string]any{
+				"name":   taskName,
+				"task":   map[string]any{"type": "object", "description": "タスクの JSON。形はシステムプロンプトの JSON Schema のとおり"},
+				"params": map[string]any{"type": "object", "description": "シナリオの引数。省くと起動のきっかけの引数"},
+			}),
+			func(ctx context.Context, in struct {
+				Name   string
+				Task   json.RawMessage
+				Params map[string]any
+			}) (any, error) {
+				res, err := s.Probe(ctx, in.Name, in.Task, in.Params)
+				if diag.Is(err) {
+					return nil, fmt.Errorf("タスクに誤りがあります。直してまた呼んでください:\n%w", err)
+				}
+				return res, err
+			}),
 		llm.NewTool("delete_draft", "タスクの承認待ちの下書きを消す。登録済みの版はそのまま残る", byName,
 			func(ctx context.Context, in nameInput) (any, error) {
 				return "消しました", s.DeleteDraft(ctx, in.Name)

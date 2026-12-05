@@ -156,6 +156,11 @@ func (s *Service) newRun(d store.Document, params map[string]any, o startedBy) (
 	if err != nil {
 		return store.Run{}, err
 	}
+	return newRunOf(t, d.Name, d.Version, params, o)
+}
+
+// newRunOf は、読んだタスク t(名前 name、版 version)の実行を、置かずに作る。
+func newRunOf(t *scenario.Task, name, version string, params map[string]any, o startedBy) (store.Run, error) {
 	if params == nil && t.Trigger != nil {
 		params = t.Trigger.Args
 	}
@@ -169,7 +174,7 @@ func (s *Service) newRun(d store.Document, params map[string]any, o startedBy) (
 	if err != nil {
 		return store.Run{}, err
 	}
-	return store.Run{ID: rand.Text(), Task: d.Name, Version: d.Version, Body: t.Raw, Params: rawParams,
+	return store.Run{ID: rand.Text(), Task: name, Version: version, Body: t.Raw, Params: rawParams,
 		Trial: o == trial, Automatic: o == automatic, State: store.Running}, nil
 }
 
@@ -215,7 +220,7 @@ func (s *Service) launch(r store.Run) {
 		var pages map[string]string
 		err := s.acquire(ctx)
 		if err == nil {
-			output, pages, err = s.execute(ctx, r)
+			output, pages, err = s.execute(ctx, r, false)
 			s.release()
 		}
 		cancelled := s.runs.remove(r.ID)
@@ -325,8 +330,8 @@ func (s *Service) finish(ctx context.Context, r store.Run, output any, pages map
 	}
 }
 
-// execute は実行を動かす。失敗したときは、調べる材料として開いていたもの(ブラウザのページなど)の様子も返す。
-func (s *Service) execute(ctx context.Context, r store.Run) (any, map[string]string, error) {
+// execute は実行を動かす。失敗したとき(inspect なら終わったときにいつも)は、調べる材料として開いていたもの(ブラウザのページなど)の様子も返す。
+func (s *Service) execute(ctx context.Context, r store.Run, inspect bool) (any, map[string]string, error) {
 	sc, err := scenario.Load(r.Body, s.catalog)
 	if err != nil {
 		return nil, nil, err
@@ -369,7 +374,7 @@ func (s *Service) execute(ctx context.Context, r store.Run) (any, map[string]str
 	}
 	output, err := run.Run(ctx, params)
 	var pages map[string]string
-	if err != nil && ctx.Err() == nil && s.needsEvidence(ctx, r, err) {
+	if ctx.Err() == nil && (inspect || err != nil && s.needsEvidence(ctx, r, err)) {
 		pages = env.Inspect(ctx)
 	}
 	return output, pages, err
