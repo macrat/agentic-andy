@@ -269,3 +269,10 @@ func truncate(s string, n int) string {
 	}
 	return s[:n] + "…(長いので省略しました)"
 }
+
+// Thinking はコーディネーターが考えている途中か。
+func (a *App) Thinking() bool {
+	a.coord.mu.Lock()
+	defer a.coord.mu.Unlock()
+	return a.coord.working
+}

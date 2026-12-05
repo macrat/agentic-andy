@@ -1,0 +1,118 @@
+// 画面のテストで Go(internal/gui.Service)の代わりをする。ブラウザの中で動く。
+export function installMock(initial: { setupNeeded?: boolean } = {}) {
+  type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+  const emit = (topic: string, data?: unknown) => setTimeout(() => (window as Any).__andyEmit?.(topic, data), 0);
+  const now = () => new Date().toISOString();
+  const report = (extraDest?: string) => ({
+    reads: [{ source: "https://example.com", type: "string" }],
+    sends: [{ dest: "https://example.com", data: [{ Type: "string", Sources: ["secret:https://example.com password"] }] },
+      ...(extraDest ? [{ dest: extraDest, data: [{ Type: "string", Sources: ["https://example.com"] }] }] : [])],
+    secrets: [{ origin: "https://example.com", name: "password" }],
+    limits: [{ step: "send", op: "browser.click", max: 10, per: "day" }],
+    output: "null",
+  });
+  const scenario = {
+    steps: [
+      { id: "open", op: "browser.open", args: { url: "https://example.com/login" } },
+      { id: "check", if: "$x > 1", then: [{ id: "send", op: "browser.click", args: { selector: "#send" }, limit: { max: 10, per: "day" } }], else: [] },
+    ],
+  };
+  const s: Any = {
+    settings: { connections: [{ name: "openai", provider: "openai" }], coordinator: initial.setupNeeded ? "" : "openai/model", investigator: "", artifactDays: 365, runDays: 30, paused: false },
+    keys: { openai: true } as Record<string, boolean>,
+    secrets: [{ origin: "https://example.com", name: "password" }],
+    secretValues: {} as Record<string, string>,
+    tasks: [{
+      id: "t1", title: "応募の送信", description: "毎朝送る", enabled: true, browserVisible: false, activeVersion: 1, createdAt: now(), updatedAt: now(),
+      active: { taskId: "t1", version: 1, scenario, triggers: [{ type: "schedule", cron: "0 9 * * *" }], report: report(), author: "human", status: "active" },
+      running: 0, waiting: [], nextRun: now(),
+    }],
+    runs: [{ id: "r1", taskId: "t1", version: 1, trigger: { type: "schedule" }, status: "failed", errorStep: "send", error: "要素がありません", startedAt: now(),
+      investigation: { cause: "ボタンの id が変わった", confidence: "高", fix: "selector を #submit にする" }, scenario,
+      events: [{ seq: 1, at: now(), step: "open", kind: "op", message: "browser.open" }, { seq: 2, at: now(), step: "open", kind: "sent", message: "ページを開きました" }] }],
+    approvals: {
+      a1: { id: "a1", kind: "task", taskId: "t1", status: "pending", createdAt: now(), task: null,
+        version: { taskId: "t1", version: 2, scenario, triggers: [{ type: "schedule", cron: "0 9 * * *" }], report: report("llm:openai"), author: "ai", status: "pending" } },
+      a2: { id: "a2", kind: "oneshot", status: "pending", createdAt: now(), oneShot: { scenario, report: report(), purpose: "ページの見出しを読む" } },
+    } as Record<string, Any>,
+    secretRequests: { s1: { id: "s1", origin: "https://example.com", name: "token", reason: "ログインに使う", done: false } } as Record<string, Any>,
+    chat: [] as Any[],
+    calls: [] as Any[],
+    thinking: false,
+  };
+  s.approvals.a1.task = s.tasks[0];
+  s.approvals.a1.previous = s.tasks[0].active;
+  let nextId = 1;
+  const post = (m: Any) => { s.chat.push({ id: nextId++, at: now(), ...m }); emit("chat"); };
+  post({ role: "user", text: "毎朝送って" });
+  post({ role: "coordinator", text: "タスクを**変更**しました。承認をお願いします。" });
+  post({ role: "coordinator", text: "タスク「応募の送信」の承認をお願いします。", cardKind: "approval", cardRef: "a1" });
+  post({ role: "coordinator", text: "シナリオを 1 回だけ実行する承認をお願いします。", cardKind: "approval", cardRef: "a2" });
+  post({ role: "coordinator", text: "https://example.com で使う「token」を入力してください。", cardKind: "secret", cardRef: "s1" });
+  post({ role: "coordinator", text: "タスク「応募の送信」の実行が失敗しました。", cardKind: "failure", cardRef: "r1" });
+
+  const runView = (id: string) => ({ ...s.runs.find((r: Any) => r.id === id), taskTitle: "応募の送信" });
+  const andy: Record<string, (...a: Any[]) => unknown> = {
+    State: () => ({ setupNeeded: s.settings.coordinator === "", paused: s.settings.paused, thinking: s.thinking }),
+    Settings: () => ({ ...s.settings, keys: s.keys, providers: ["openai", "anthropic", "google", "openai-compatible", "typesafe"] }),
+    SaveSettings: (st: Any, keys: Record<string, string>) => {
+      s.calls.push(["SaveSettings", st, keys]);
+      s.settings = { ...st };
+      for (const k of Object.keys(keys)) if (keys[k]) s.keys[k] = true;
+      emit("settings");
+    },
+    SetPaused: (p: boolean) => { s.settings.paused = p; emit("settings"); },
+    Secrets: () => s.secrets,
+    SetSecret: (origin: string, name: string, value: string) => {
+      if (!/^https?:\/\/[^/]+$/.test(origin)) throw new Error("オリジンが正しくありません");
+      s.secretValues[origin + " " + name] = value;
+      if (!s.secrets.some((x: Any) => x.origin === origin && x.name === name)) s.secrets.push({ origin, name });
+      emit("settings");
+    },
+    DeleteSecret: (origin: string, name: string) => { s.secrets = s.secrets.filter((x: Any) => !(x.origin === origin && x.name === name)); emit("settings"); },
+    Tasks: () => s.tasks,
+    Task: (id: string) => { const t = s.tasks.find((x: Any) => x.id === id); if (!t) throw new Error("見つかりません"); return t; },
+    Check: (sc: string) => {
+      const v = JSON.parse(sc);
+      const errors: Any[] = [];
+      const walk = (steps: Any[]) => steps?.forEach((st) => { if (st.op === "nope") errors.push({ step: st.id, message: "操作 nope はありません" }); walk(st.then); walk(st.else); walk(st.do); });
+      walk(v.steps);
+      return { ...report(), errors };
+    },
+    SaveTask: (id: string, title: string, description: string, sc: string, triggers: Any[], browserVisible: boolean) => {
+      s.calls.push(["SaveTask", id, title, sc]);
+      const chk = andy.Check(sc) as Any;
+      if (chk.errors.length) return { problems: chk };
+      let t = s.tasks.find((x: Any) => x.id === id);
+      if (!t) { t = { id: "t" + (s.tasks.length + 1), enabled: true, running: 0, waiting: [], activeVersion: 0, createdAt: now() }; s.tasks.push(t); }
+      Object.assign(t, { title, description, browserVisible, activeVersion: t.activeVersion + 1,
+        active: { version: t.activeVersion + 1, scenario: JSON.parse(sc), triggers, report: report(), author: "human", status: "active" } });
+      emit("tasks");
+      return { task: t };
+    },
+    SetEnabled: (id: string, e: boolean) => { s.tasks.find((x: Any) => x.id === id).enabled = e; emit("tasks"); },
+    DeleteTask: (id: string) => { s.tasks = s.tasks.filter((x: Any) => x.id !== id); emit("tasks"); },
+    RunTask: (id: string) => { s.calls.push(["RunTask", id]); return {}; },
+    ExportTask: () => true,
+    ImportTask: () => null,
+    Runs: (taskId: string) => s.runs.filter((r: Any) => !taskId || r.taskId === taskId),
+    Run: (id: string) => runView(id),
+    CancelRun: (id: string) => { s.calls.push(["CancelRun", id]); },
+    ResumeRun: (id: string) => { s.calls.push(["ResumeRun", id]); },
+    Chat: () => s.chat,
+    SendChat: (text: string, files: Any[]) => {
+      s.calls.push(["SendChat", text, files.map((f) => f.name)]);
+      post({ role: "user", text, attachments: files.map((f) => `chat/x/${f.name}`) });
+      s.thinking = true; emit("thinking");
+      setTimeout(() => { s.thinking = false; post({ role: "coordinator", text: "了解しました。" }); emit("thinking"); }, 50);
+    },
+    Approval: (id: string) => s.approvals[id],
+    Decide: (id: string, d: string) => { s.calls.push(["Decide", id, d]); s.approvals[id].status = ["cancel", "reject"].includes(d) ? "rejected" : "approved"; emit("chat"); },
+    DecideFailure: (id: string, d: string) => { s.calls.push(["DecideFailure", id, d]); s.runs[0].decision = d; emit("runs"); },
+    SecretRequest: (id: string) => s.secretRequests[id],
+    SubmitSecret: (id: string, v: string) => { s.secretValues[id] = v; s.secretRequests[id].done = true; emit("settings"); },
+    SaveArtifact: () => true,
+  };
+  (window as Any).__andy = andy;
+  (window as Any).__mock = s;
+}

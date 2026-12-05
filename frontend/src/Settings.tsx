@@ -1,0 +1,166 @@
+// 設定と初回セットアップ。API キーと秘密情報の値は入力できるが、表示はしない。
+import { useEffect, useState } from "preact/hooks";
+import { api, errorText, useLive, type Connection, type Settings as S } from "./api";
+
+const providerLabel: Record<string, string> = {
+  openai: "OpenAI", anthropic: "Anthropic", google: "Google", "openai-compatible": "OpenAI 互換(Local LLM など)", typesafe: "TypeSafe AI(Jev)",
+};
+
+export function Settings() {
+  const [settings, loadError, reload] = useLive(() => api.settings(), ["settings"]);
+  const [draft, setDraft] = useState<S>();
+  const [keys, setKeys] = useState<Record<string, string>>({});
+  const [msg, setMsg] = useState<string>();
+  const [error, setError] = useState<string>();
+  useEffect(() => { if (settings && !draft) setDraft(settings); }, [settings]);
+  if (loadError) return <div class="page"><div class="error-text">{loadError}</div></div>;
+  if (!draft) return <div class="page" />;
+  const save = () => api.saveSettings(draft, keys).then(() => { setKeys({}); setDraft(undefined); setError(undefined); setMsg("保存しました"); reload(); }, (e) => { setMsg(undefined); setError(errorText(e)); });
+  return (
+    <div class="page settings">
+      <h2>設定</h2>
+      <h3>LLM の接続先</h3>
+      <Connections s={draft} keys={keys} onChange={setDraft} onKey={(n, k) => setKeys({ ...keys, [n]: k })} />
+      <h3>使う LLM</h3>
+      <div class="form">
+        <label>コーディネーター<ModelInput s={draft} value={draft.coordinator} onChange={(coordinator) => setDraft({ ...draft, coordinator })} /></label>
+        <label>エラー調査<ModelInput s={draft} value={draft.investigator} placeholder="空ならコーディネーターと同じ" onChange={(investigator) => setDraft({ ...draft, investigator })} /></label>
+      </div>
+      <h3>残す期間</h3>
+      <div class="form">
+        <label>アーティファクト<span><input type="number" min={1} value={draft.artifactDays} onInput={(e) => setDraft({ ...draft, artifactDays: +(e.target as HTMLInputElement).value })} /> 日</span></label>
+        <label>実行記録<span><input type="number" min={1} value={draft.runDays} onInput={(e) => setDraft({ ...draft, runDays: +(e.target as HTMLInputElement).value })} /> 日</span></label>
+      </div>
+      <div class="row">
+        <button class="primary" onClick={save}>保存</button>
+        {msg && <span class="muted">{msg}</span>}
+        {error && <span class="error-text">{error}</span>}
+      </div>
+      <h3>秘密情報</h3>
+      <Secrets />
+    </div>
+  );
+}
+
+function ModelInput({ s, value, placeholder, onChange }: { s: S; value: string; placeholder?: string; onChange: (v: string) => void }) {
+  const [conn, model] = value.includes("/") ? [value.slice(0, value.indexOf("/")), value.slice(value.indexOf("/") + 1)] : ["", ""];
+  const llms = s.connections.filter((c) => c.provider !== "typesafe");
+  return (
+    <span class="row">
+      <select value={conn} onChange={(e) => { const c = (e.target as HTMLSelectElement).value; onChange(c ? `${c}/${model}` : ""); }}>
+        <option value="">{placeholder ?? "選んでください"}</option>
+        {llms.map((c) => <option value={c.name}>{c.name}</option>)}
+      </select>
+      <input value={model} placeholder="モデル名" disabled={!conn} onInput={(e) => onChange(`${conn}/${(e.target as HTMLInputElement).value}`)} />
+    </span>
+  );
+}
+
+function Connections({ s, keys, onChange, onKey }: { s: S; keys: Record<string, string>; onChange: (s: S) => void; onKey: (name: string, key: string) => void }) {
+  const set = (i: number, c: Connection) => onChange({ ...s, connections: s.connections.map((x, j) => (j === i ? c : x)) });
+  return (
+    <div class="connections">
+      {s.connections.map((c, i) => (
+        <div class="connection">
+          <input value={c.name} placeholder="名前" onInput={(e) => set(i, { ...c, name: (e.target as HTMLInputElement).value })} />
+          <select value={c.provider} onChange={(e) => set(i, { ...c, provider: (e.target as HTMLSelectElement).value })}>
+            {s.providers.map((p) => <option value={p}>{providerLabel[p] ?? p}</option>)}
+          </select>
+          <input value={c.baseUrl ?? ""} placeholder={c.provider === "openai-compatible" ? "URL(例: http://localhost:11434/v1)" : "URL(空なら公式)"}
+            onInput={(e) => set(i, { ...c, baseUrl: (e.target as HTMLInputElement).value || undefined })} />
+          <input type="password" autocomplete="off" value={keys[c.name] ?? ""} placeholder={s.keys[c.name] ? "API キー(保存済み。変えるときだけ入力)" : "API キー"}
+            onInput={(e) => onKey(c.name, (e.target as HTMLInputElement).value)} />
+          <button title="削除" onClick={() => onChange({ ...s, connections: s.connections.filter((_, j) => j !== i) })}><i class="codicon codicon-trash" /></button>
+        </div>
+      ))}
+      <button class="link" onClick={() => onChange({ ...s, connections: [...s.connections, { name: "", provider: "openai" }] })}><i class="codicon codicon-add" /> 接続先を足す</button>
+    </div>
+  );
+}
+
+function Secrets() {
+  const [list, , reload] = useLive(() => api.secrets(), ["settings"]);
+  const [form, setForm] = useState({ origin: "", name: "", value: "" });
+  const [editing, setEditing] = useState<string>();
+  const [error, setError] = useState<string>();
+  const act = (fn: () => Promise<unknown>) => fn().then(() => { setError(undefined); reload(); }, (e) => setError(errorText(e)));
+  return (
+    <div class="secrets">
+      <table>
+        <tbody>
+          {list?.length === 0 && <tr><td class="muted">なし</td></tr>}
+          {list?.map((s) => {
+            const key = s.origin + " " + s.name;
+            return (
+              <tr>
+                <td>{s.origin}</td><td>{s.name}</td>
+                <td>
+                  {editing === key ? (
+                    <form class="row" onSubmit={(e) => { e.preventDefault(); act(() => api.setSecret(s.origin, s.name, form.value).then(() => { setEditing(undefined); setForm({ origin: "", name: "", value: "" }); })); }}>
+                      <input type="password" autocomplete="off" placeholder="新しい値" value={form.value} onInput={(e) => setForm({ ...form, value: (e.target as HTMLInputElement).value })} />
+                      <button class="primary" disabled={!form.value}>更新</button>
+                      <button type="button" onClick={() => setEditing(undefined)}>キャンセル</button>
+                    </form>
+                  ) : (
+                    <span class="row">
+                      <button onClick={() => { setEditing(key); setForm({ origin: "", name: "", value: "" }); }}>値を変える</button>
+                      <button title="削除" onClick={() => act(() => api.deleteSecret(s.origin, s.name))}><i class="codicon codicon-trash" /></button>
+                    </span>
+                  )}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <form class="row" onSubmit={(e) => { e.preventDefault(); act(() => api.setSecret(form.origin, form.name, form.value).then(() => setForm({ origin: "", name: "", value: "" }))); }}>
+        <input placeholder="オリジン(https://example.com)" value={editing ? "" : form.origin} onInput={(e) => setForm({ ...form, origin: (e.target as HTMLInputElement).value })} />
+        <input placeholder="名前(例: password)" value={editing ? "" : form.name} onInput={(e) => setForm({ ...form, name: (e.target as HTMLInputElement).value })} />
+        <input type="password" autocomplete="off" placeholder="値" value={editing ? "" : form.value} onInput={(e) => setForm({ ...form, value: (e.target as HTMLInputElement).value })} />
+        <button disabled={!!editing || !form.origin || !form.name || !form.value}>追加</button>
+      </form>
+      {error && <div class="error-text">{error}</div>}
+    </div>
+  );
+}
+
+// Setup は初回セットアップ。LLM の接続先と API キーを入れると、チャットへ進む。
+export function Setup({ onDone }: { onDone: () => void }) {
+  const [provider, setProvider] = useState("openai");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [key, setKey] = useState("");
+  const [model, setModel] = useState("");
+  const [error, setError] = useState<string>();
+  const submit = async (e: Event) => {
+    e.preventDefault();
+    try {
+      const s = await api.settings();
+      const name = provider;
+      const connections = [...s.connections.filter((c) => c.name !== name), { name, provider, baseUrl: baseUrl || undefined }];
+      await api.saveSettings({ ...s, connections, coordinator: `${name}/${model}` }, key ? { [name]: key } : {});
+      onDone();
+    } catch (err) {
+      setError(errorText(err));
+    }
+  };
+  return (
+    <div class="setup">
+      <form class="setup-box" onSubmit={submit}>
+        <h1><i class="codicon codicon-hubot" /> Agentic Andy</h1>
+        <p>はじめに、コーディネーターが使う LLM の接続先を入れてください。あとから設定で変えられます。</p>
+        <label>接続先
+          <select value={provider} onChange={(e) => setProvider((e.target as HTMLSelectElement).value)}>
+            {["openai", "anthropic", "google", "openai-compatible"].map((p) => <option value={p}>{providerLabel[p]}</option>)}
+          </select>
+        </label>
+        {provider === "openai-compatible" && (
+          <label>URL<input value={baseUrl} required placeholder="http://localhost:11434/v1" onInput={(e) => setBaseUrl((e.target as HTMLInputElement).value)} /></label>
+        )}
+        <label>API キー<input type="password" autocomplete="off" value={key} required={provider !== "openai-compatible"} onInput={(e) => setKey((e.target as HTMLInputElement).value)} /></label>
+        <label>モデル<input value={model} required placeholder="接続先のモデル ID" onInput={(e) => setModel((e.target as HTMLInputElement).value)} /></label>
+        {error && <div class="error-text">{error}</div>}
+        <button class="primary">始める</button>
+      </form>
+    </div>
+  );
+}

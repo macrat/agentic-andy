@@ -1,0 +1,152 @@
+// 画面から Go(internal/gui.Service)を呼ぶ。秘密情報と API キーの値は渡すだけで、受け取ることはない。
+import { Call, Events } from "@wailsio/runtime";
+import { useEffect, useState, useCallback } from "preact/hooks";
+
+export type Problem = { step?: string; message: string };
+export type Value = { Type: string; Sources: string[] | null };
+export type Report = {
+  errors?: Problem[];
+  reads: { source: string; type: string }[] | null;
+  sends: { dest: string; data: Value[] }[] | null;
+  secrets: { origin: string; name: string }[] | null;
+  limits: { step: string; op: string; max: number; per: string }[] | null;
+  output: string | null;
+};
+export type Trigger = { type: "schedule" | "folder"; cron?: string; folder?: string };
+export type Task = {
+  id: string; title: string; description: string; enabled: boolean; browserVisible: boolean;
+  activeVersion: number; createdAt: string; updatedAt: string;
+};
+export type Version = {
+  taskId: string; version: number; scenario: Scenario; triggers: Trigger[] | null; report: Report;
+  author: "human" | "ai" | "import"; status: string; createdAt: string;
+};
+export type Run = {
+  id: string; taskId?: string; version?: number; trigger: Record<string, unknown>; status: RunStatus;
+  output?: unknown; errorStep?: string; error?: string; waitUntil?: string; investigation?: Investigation;
+  decision?: string; startedAt: string; endedAt?: string; scenario?: Scenario;
+};
+export type RunStatus = "running" | "waiting" | "succeeded" | "failed" | "canceled";
+export type Investigation = { cause: string; confidence: string; fix: string };
+export type RunEvent = { seq: number; at: string; step: string; kind: string; message: string; data?: unknown };
+export type RunView = Run & { taskTitle?: string; events: RunEvent[] };
+export type TaskView = Task & {
+  active?: Version; pending?: Version; approval?: string; nextRun?: string; lastRun?: Run;
+  running: number; waiting: string[];
+};
+export type ChatMessage = {
+  id: number; at: string; role: "user" | "coordinator"; text: string;
+  cardKind?: "approval" | "secret" | "failure"; cardRef?: string; attachments?: string[];
+};
+export type Approval = {
+  id: string; kind: "task" | "delete" | "disable" | "oneshot"; taskId?: string;
+  status: "pending" | "approved" | "rejected"; createdAt: string; task?: Task;
+  // version は承認するバージョン、previous はいま動いているバージョン。
+  version?: Version; previous?: Version; oneShot?: { scenario: Scenario; report: Report; purpose: string };
+};
+export type SecretRef = { origin: string; name: string };
+export type SecretRequest = SecretRef & { id: string; reason: string; done: boolean };
+export type Connection = { name: string; provider: string; baseUrl?: string };
+export type Settings = {
+  connections: Connection[]; coordinator: string; investigator: string; artifactDays: number;
+  runDays: number; paused: boolean; keys: Record<string, boolean>; providers: string[];
+};
+export type State = { setupNeeded: boolean; paused: boolean; thinking: boolean };
+export type SaveTaskResult = { task?: Task; approval?: string; problems?: Report };
+export type Attachment = { name: string; data: string }; // data は base64
+
+// シナリオの JSON。
+export type Step = {
+  id: string; note?: string; set?: Record<string, string>; if?: string; then?: Step[]; else?: Step[];
+  for?: string; in?: string; while?: string; do?: Step[]; break?: boolean; call?: string;
+  op?: string; args?: Record<string, unknown>; with?: Record<string, string>; as?: string;
+  limit?: { max: number; per: string }; return?: string; fail?: string;
+};
+export type Scenario = {
+  mcp?: Record<string, unknown>; functions?: Record<string, { params?: string[]; steps: Step[] }>;
+  steps: Step[]; output?: string;
+};
+
+const service = "github.com/macrat/agentic-andy/internal/gui.Service.";
+
+// call は Go のメソッドを呼ぶ。テストでは window.__andy に差し替えた実装を呼ぶ。
+function call<T>(method: string, ...args: unknown[]): Promise<T> {
+  const mock = (window as unknown as { __andy?: Record<string, (...a: unknown[]) => unknown> }).__andy;
+  if (mock) return Promise.resolve(mock[method](...args) as T);
+  return Call.ByName(service + method, ...args) as Promise<T>;
+}
+
+export const api = {
+  state: () => call<State>("State"),
+  settings: () => call<Settings>("Settings"),
+  saveSettings: (s: Omit<Settings, "keys" | "providers">, keys: Record<string, string>) => call<void>("SaveSettings", s, keys),
+  setPaused: (p: boolean) => call<void>("SetPaused", p),
+  secrets: () => call<SecretRef[]>("Secrets"),
+  setSecret: (origin: string, name: string, value: string) => call<void>("SetSecret", origin, name, value),
+  deleteSecret: (origin: string, name: string) => call<void>("DeleteSecret", origin, name),
+  tasks: () => call<TaskView[]>("Tasks"),
+  task: (id: string) => call<TaskView>("Task", id),
+  check: (scenario: string, triggers: Trigger[]) => call<Report>("Check", scenario, triggers),
+  saveTask: (id: string, title: string, description: string, scenario: string, triggers: Trigger[], browserVisible: boolean) =>
+    call<SaveTaskResult>("SaveTask", id, title, description, scenario, triggers, browserVisible),
+  setEnabled: (id: string, enabled: boolean) => call<void>("SetEnabled", id, enabled),
+  deleteTask: (id: string) => call<void>("DeleteTask", id),
+  runTask: (id: string) => call<Run>("RunTask", id),
+  exportTask: (id: string) => call<boolean>("ExportTask", id),
+  importTask: () => call<SaveTaskResult | null>("ImportTask"),
+  runs: (taskId: string, limit: number) => call<Run[]>("Runs", taskId, limit),
+  run: (id: string) => call<RunView>("Run", id),
+  cancelRun: (id: string) => call<void>("CancelRun", id),
+  resumeRun: (id: string) => call<void>("ResumeRun", id),
+  chat: (before: number) => call<ChatMessage[]>("Chat", before),
+  sendChat: (text: string, files: Attachment[]) => call<void>("SendChat", text, files),
+  approval: (id: string) => call<Approval>("Approval", id),
+  decide: (id: string, decision: string) => call<void>("Decide", id, decision),
+  decideFailure: (runId: string, decision: string) => call<void>("DecideFailure", runId, decision),
+  secretRequest: (id: string) => call<SecretRequest>("SecretRequest", id),
+  submitSecret: (id: string, value: string) => call<void>("SubmitSecret", id, value),
+  saveArtifact: (name: string) => call<boolean>("SaveArtifact", name),
+};
+
+type Topic = "tasks" | "runs" | "chat" | "settings" | "thinking";
+type Listener = (topic: Topic, data: unknown) => void;
+const listeners = new Set<Listener>();
+
+// Go の変化の知らせを受け取る。テストでは window.__andyEmit で送る。
+(window as unknown as { __andyEmit: Listener }).__andyEmit = (topic, data) => listeners.forEach((l) => l(topic, data));
+if (!(window as unknown as { __andy?: unknown }).__andy) {
+  Events.On("andy", (e: { data: { topic: Topic; data: unknown } }) => {
+    listeners.forEach((l) => l(e.data.topic, e.data.data));
+  });
+}
+
+export function onChange(fn: Listener): () => void {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
+// useLive は fetch の結果を持ち、topics のどれかが変わるたびに読み直す。
+export function useLive<T>(fetch: () => Promise<T>, topics: Topic[], deps: unknown[] = []): [T | undefined, string | undefined, () => void] {
+  const [value, setValue] = useState<T>();
+  const [error, setError] = useState<string>();
+  const reload = useCallback(() => {
+    fetch().then((v) => { setValue(v); setError(undefined); }, (e) => setError(errorText(e)));
+  }, deps);
+  useEffect(() => {
+    reload();
+    let timer: number | undefined;
+    return onChange((t) => {
+      if (!topics.includes(t)) return;
+      // 実行中は知らせが続くので、まとめて読み直す。
+      clearTimeout(timer);
+      timer = window.setTimeout(reload, 80);
+    });
+  }, [reload]);
+  return [value, error, reload];
+}
+
+export function errorText(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  if (typeof e === "object" && e && "message" in e) return String((e as { message: unknown }).message);
+  return String(e);
+}

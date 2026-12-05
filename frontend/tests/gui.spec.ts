@@ -1,0 +1,127 @@
+import { expect, test, type Page } from "@playwright/test";
+import { installMock } from "./mock";
+
+async function open(page: Page, opts: { setupNeeded?: boolean } = {}, hash = "") {
+  await page.addInitScript(installMock, opts);
+  await page.goto("/" + hash);
+}
+
+const calls = (page: Page) => page.evaluate(() => (window as any).__mock.calls); // eslint-disable-line @typescript-eslint/no-explicit-any
+
+test("初回セットアップを終えるとチャットへ進む", async ({ page }) => {
+  await open(page, { setupNeeded: true });
+  await page.getByLabel("API キー").fill("sk-test");
+  await page.getByLabel("モデル").fill("m1");
+  await page.getByRole("button", { name: "始める" }).click();
+  await expect(page.getByPlaceholder(/依頼を書く/)).toBeVisible();
+  const [[, settings, keys]] = await calls(page);
+  expect(settings.coordinator).toBe("openai/m1");
+  expect(keys).toEqual({ openai: "sk-test" });
+});
+
+test("チャットで依頼を送ると答えが出る", async ({ page }) => {
+  await open(page);
+  await page.getByPlaceholder(/依頼を書く/).fill("毎週月曜にまとめて");
+  await page.getByPlaceholder(/依頼を書く/).press("Enter");
+  await expect(page.getByText("了解しました。")).toBeVisible();
+  await expect(page.locator(".msg.coordinator strong", { hasText: "変更" })).toBeVisible();
+});
+
+test("承認カードは読むもの・送るもの・変わったところを示し、承認できる", async ({ page }) => {
+  await open(page);
+  const card = page.locator(".card.approval").first();
+  await expect(card.getByText("LLM(接続 openai)")).toBeVisible();
+  await expect(card.locator(".df-row.changed")).toHaveCount(1);
+  await expect(card.getByText("1 日に 10 件まで")).toBeVisible();
+  await expect(card.getByText("毎日 9:00")).toBeVisible();
+  await card.getByRole("button", { name: "シナリオのフロー" }).click();
+  await expect(card.locator(".flow-node[data-step=send]")).toBeVisible();
+  await card.getByRole("button", { name: "承認", exact: true }).click();
+  await expect(card.getByText("承認しました")).toBeVisible();
+  expect(await calls(page)).toContainEqual(["Decide", "a1", "approve"]);
+});
+
+test("単発実行の承認カードは 3 つのボタンを持つ", async ({ page }) => {
+  await open(page);
+  const card = page.locator(".card.approval").nth(1);
+  await expect(card.getByText("目的: ページの見出しを読む")).toBeVisible();
+  await card.getByRole("button", { name: "常に承認" }).click();
+  expect(await calls(page)).toContainEqual(["Decide", "a2", "always"]);
+});
+
+test("秘密情報の入力カードは値を表示しない", async ({ page }) => {
+  await open(page);
+  const card = page.locator(".card.secret");
+  await card.locator("input[type=password]").fill("s3cret");
+  await card.getByRole("button", { name: "保存" }).click();
+  await expect(card.getByText("保存しました(値は表示しません)")).toBeVisible();
+  await expect(page.getByText("s3cret")).toHaveCount(0);
+});
+
+test("失敗カードは原因と送ったものを示し、修正を頼める", async ({ page }) => {
+  await open(page);
+  const card = page.locator(".card.failure");
+  await expect(card.getByText("ボタンの id が変わった")).toBeVisible();
+  await expect(card.getByText("ページを開きました")).toBeVisible();
+  await card.getByRole("button", { name: "修正" }).click();
+  await expect(card.getByText("修正を頼みました")).toBeVisible();
+});
+
+test("タスクのフローをその場で直すと、誤りを手順の位置に示し、直せば保存できる", async ({ page }) => {
+  await open(page, {}, "#/tasks/t1");
+  await expect(page.locator(".task-row.selected")).toContainText("応募の送信");
+  await expect(page.locator(".flow-node[data-step=send].stopped")).toBeVisible();
+  await page.locator(".flow-node[data-step=open] .flow-head").click();
+  await page.locator(".step-editor textarea").fill('{"id": "open", "op": "nope"}');
+  await page.getByRole("button", { name: "適用" }).click();
+  await expect(page.locator(".flow-node[data-step=open] .flow-error")).toContainText("操作 nope はありません");
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(page.getByText("シナリオに誤りがあるので保存できません。")).toBeVisible();
+  await page.locator(".flow-node[data-step=open] .flow-head").click();
+  await page.locator(".step-editor textarea").fill('{"id": "open", "op": "browser.open", "args": {"url": "https://example.com/"}}');
+  await page.getByRole("button", { name: "適用" }).click();
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(page.getByText("編集中です。")).toHaveCount(0);
+  const saved = (await calls(page)).find((c: unknown[]) => c[0] === "SaveTask" && !String(c[3]).includes("nope"));
+  expect(JSON.parse(saved[3]).steps[0].args.url).toBe("https://example.com/");
+});
+
+test("入れ子の手順を折りたためる", async ({ page }) => {
+  await open(page, {}, "#/tasks/t1");
+  await expect(page.locator(".flow-node[data-step=send]")).toBeVisible();
+  await page.locator(".flow-node[data-step=check] .flow-toggle").first().click();
+  await expect(page.locator(".flow-node[data-step=send]")).toHaveCount(0);
+});
+
+test("実行の詳細から再開できる", async ({ page }) => {
+  await open(page, {}, "#/runs/r1");
+  await expect(page.getByText("手順 send で止まりました: 要素がありません")).toBeVisible();
+  await page.getByRole("button", { name: "再開" }).click();
+  expect(await calls(page)).toContainEqual(["ResumeRun", "r1"]);
+});
+
+test("タスクを見ながら右側でチャットできる", async ({ page }) => {
+  await open(page, {}, "#/tasks/t1");
+  await page.getByTitle("チャットを右に開く").click();
+  await expect(page.locator(".side-chat .card.failure")).toBeVisible();
+});
+
+test("設定で秘密情報を追加・削除でき、値は表示しない", async ({ page }) => {
+  await open(page, {}, "#/settings");
+  await page.getByPlaceholder("オリジン(https://example.com)").fill("https://a.example");
+  await page.getByPlaceholder("名前(例: password)").fill("pw");
+  await page.locator(".secrets > form input[type=password]").fill("hidden");
+  await page.getByRole("button", { name: "追加" }).click();
+  await expect(page.locator(".secrets tr", { hasText: "https://a.example" })).toBeVisible();
+  await expect(page.getByText("hidden")).toHaveCount(0);
+  await page.locator(".secrets tr", { hasText: "https://a.example" }).getByTitle("削除").click();
+  await expect(page.locator(".secrets tr", { hasText: "https://a.example" })).toHaveCount(0);
+});
+
+test("一時停止中はそれが分かり、押すと再開する", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => (window as any).__andy.SetPaused(true)); // eslint-disable-line @typescript-eslint/no-explicit-any
+  await expect(page.getByText(/一時停止中: /)).toBeVisible();
+  await page.getByTitle("一時停止中(押すと再開)").click();
+  await expect(page.getByText(/一時停止中: /)).toHaveCount(0);
+});

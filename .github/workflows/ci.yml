@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      # 画面はバイナリに埋め込むので、Go より先に作る。
+      - run: npm ci && npm run build
+        working-directory: frontend
+      # Ubuntu 23.10 以降は AppArmor が非特権のユーザー名前空間を禁じ、ブラウザのテストで Chrome がサンドボックスを作れない。
+      - if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - if: runner.os == 'Linux'
+        run: test -z "$(gofmt -l .)"
+      - if: runner.os == 'Linux'
+        run: go generate ./cmd/andy && git diff --exit-code
+      # Linux の画面は GTK を実行時に読み込む(purego)ので、開発用のヘッダーなしで作れる。
+      - if: runner.os == 'Linux'
+        run: go vet -tags purego ./... && go test -race -tags purego ./...
+      - if: runner.os != 'Linux'
+        run: go vet ./... && go test ./...
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci && npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm test
+
+  build:
+    strategy:
+      matrix:
+        target:
+          - { goos: windows, goarch: amd64, tags: production, ldflags: -H windowsgui, ext: .exe }
+          - { goos: darwin, goarch: arm64, tags: "purego,production" }
+          - { goos: linux, goarch: amd64, tags: "purego,production" }
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci && npm run build
+        working-directory: frontend
+      - run: go build -trimpath -tags ${{ matrix.target.tags }} -ldflags "-s -w ${{ matrix.target.ldflags }}" -o dist/andy${{ matrix.target.ext }} ./cmd/andy
+        env:
+          GOOS: ${{ matrix.target.goos }}
+          GOARCH: ${{ matrix.target.goarch }}
+          CGO_ENABLED: "0"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: andy-${{ matrix.target.goos }}-${{ matrix.target.goarch }}
+          path: dist/

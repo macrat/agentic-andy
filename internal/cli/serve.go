@@ -26,12 +26,16 @@ func serve(ctx context.Context, a *app.App, io IO) error {
 	return err
 }
 
-type nopCloser struct{ r interface{ Read([]byte) (int, error) } }
+type nopCloser struct {
+	r interface{ Read([]byte) (int, error) }
+}
 
 func (n nopCloser) Read(b []byte) (int, error) { return n.r.Read(b) }
 func (nopCloser) Close() error                 { return nil }
 
-type nopWriteCloser struct{ w interface{ Write([]byte) (int, error) } }
+type nopWriteCloser struct {
+	w interface{ Write([]byte) (int, error) }
+}
 
 func (n nopWriteCloser) Write(b []byte) (int, error) { return n.w.Write(b) }
 func (nopWriteCloser) Close() error                  { return nil }

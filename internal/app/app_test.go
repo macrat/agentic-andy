@@ -83,7 +83,6 @@ func waitRun(t *testing.T, a *App, id string, statuses ...string) *store.Run {
 	return nil
 }
 
-
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
