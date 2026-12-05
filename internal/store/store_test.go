@@ -109,3 +109,22 @@ func TestRunsPersist(t *testing.T) {
 		t.Errorf("running runs = %v", running)
 	}
 }
+
+func TestChat(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, path := open(t)
+	if err := s.AddChat(ctx, json.RawMessage(`{"n":1}`), json.RawMessage(`{"n":2}`)); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got, err := s.Chat(ctx)
+	if err != nil || len(got) != 2 || string(got[0]) != `{"n":1}` || string(got[1]) != `{"n":2}` {
+		t.Errorf("Chat = %s, %v", got, err)
+	}
+}

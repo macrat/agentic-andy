@@ -1,4 +1,4 @@
-// Package store は、下書き・承認済みのタスク・実行とその記録・経過・設定を 1 つの SQLite ファイルに置く。
+// Package store は、下書き・承認済みのタスク・実行とその記録・経過・設定・コーディネーターとの会話を 1 つの SQLite ファイルに置く。
 // 書き込みはトランザクションで行うので、途中で止まっても壊れない。
 package store
 
@@ -71,6 +71,10 @@ var migrations = []string{
 	CREATE INDEX events_run_id ON events (run_id, seq);
 	CREATE TABLE settings (
 		section TEXT PRIMARY KEY,
+		body TEXT NOT NULL
+	);`,
+	`CREATE TABLE chat (
+		seq INTEGER PRIMARY KEY AUTOINCREMENT,
 		body TEXT NOT NULL
 	);`,
 }
@@ -525,6 +529,36 @@ func (s *Store) PutSettings(ctx context.Context, settings map[string]json.RawMes
 		}
 		for k, v := range settings {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO settings (section, body) VALUES (?, ?)`, k, string(v)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Chat はコーディネーターとの会話の発言を古い順に返す。
+func (s *Store) Chat(ctx context.Context) ([]json.RawMessage, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT body FROM chat ORDER BY seq`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []json.RawMessage{}
+	for rows.Next() {
+		var body string
+		if err := rows.Scan(&body); err != nil {
+			return nil, err
+		}
+		out = append(out, json.RawMessage(body))
+	}
+	return out, rows.Err()
+}
+
+// AddChat は会話に発言を順に足す。すべて足すか、何も足さない。
+func (s *Store) AddChat(ctx context.Context, bodies ...json.RawMessage) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		for _, b := range bodies {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO chat (body) VALUES (?)`, string(b)); err != nil {
 				return err
 			}
 		}

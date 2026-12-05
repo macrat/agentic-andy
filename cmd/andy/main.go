@@ -27,6 +27,7 @@ import (
 
 	"github.com/macrat/agentic-andy/frontend"
 	"github.com/macrat/agentic-andy/internal/api"
+	"github.com/macrat/agentic-andy/internal/coordinator"
 	"github.com/macrat/agentic-andy/internal/gui"
 	"github.com/macrat/agentic-andy/internal/ops"
 	"github.com/macrat/agentic-andy/internal/scenario"
@@ -86,13 +87,14 @@ func start(name string, args []string, log *slog.Logger) (*server, error) {
 	if err != nil {
 		return nil, err
 	}
-	svc, err := service.Open(service.Options{Dir: *dir, Secrets: secrets.Keyring{}, Catalog: ops.Catalog, Logger: log})
+	keyring := secrets.Keyring{}
+	svc, err := service.Open(service.Options{Dir: *dir, Secrets: keyring, Catalog: ops.Catalog, Logger: log})
 	if err != nil {
 		l.Close()
 		return nil, err
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/api/", api.New(svc, log))
+	mux.Handle("/api/", api.New(svc, coordinator.New(svc, keyring), log))
 	mux.Handle("/", http.FileServerFS(frontend.Files))
 	s := &server{
 		svc:  svc,
