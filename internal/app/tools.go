@@ -274,7 +274,8 @@ func (a *App) requestOneShot(raw json.RawMessage, purpose string, investigator b
 		return "", err
 	}
 	var need []string
-	for _, e := range endpoints(rep) {
+	eps := endpoints(rep)
+	for _, e := range eps {
 		if !slices.Contains(always, e) {
 			need = append(need, e)
 		}
@@ -289,7 +290,7 @@ func (a *App) requestOneShot(raw json.RawMessage, purpose string, investigator b
 	if investigator {
 		return "", fmt.Errorf("%w(承認が要る相手: %s)", errRefused, strings.Join(need, ", "))
 	}
-	if _, err := a.requestApproval(store.ApprovalOneShot, "", 0, oneShotPayload{Scenario: raw, Report: rep, Purpose: purpose}); err != nil {
+	if _, err := a.requestApproval(store.ApprovalOneShot, "", 0, oneShotPayload{Scenario: raw, Report: rep, Purpose: purpose, Endpoints: eps}); err != nil {
 		return "", err
 	}
 	return "承認カードを出しました(承認が要る相手: " + strings.Join(need, ", ") + ")。承認されると実行し、結果は [お知らせ] で届きます。", nil

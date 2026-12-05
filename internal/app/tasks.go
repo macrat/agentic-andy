@@ -259,8 +259,7 @@ type TaskView struct {
 // VersionView はバージョンと、その静的チェックの結果。
 type VersionView struct {
 	*store.Version
-	Triggers []Trigger        `json:"triggers"`
-	Report   *scenario.Report `json:"report"`
+	Triggers []Trigger `json:"triggers"`
 }
 
 func versionView(v *store.Version) *VersionView {
@@ -269,8 +268,6 @@ func versionView(v *store.Version) *VersionView {
 	}
 	vv := &VersionView{Version: v}
 	_ = json.Unmarshal(v.Triggers, &vv.Triggers)
-	vv.Report = &scenario.Report{}
-	_ = json.Unmarshal(v.Report, vv.Report)
 	return vv
 }
 
