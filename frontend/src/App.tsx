@@ -8,7 +8,7 @@ import { TaskDetail, TaskList } from "./Tasks";
 import { navigate, useRoute } from "./route";
 
 export function App() {
-  const [state, , reload] = useLive(() => api.state(), ["settings", "chat", "thinking"]);
+  const [state, , reload] = useLive(() => api.state(), ["settings", "thinking"]);
   const [chats] = useLive(() => api.chat(0), ["chat"]);
   const route = useRoute();
   const [sideChat, setSideChat] = useState(false);
@@ -34,7 +34,7 @@ export function App() {
       </nav>
       {showTasks && <TaskList selected={area === "tasks" ? route[1] : undefined} />}
       <main class="main">
-        {area === "chat" && <Chat />}
+        {area === "chat" && <Chat msgs={chats} thinking={state.thinking} />}
         {area === "tasks" && (route[1] ? <TaskDetail id={route[1]} /> : <div class="page empty"><p class="muted">タスクを選んでください。</p></div>)}
         {area === "runs" && route[1] && <RunDetail id={route[1]} />}
         {area === "settings" && <Settings />}
@@ -43,7 +43,7 @@ export function App() {
         sideChat ? (
           <aside class="side-chat">
             <div class="sidebar-head"><span>チャット</span><button title="閉じる" onClick={() => setSideChat(false)}><i class="codicon codicon-close" /></button></div>
-            <Chat compact />
+            <Chat msgs={chats} thinking={state.thinking} compact />
           </aside>
         ) : (
           <button class="open-chat" title="チャットを右に開く" onClick={() => setSideChat(true)}>

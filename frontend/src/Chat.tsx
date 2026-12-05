@@ -15,11 +15,9 @@ function markdown(text: string) {
   return { __html: marked.parse(text, { renderer: md, async: false }) as string };
 }
 
-export function Chat({ compact }: { compact?: boolean }) {
-  const [msgs] = useLive(() => api.chat(0), ["chat"]);
-  const [state] = useLive(() => api.state(), ["thinking", "settings"]);
+export function Chat({ msgs, thinking, compact }: { msgs?: ChatMessage[]; thinking: boolean; compact?: boolean }) {
   const end = useRef<HTMLDivElement>(null);
-  useEffect(() => end.current?.scrollIntoView({ block: "end" }), [msgs?.length, state?.thinking]);
+  useEffect(() => end.current?.scrollIntoView({ block: "end" }), [msgs?.length, thinking]);
   return (
     <div class={`chat${compact ? " compact" : ""}`}>
       <div class="chat-log">
@@ -30,7 +28,7 @@ export function Chat({ compact }: { compact?: boolean }) {
           </div>
         )}
         {msgs?.map((m) => <Message key={m.id} m={m} />)}
-        {state?.thinking && <div class="msg coordinator thinking"><i class="codicon codicon-loading codicon-modifier-spin" /> 考えています…</div>}
+        {thinking && <div class="msg coordinator thinking"><i class="codicon codicon-loading codicon-modifier-spin" /> 考えています…</div>}
         <div ref={end} />
       </div>
       <Composer />
