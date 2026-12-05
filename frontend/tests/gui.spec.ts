@@ -318,3 +318,33 @@ test("チャットにファイルを添えて送る", async ({ page }) => {
   await expect(chat.getByLabel("添えるファイル", { exact: true })).toHaveCount(0);
   expect(state.chat[0].files).toEqual([{ run: "chat-0-0", name: "テンプレート.txt", size: 15 }]);
 });
+
+test("変更の承認では、今の版から変わったところに印を付ける", async ({ page }) => {
+  const state = await mockApi(page);
+  state.tasks["daily-report"].draft = revision("v2", {
+    trigger: { schedule: "0 18 * * 1-5", args: { keyword: "請求書" } },
+    flows: [
+      ...revision("v1").flows,
+      { step: "notify", path: "/steps/2", to: "mcp:chat/post", from: ["browser.read:title"], trial: false },
+    ],
+  });
+  await page.goto("/#/tasks/daily-report");
+  const card = page.getByRole("region", { name: "daily-report の承認" });
+  await expect(card.getByText("変更の承認を待っています")).toBeVisible();
+  const facts = card.locator("dl.facts");
+  await expect(facts.locator("dt", { hasText: "起動" }).locator(".changed")).toHaveText("変更");
+  await expect(facts.locator("dt", { hasText: "アクセスするサイト" }).locator(".changed")).toHaveCount(0);
+  const rows = card.locator("table.grid tbody tr");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0).locator(".changed")).toHaveCount(0);
+  await expect(rows.nth(1).locator(".changed")).toHaveText("新しい");
+});
+
+test("初めての承認では、変わったところの印を付けない", async ({ page }) => {
+  const state = await mockApi(page);
+  state.tasks["fresh"] = { name: "fresh", approved: false, enabled: false, pending: true, draft: revision("v1") };
+  await page.goto("/#/tasks/fresh");
+  const card = page.getByRole("region", { name: "fresh の承認" });
+  await expect(card.getByText("承認を待っています")).toBeVisible();
+  await expect(card.locator(".changed")).toHaveCount(0);
+});
