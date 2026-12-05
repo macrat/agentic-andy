@@ -319,9 +319,14 @@ func TestFolderTrigger(t *testing.T) {
 	old := time.Now().Add(-time.Minute)
 	os.Chtimes(p, old, old)
 	sizes := map[string]int64{}
-	a.tick(time.Now(), time.Now(), true, sizes) // 1 回目は大きさを覚えるだけ
-	a.tick(time.Now(), time.Now(), true, sizes)
-	a.tick(time.Now(), time.Now(), true, sizes) // 同じファイルは二度渡さない
+	scan := func() {
+		next := map[string]int64{}
+		a.tick(time.Now(), time.Now(), sizes, next)
+		sizes = next
+	}
+	scan() // 1 回目は大きさを覚えるだけ
+	scan()
+	scan() // 同じファイルは二度渡さない
 	waitFor(t, "監視フォルダのファイルが渡らない", func() bool { v, _, _ := a.DB.StoreGet("got"); return v == "hello" })
 	runs, _ := a.DB.Runs(res.Task.ID, 10)
 	if len(runs) != 1 {

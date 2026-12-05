@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -12,7 +13,7 @@ type Run struct {
 	ID             string          `json:"id"`
 	TaskID         string          `json:"taskId,omitempty"`
 	Version        int             `json:"version,omitempty"`
-	Scenario       json.RawMessage `json:"scenario"`
+	Scenario       json.RawMessage `json:"scenario,omitempty"`
 	Trigger        json.RawMessage `json:"trigger"`
 	Status         string          `json:"status"`
 	State          json.RawMessage `json:"-"`
@@ -49,10 +50,13 @@ type Event struct {
 const runCols = `id, COALESCE(task_id, ''), COALESCE(version, 0), scenario, trigger, status, state, output, error_step, error,
 	wait_until, investigation, decision, browser_visible, work_dir, started_at, ended_at`
 
+// runListCols は一覧の列。大きいシナリオと途中の状態は読まない。
+var runListCols = strings.NewReplacer("scenario,", "NULL,", "state,", "NULL,").Replace(runCols)
+
 func scanRun(row interface{ Scan(...any) error }) (*Run, error) {
 	var r Run
-	var scen, trig string
-	var state, out, inv sql.NullString
+	var trig string
+	var scen, state, out, inv sql.NullString
 	var wait, ended sql.NullInt64
 	var started int64
 	err := row.Scan(&r.ID, &r.TaskID, &r.Version, &scen, &trig, &r.Status, &state, &out, &r.ErrorStep, &r.Error,
@@ -63,7 +67,10 @@ func scanRun(row interface{ Scan(...any) error }) (*Run, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.Scenario, r.Trigger = json.RawMessage(scen), json.RawMessage(trig)
+	r.Trigger = json.RawMessage(trig)
+	if scen.Valid {
+		r.Scenario = json.RawMessage(scen.String)
+	}
 	if state.Valid {
 		r.State = json.RawMessage(state.String)
 	}
@@ -104,9 +111,9 @@ func (d *DB) Run(id string) (*Run, error) {
 	return scanRun(d.db.QueryRow(`SELECT `+runCols+` FROM runs WHERE id = ?`, id))
 }
 
-// Runs は実行の一覧を新しい順に返す。taskID が空ならすべて。
+// Runs は実行の一覧を新しい順に返す(シナリオと途中の状態は省く)。taskID が空ならすべて。
 func (d *DB) Runs(taskID string, limit int) ([]*Run, error) {
-	q := `SELECT ` + runCols + ` FROM runs`
+	q := `SELECT ` + runListCols + ` FROM runs`
 	var args []any
 	if taskID != "" {
 		q += ` WHERE task_id = ?`
@@ -120,6 +127,11 @@ func (d *DB) Runs(taskID string, limit int) ([]*Run, error) {
 // RunsByStatus は状態ごとの実行の一覧。
 func (d *DB) RunsByStatus(status string) ([]*Run, error) {
 	return d.queryRuns(`SELECT `+runCols+` FROM runs WHERE status = ? ORDER BY started_at`, status)
+}
+
+// OpenRuns はタスクの終わっていない実行(シナリオと途中の状態は省く)。
+func (d *DB) OpenRuns(taskID string) ([]*Run, error) {
+	return d.queryRuns(`SELECT `+runListCols+` FROM runs WHERE task_id = ? AND ended_at IS NULL ORDER BY started_at`, taskID)
 }
 
 func (d *DB) queryRuns(q string, args ...any) ([]*Run, error) {

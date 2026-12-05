@@ -403,13 +403,13 @@ func (a *App) DecideFailure(runID, decision string) error {
 
 // versionActivated は、タスクの有効なバージョンが変わったときに、修正を待っていた実行を新しいバージョンで再開する。
 func (a *App) versionActivated(taskID string) {
-	runs, err := a.DB.RunsByStatus(store.RunFailed)
+	runs, err := a.DB.OpenRuns(taskID)
 	if err != nil {
 		a.log.Error("修正を待つ実行を探せません", "err", err)
 		return
 	}
 	for _, r := range runs {
-		if r.TaskID == taskID && r.Decision == FailureFix {
+		if r.Status == store.RunFailed && r.Decision == FailureFix {
 			if err := a.Resume(r.ID); err != nil {
 				a.log.Error("修正した実行を再開できません", "run", r.ID, "err", err)
 			}
@@ -420,13 +420,9 @@ func (a *App) versionActivated(taskID string) {
 
 // cancelTaskRuns はタスクの終わっていない実行をすべて中止する(タスクを消すとき)。
 func (a *App) cancelTaskRuns(taskID string) {
-	for _, st := range []string{store.RunRunning, store.RunWaiting, store.RunFailed} {
-		runs, _ := a.DB.RunsByStatus(st)
-		for _, r := range runs {
-			if r.TaskID == taskID && r.EndedAt == nil {
-				_ = a.Cancel(r.ID)
-			}
-		}
+	runs, _ := a.DB.OpenRuns(taskID)
+	for _, r := range runs {
+		_ = a.Cancel(r.ID)
 	}
 }
 
@@ -491,9 +487,6 @@ func (a *App) Runs(taskID string, limit int) ([]*store.Run, error) {
 	runs, err := a.DB.Runs(taskID, limit)
 	if err != nil {
 		return nil, err
-	}
-	for _, r := range runs {
-		r.Scenario = nil
 	}
 	if runs == nil {
 		runs = []*store.Run{}

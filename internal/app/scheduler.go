@@ -29,41 +29,38 @@ func (a *App) schedule(ctx context.Context) {
 				last = now
 				continue
 			}
-			scan := !now.Before(nextScan)
-			if scan {
-				nextScan = now.Add(scanInterval)
+			var next map[string]int64 // 今回見たファイルだけを覚え直す
+			if !now.Before(nextScan) {
+				nextScan, next = now.Add(scanInterval), map[string]int64{}
 			}
-			a.tick(last, now, scan, sizes)
+			a.tick(last, now, sizes, next)
+			if next != nil {
+				sizes = next
+			}
 			last = now
 		}
 	}
 }
 
-func (a *App) tick(last, now time.Time, scan bool, sizes map[string]int64) {
-	tasks, err := a.DB.Tasks()
+// tick は last より後で now までに来たスケジュールのタスクを起動する。next があれば監視フォルダも見て、見たファイルの大きさを next に入れる。
+func (a *App) tick(last, now time.Time, sizes, next map[string]int64) {
+	active, err := a.DB.ActiveTriggers()
 	if err != nil {
 		a.log.Error("タスクを読めません", "err", err)
 		return
 	}
-	for _, t := range tasks {
-		if !t.Enabled || t.ActiveVersion == 0 {
-			continue
-		}
-		v, err := a.DB.Version(t.ID, t.ActiveVersion)
-		if err != nil {
-			continue
-		}
+	for taskID, raw := range active {
 		var triggers []Trigger
-		_ = json.Unmarshal(v.Triggers, &triggers)
+		_ = json.Unmarshal(raw, &triggers)
 		for _, tr := range triggers {
 			switch tr.Type {
 			case TriggerSchedule:
-				if next, ok := tr.Next(last); ok && !next.After(now) {
-					a.startLogged(t.ID, RunTrigger{Type: TriggerSchedule, Time: next.Format(time.RFC3339)}, "")
+				if at, ok := tr.Next(last); ok && !at.After(now) {
+					a.startLogged(taskID, RunTrigger{Type: TriggerSchedule, Time: at.Format(time.RFC3339)}, "")
 				}
 			case TriggerFolder:
-				if scan {
-					a.scanFolder(t.ID, tr.Folder, sizes)
+				if next != nil {
+					a.scanFolder(taskID, tr.Folder, sizes, next)
 				}
 			}
 		}
@@ -77,7 +74,7 @@ func (a *App) startLogged(taskID string, trigger RunTrigger, file string) {
 }
 
 // scanFolder は監視フォルダの、まだ渡していないファイルを 1 つずつ渡して起動する。
-func (a *App) scanFolder(taskID, folder string, sizes map[string]int64) {
+func (a *App) scanFolder(taskID, folder string, sizes, next map[string]int64) {
 	entries, err := os.ReadDir(folder)
 	if err != nil {
 		return
@@ -93,7 +90,7 @@ func (a *App) scanFolder(taskID, folder string, sizes map[string]int64) {
 		path := filepath.Join(folder, e.Name())
 		key := taskID + "\x00" + path
 		prev, ok := sizes[key]
-		sizes[key] = info.Size()
+		next[key] = info.Size()
 		if !ok || prev != info.Size() || time.Since(info.ModTime()) < scanInterval {
 			continue
 		}

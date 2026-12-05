@@ -300,14 +300,18 @@ func (a *App) TaskView(id string) (*TaskView, error) {
 	if pv != nil {
 		v.Approval, _ = a.DB.PendingApproval(id, store.ApprovalTask)
 	}
-	runs, err := a.DB.Runs(id, 50)
+	last, err := a.DB.Runs(id, 1)
 	if err != nil {
 		return nil, err
 	}
-	for i, r := range runs {
-		if i == 0 {
-			v.LastRun = r
-		}
+	if len(last) > 0 {
+		v.LastRun = last[0]
+	}
+	open, err := a.DB.OpenRuns(id)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range open {
 		switch r.Status {
 		case store.RunRunning:
 			v.Running++

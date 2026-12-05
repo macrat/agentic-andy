@@ -207,3 +207,21 @@ func (d *DB) FolderSeen(taskID, path string, size, mtime int64) (bool, error) {
 	n, _ := res.RowsAffected()
 	return n == 0, nil
 }
+
+// ActiveTriggers は、有効で承認済みのバージョンがあるタスクの起動のきっかけ(タスクの ID ごと)。
+func (d *DB) ActiveTriggers() (map[string]json.RawMessage, error) {
+	rows, err := d.db.Query(`SELECT t.id, v.triggers FROM tasks t JOIN task_versions v ON v.task_id = t.id AND v.version = t.active_version WHERE t.enabled`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]json.RawMessage{}
+	for rows.Next() {
+		var id, trig string
+		if err := rows.Scan(&id, &trig); err != nil {
+			return nil, err
+		}
+		out[id] = json.RawMessage(trig)
+	}
+	return out, rows.Err()
+}
