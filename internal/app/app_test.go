@@ -116,10 +116,10 @@ func TestApprovalOfAIChanges(t *testing.T) {
 	if _, err := a.StartTask(res.Task.ID, RunTrigger{}, ""); err == nil {
 		t.Fatal("承認前のタスクを実行できてしまう")
 	}
-	if err := a.Decide(res.Approval, DecisionApprove); err != nil {
+	if err := a.Decide(res.Approval, DecisionApprove, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Decide(res.Approval, DecisionApprove); err == nil {
+	if err := a.Decide(res.Approval, DecisionApprove, nil); err == nil {
 		t.Fatal("同じ承認を二度決められる")
 	}
 	// 読むもの・送るものが変わらない変更はそのまま有効になる。
@@ -142,7 +142,7 @@ func TestApprovalOfAIChanges(t *testing.T) {
 	if err != nil || res4.Approval != "" || res4.Task.ActiveVersion != 4 {
 		t.Fatalf("人の変更が承認を待つ: %+v %v", res4, err)
 	}
-	if err := a.Decide(res3.Approval, DecisionApprove); err == nil {
+	if err := a.Decide(res3.Approval, DecisionApprove, nil); err == nil {
 		t.Fatal("取り下げた承認を決められる")
 	}
 	// AI の削除と無効化は承認を待つ。
@@ -153,7 +153,7 @@ func TestApprovalOfAIChanges(t *testing.T) {
 	if ap2, _ := a.SetEnabled(AuthorAI, res.Task.ID, false); ap2 == "" {
 		t.Fatal("AI の無効化が承認を待たない")
 	}
-	if err := a.Decide(ap, DecisionApprove); err != nil {
+	if err := a.Decide(ap, DecisionApprove, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.db.Task(res.Task.ID); err != store.ErrNotFound {
@@ -281,7 +281,7 @@ func TestOneShotApproval(t *testing.T) {
 		t.Fatal("調査セッションが承認の要る単発実行をできる")
 	}
 	msgs, _ := a.db.Chat(0, 10)
-	if err := a.Decide(msgs[len(msgs)-1].CardRef, DecisionAlways); err != nil {
+	if err := a.Decide(msgs[len(msgs)-1].CardRef, DecisionAlways, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "単発実行が終わらない", func() bool { v, _, _ := a.db.StoreGet("k"); return v != nil })
@@ -505,5 +505,31 @@ func TestInvestigatorRefusesOnlyWhatNeedsApproval(t *testing.T) {
 	}
 	if v, _ := a.TaskView(id); v.ActiveVersion != 2 || v.Pending != nil {
 		t.Fatalf("承認の要らない変更ができない: %+v", v)
+	}
+}
+
+// 単発実行の承認カードで直したシナリオは、直したもので動く。「常に承認」は直したものの相手を覚える。
+func TestOneShotApprovalWithEditedScenario(t *testing.T) {
+	a, e := openApp(t)
+	e.llm.Push(fakeai.Reply{Text: ""})
+	raw := json.RawMessage(`{"steps": [{"id": "s", "op": "store.set", "args": {"key": "k", "value": "AI"}}]}`)
+	if _, err := a.requestOneShot(raw, "試す", true); err != nil {
+		t.Fatal(err)
+	}
+	msgs, _ := a.db.Chat(0, 10)
+	id := msgs[len(msgs)-1].CardRef
+	if err := a.Decide(id, DecisionOnce, json.RawMessage(`{"steps": [{"id": "s", "op": "nope"}]}`)); err == nil {
+		t.Fatal("誤りのあるシナリオで承認できる")
+	}
+	edited := json.RawMessage(`{"steps": [{"id": "s", "op": "artifact.save", "args": {"name": "x", "content": "人"}}]}`)
+	if err := a.Decide(id, DecisionAlways, edited); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "直したシナリオで動かない", func() bool { b, _ := a.db.ArtifactRead("x"); return string(b) == "人" })
+	if v, _, _ := a.db.StoreGet("k"); v != nil {
+		t.Fatal("直す前のシナリオで動いた")
+	}
+	if always, _ := a.db.AlwaysApproved(); !slices.Equal(always, []string{"artifact"}) {
+		t.Fatalf("常に承認した相手: %v", always)
 	}
 }

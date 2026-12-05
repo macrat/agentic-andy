@@ -104,8 +104,8 @@ func (a *App) ApprovalView(id string) (*ApprovalView, error) {
 	return v, nil
 }
 
-// Decide は承認カードのボタンを押したときの処理。
-func (a *App) Decide(id, decision string) error {
+// Decide は承認カードのボタンを押したときの処理。edited は、単発実行の承認で利用者がカードの上で直したシナリオ(直していなければ空)。
+func (a *App) Decide(id, decision string, edited json.RawMessage) error {
 	ap, err := a.db.Approval(id)
 	if err != nil {
 		return err
@@ -118,6 +118,21 @@ func (a *App) Decide(id, decision string) error {
 		return fmt.Errorf("この承認では %q は選べません", decision)
 	}
 	approved := decision != DecisionCancel && decision != DecisionReject
+	var oneShot oneShotPayload
+	if ap.Kind == store.ApprovalOneShot {
+		if err := json.Unmarshal(ap.Payload, &oneShot); err != nil {
+			return err
+		}
+		if len(edited) > 0 && approved {
+			_, rep := a.Check(edited, nil)
+			if !rep.OK() {
+				return &ProblemsError{rep}
+			}
+			oneShot.Scenario, oneShot.Endpoints = edited, endpoints(rep)
+		}
+	} else if len(edited) > 0 {
+		return errors.New("タスクのシナリオは、タスクの保存で直してください")
+	}
 	status := store.ApprovalRejected
 	if approved {
 		status = store.ApprovalApproved
@@ -160,16 +175,12 @@ func (a *App) Decide(id, decision string) error {
 		}
 		a.coord.note(fmt.Sprintf("利用者がタスク「%s」の削除を承認しました。", title))
 	case store.ApprovalOneShot:
-		var p oneShotPayload
-		if err := json.Unmarshal(ap.Payload, &p); err != nil {
-			return err
-		}
 		if decision == DecisionAlways {
-			if err := a.db.AddAlwaysApproved(p.Endpoints...); err != nil {
+			if err := a.db.AddAlwaysApproved(oneShot.Endpoints...); err != nil {
 				return err
 			}
 		}
-		if _, err := a.startOneShot(p.Scenario, p.Purpose); err != nil {
+		if _, err := a.startOneShot(oneShot.Scenario, oneShot.Purpose); err != nil {
 			a.coord.note("承認された単発実行を始められませんでした: " + err.Error())
 		}
 	}

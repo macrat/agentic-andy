@@ -50,6 +50,27 @@ test("単発実行の承認カードは 3 つのボタンを持つ", async ({ pa
   expect(await calls(page)).toContainEqual(["Decide", "a2", "always"]);
 });
 
+test("単発実行の承認カードでシナリオを直すと、直したもので承認する", async ({ page }) => {
+  await open(page);
+  const card = page.locator(".card.approval").nth(1);
+  await card.getByRole("button", { name: "シナリオのフロー" }).click();
+  await card.locator(".flow > .flow-block > .flow-add").click();
+  await expect(card.getByText("直したシナリオで承認します。")).toBeVisible();
+  await card.getByRole("button", { name: "一度だけ承認" }).click();
+  const decide = (await calls(page)).find((c: unknown[]) => c[0] === "Decide" && c[1] === "a2");
+  expect(JSON.parse(decide[3]).steps.at(-1)).toMatchObject({ set: {} });
+});
+
+test("タスクの承認カードでシナリオを直すと、人の編集として保存する", async ({ page }) => {
+  await open(page);
+  const card = page.locator(".card.approval").first();
+  await card.getByRole("button", { name: "シナリオのフロー" }).click();
+  await card.locator(".flow > .flow-block > .flow-add").click();
+  await expect(card.getByRole("button", { name: "承認", exact: true })).toBeDisabled();
+  await card.getByRole("button", { name: "直したものを保存" }).click();
+  expect((await calls(page)).some((c: unknown[]) => c[0] === "SaveTask")).toBe(true);
+});
+
 test("秘密情報の入力カードは値を表示しない", async ({ page }) => {
   await open(page);
   const card = page.locator(".card.secret");

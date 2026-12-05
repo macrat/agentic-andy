@@ -119,7 +119,10 @@ export function installMock(initial: { setupNeeded?: boolean; noTray?: boolean }
       setTimeout(() => { s.thinking = false; post({ role: "coordinator", text: "了解しました。" }); emit("thinking"); }, 50);
     },
     Approval: (id: string) => s.approvals[id],
-    Decide: (id: string, d: string) => { s.calls.push(["Decide", id, d]); s.approvals[id].status = ["cancel", "reject"].includes(d) ? "rejected" : "approved"; emit("chat"); },
+    Decide: (id: string, d: string, edited: Any) => {
+      s.calls.push(edited ? ["Decide", id, d, JSON.stringify(edited)] : ["Decide", id, d]);
+      s.approvals[id].status = ["cancel", "reject"].includes(d) ? "rejected" : "approved"; emit("chat");
+    },
     DecideFailure: (id: string, d: string) => { s.calls.push(["DecideFailure", id, d]); s.runs[0].decision = d; emit("runs", id); },
     SecretRequest: (id: string) => s.secretRequests[id],
     SubmitSecret: (id: string, v: string) => { s.secretValues[id] = v; s.secretRequests[id].done = true; emit("settings"); },

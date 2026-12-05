@@ -1,7 +1,7 @@
 // コーディネーターとのチャット。依頼・承認・秘密情報の入力・失敗の報告が流れる。カードは表示するたびに最新の状態を出す。
 import { marked } from "marked";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { api, errorText, useAction, useLive, useRun, type Attachment, type ChatMessage } from "./api";
+import { api, errorText, useAction, useLive, useRun, type Attachment, type ChatMessage, type Report, type Scenario } from "./api";
 import { DataFlow } from "./DataFlow";
 import { Flow } from "./Flow";
 import { Investigation, SentList, timeText, statusLabel } from "./labels";
@@ -61,6 +61,8 @@ function Card({ m }: { m: ChatMessage }) {
 
 const decided: Record<string, string> = { approved: "承認しました", rejected: "キャンセルしました" };
 
+// ApprovalCard は承認カード。シナリオのフローはカードの上で直せる。タスクは直したものを人の編集として保存し、
+// 単発実行は直したもので承認する。
 function ApprovalCard({ id, text }: { id: string; text: string }) {
   const [live, setLive] = useState(true);
   // 決まった承認はもう変わらないので、読み直さない。
@@ -68,11 +70,28 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
   useEffect(() => { if (ap && ap.status !== "pending") setLive(false); }, [ap?.status]);
   const [error, busy, act] = useAction();
   const [showFlow, setShowFlow] = useState(false);
+  const [draft, setDraft] = useState<Scenario>();
+  const [draftReport, setDraftReport] = useState<Report>();
+  useEffect(() => {
+    setDraftReport(undefined);
+    if (!draft) return;
+    const t = setTimeout(() => api.check(draft, ap?.version?.triggers ?? []).then(setDraftReport, () => {}), 300);
+    return () => clearTimeout(t);
+  }, [draft]);
   if (!ap) return <div class="card">{text}</div>;
   const pending = ap.status === "pending";
-  const decide = (d: string) => act(() => api.decide(id, d));
-  const report = ap.oneShot?.report ?? ap.version?.report;
-  const scenario = ap.oneShot?.scenario ?? ap.version?.scenario;
+  const decide = (d: string) => act(() => api.decide(id, d, ap.kind === "oneshot" ? draft : undefined));
+  const original = ap.oneShot?.scenario ?? ap.version?.scenario;
+  const scenario = draft ?? original;
+  const report = draftReport ?? ap.oneShot?.report ?? ap.version?.report;
+  const editable = pending && (ap.kind === "oneshot" || (ap.kind === "task" && !!ap.task && !!ap.version));
+  const saveTask = () => act(async () => {
+    const res = await api.saveTask(ap.task!.id, {
+      title: ap.task!.title, description: ap.task!.description, scenario: draft!, triggers: ap.version!.triggers, browserVisible: ap.task!.browserVisible,
+    });
+    if (res.problems) { setDraftReport(res.problems); throw new Error("シナリオに誤りがあるので保存できません。"); }
+    setDraft(undefined);
+  });
   return (
     <div class={`card approval${pending ? "" : " done"}`}>
       <div class="card-title"><i class="codicon codicon-shield" /> {text}</div>
@@ -92,7 +111,15 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
           <button class="link" onClick={() => setShowFlow(!showFlow)}>
             <i class={`codicon codicon-chevron-${showFlow ? "down" : "right"}`} /> シナリオのフロー
           </button>
-          {showFlow && <Flow scenario={scenario} />}
+          {showFlow && <Flow scenario={scenario} onChange={editable ? setDraft : undefined} />}
+        </div>
+      )}
+      {draft && (
+        <div class="notice">
+          <i class="codicon codicon-edit" />
+          {ap.kind === "task" ? " 直したシナリオを保存すると、人の編集としてすぐ有効になり、この承認は取り下げられます。" : " 直したシナリオで承認します。"}
+          {ap.kind === "task" && <button class="primary" disabled={busy} onClick={saveTask}>直したものを保存</button>}
+          <button onClick={() => setDraft(undefined)}>直すのをやめる</button>
         </div>
       )}
       {pending ? (
@@ -105,7 +132,7 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
             </>
           ) : (
             <>
-              <button class="primary" disabled={busy} onClick={() => decide("approve")}>承認</button>
+              <button class="primary" disabled={busy || !!draft} onClick={() => decide("approve")}>承認</button>
               <button disabled={busy} onClick={() => decide("cancel")}>キャンセル</button>
             </>
           )}

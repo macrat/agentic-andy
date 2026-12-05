@@ -177,7 +177,9 @@ func (s *Service) Chat(before int64) ([]*store.ChatMessage, error) {
 func (s *Service) SendChat(text string, files []app.Attachment) error { return s.a.Chat(text, files) }
 
 func (s *Service) Approval(id string) (*app.ApprovalView, error) { return s.a.ApprovalView(id) }
-func (s *Service) Decide(id, decision string) error              { return s.a.Decide(id, decision) }
+func (s *Service) Decide(id, decision string, edited json.RawMessage) error {
+	return s.a.Decide(id, decision, edited)
+}
 func (s *Service) DecideFailure(runID, decision string) error {
 	return s.a.DecideFailure(runID, decision)
 }

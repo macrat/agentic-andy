@@ -102,7 +102,8 @@ export const api = {
   chat: (before: number) => call<ChatMessage[]>("Chat", before),
   sendChat: (text: string, files: Attachment[]) => call<void>("SendChat", text, files),
   approval: (id: string) => call<Approval>("Approval", id),
-  decide: (id: string, decision: string) => call<void>("Decide", id, decision),
+  // edited は、単発実行の承認でカードの上で直したシナリオ。
+  decide: (id: string, decision: string, edited?: Scenario) => call<void>("Decide", id, decision, edited ?? null),
   decideFailure: (runId: string, decision: string) => call<void>("DecideFailure", runId, decision),
   secretRequest: (id: string) => call<SecretRequest>("SecretRequest", id),
   submitSecret: (id: string, value: string) => call<void>("SubmitSecret", id, value),
