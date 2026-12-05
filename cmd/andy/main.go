@@ -32,6 +32,7 @@ import (
 	"github.com/macrat/agentic-andy/frontend"
 	"github.com/macrat/agentic-andy/internal/api"
 	"github.com/macrat/agentic-andy/internal/gui"
+	"github.com/macrat/agentic-andy/internal/investigate"
 	"github.com/macrat/agentic-andy/internal/ops"
 	"github.com/macrat/agentic-andy/internal/scenario"
 	"github.com/macrat/agentic-andy/internal/secrets"
@@ -118,7 +119,10 @@ func start(c config, log *slog.Logger) (*server, error) {
 	if err != nil {
 		return nil, err
 	}
-	svc, err := service.Open(service.Options{Dir: c.dir, Secrets: secrets.Keyring{}, Families: ops.Families, Logger: log})
+	svc, err := service.Open(service.Options{
+		Dir: c.dir, Secrets: secrets.Keyring{}, Families: ops.Families, Logger: log,
+		Investigate: investigate.Investigator{Secrets: secrets.Keyring{}}.Run,
+	})
 	if err != nil {
 		l.Close()
 		return nil, err
