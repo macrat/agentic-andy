@@ -165,6 +165,8 @@ func (a *App) SaveSettings(s *Settings) error {
 	if err != nil {
 		return err
 	}
+	// 一時停止は SetPaused だけで切り替える(画面で設定を開いている間に一時停止を切り替えても、保存で戻さないため)。
+	s.Paused = old.Paused
 	if err := a.DB.SetSetting(settingsKey, s); err != nil {
 		return err
 	}

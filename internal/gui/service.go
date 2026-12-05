@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path"
 
 	"github.com/macrat/agentic-andy/internal/app"
 	"github.com/macrat/agentic-andy/internal/scenario"
@@ -133,31 +134,24 @@ func (s *Service) ExportTask(id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	path, err := s.files.Save("タスクをエクスポート", t.Title+".json")
-	if err != nil || path == "" {
+	file, err := s.files.Save("タスクをエクスポート", t.Title+".json")
+	if err != nil || file == "" {
 		return false, err
 	}
-	return true, os.WriteFile(path, b, 0o600)
+	return true, os.WriteFile(file, b, 0o600)
 }
 
 // ImportTask はファイルからタスクを取り込む。取り込んだタスクは承認を待つ。選ぶのをやめたら nil。
 func (s *Service) ImportTask() (*app.SaveResult, error) {
-	path, err := s.files.Open("タスクをインポート")
-	if err != nil || path == "" {
+	file, err := s.files.Open("タスクをインポート")
+	if err != nil || file == "" {
 		return nil, err
 	}
-	return s.a.ImportFile(path)
+	return s.a.ImportFile(file)
 }
 
 func (s *Service) Runs(taskID string, limit int) ([]*store.Run, error) {
-	runs, err := s.a.DB.Runs(taskID, limit)
-	for _, r := range runs {
-		r.Scenario = nil
-	}
-	if runs == nil {
-		runs = []*store.Run{}
-	}
-	return runs, err
+	return s.a.Runs(taskID, limit)
 }
 
 func (s *Service) Run(id string) (*app.RunView, error) { return s.a.RunView(id) }
@@ -192,18 +186,9 @@ func (s *Service) SaveArtifact(name string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	path, err := s.files.Save("ファイルを保存", baseName(name))
-	if err != nil || path == "" {
+	file, err := s.files.Save("ファイルを保存", path.Base(name))
+	if err != nil || file == "" {
 		return false, err
 	}
-	return true, os.WriteFile(path, b, 0o600)
-}
-
-func baseName(name string) string {
-	for i := len(name) - 1; i >= 0; i-- {
-		if name[i] == '/' {
-			return name[i+1:]
-		}
-	}
-	return name
+	return true, os.WriteFile(file, b, 0o600)
 }

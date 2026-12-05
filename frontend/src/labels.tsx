@@ -1,4 +1,4 @@
-// 画面に出す言葉。
+// 画面に出す言葉と印。
 import type { RunStatus, Trigger } from "./api";
 
 // endpoint は読み先・送り先の名前を、利用者に分かる言葉にする。
@@ -21,8 +21,8 @@ export const statusLabel: Record<RunStatus, string> = {
   running: "実行中", waiting: "待機中", succeeded: "成功", failed: "失敗", canceled: "中止",
 };
 
-export const statusIcon: Record<RunStatus, string> = {
-  running: "sync~spin", waiting: "watch", succeeded: "pass", failed: "error", canceled: "circle-slash",
+const statusIcon: Record<RunStatus, string> = {
+  running: "sync codicon-modifier-spin", waiting: "watch", succeeded: "pass", failed: "error", canceled: "circle-slash",
 };
 
 export const perLabel: Record<string, string> = { hour: "1 時間", day: "1 日", week: "1 週間" };
@@ -65,4 +65,9 @@ const triggerTypeLabel: Record<string, string> = { schedule: "スケジュール
 export function triggerKind(trigger?: Record<string, unknown>): string {
   const t = String(trigger?.type ?? "");
   return triggerTypeLabel[t] ?? t;
+}
+
+// StatusIcon は実行の結果の印。
+export function StatusIcon({ status, title }: { status: RunStatus; title?: string }) {
+  return <i class={`codicon codicon-${statusIcon[status]} st-${status}`} title={title} />;
 }

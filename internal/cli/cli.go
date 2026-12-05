@@ -100,27 +100,6 @@ type usageError string
 
 func (e usageError) Error() string { return string(e) + "(andy help で使い方を表示)" }
 
-// Open はデータフォルダをロックして開く。
-func Open(dataDir string, lg *slog.Logger) (*app.App, func(), error) {
-	if dataDir == "" {
-		d, err := instance.DefaultDataDir()
-		if err != nil {
-			return nil, nil, err
-		}
-		dataDir = d
-	}
-	unlock, err := instance.Lock(dataDir)
-	if err != nil {
-		return nil, nil, err
-	}
-	a, err := app.Open(app.Options{DataDir: dataDir, Log: lg})
-	if err != nil {
-		unlock()
-		return nil, nil, err
-	}
-	return a, func() { a.Close(); unlock() }, nil
-}
-
 func run(ctx context.Context, dataDir string, args []string, io IO) error {
 	cmd, args := args[0], args[1:]
 	switch cmd {
@@ -128,7 +107,7 @@ func run(ctx context.Context, dataDir string, args []string, io IO) error {
 	default:
 		return usageError("コマンド " + cmd + " はありません")
 	}
-	a, closeApp, err := Open(dataDir, slog.New(slog.NewTextHandler(io.Err, nil)))
+	a, closeApp, err := instance.Open(dataDir, slog.New(slog.NewTextHandler(io.Err, nil)))
 	if err != nil {
 		return err
 	}
@@ -267,15 +246,9 @@ func (c *cmdCtx) task(args []string) error {
 		if len(args) == 1 {
 			id = args[0]
 		}
-		runs, err := c.a.DB.Runs(id, 100)
+		runs, err := c.a.Runs(id, 100)
 		if err != nil {
 			return err
-		}
-		for _, r := range runs {
-			r.Scenario = nil
-		}
-		if runs == nil {
-			runs = []*store.Run{}
 		}
 		printJSON(c.io.Out, runs)
 	case "log":

@@ -2,7 +2,7 @@
 import { useState } from "preact/hooks";
 import { api, errorText, useLive } from "./api";
 import { Flow } from "./Flow";
-import { statusIcon, statusLabel, timeText, triggerKind } from "./labels";
+import { StatusIcon, statusLabel, timeText, triggerKind } from "./labels";
 import { navigate } from "./route";
 
 const kindLabel: Record<string, string> = { op: "操作", sent: "送信", uncertain: "送信済みとみなした", error: "誤り", wait: "待機", log: "記録" };
@@ -20,7 +20,7 @@ export function RunDetail({ id }: { id: string }) {
     <div class="page run-detail">
       <div class="page-head">
         <h2>
-          <i class={`codicon codicon-${statusIcon[run.status].replace("~spin", "")} st-${run.status}`} /> {statusLabel[run.status]}
+          <StatusIcon status={run.status} /> {statusLabel[run.status]}
           {run.taskId && <> ・ <a onClick={() => navigate(`/tasks/${run.taskId}`)}>{run.taskTitle ?? run.taskId}</a></>}
           {run.version ? <span class="muted"> バージョン {run.version}</span> : null}
         </h2>

@@ -263,3 +263,17 @@ func TestCheckUndefinedServer(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+func TestToolsOperation(t *testing.T) {
+	s := stdioScenario(t, `"steps": [{"id": "t", "op": "mcp.tools", "args": {"server": "local"}, "as": "tools"}],
+		"output": "[$tools[].name] | sort"`)
+	r := scenario.Check(s, catalog(), scenario.CheckOptions{})
+	if !r.OK() || len(r.Sends) != 1 || r.Sends[0].Dest != "mcp:local" {
+		t.Fatalf("ツールの一覧を読むことが MCP サーバーとつながることとして出ない: %+v", r)
+	}
+	out, _ := testutil.Run(t, s, catalog(), testutil.NewServices())
+	names, _ := out.Output.([]any)
+	if out.Status != engine.Succeeded || len(names) == 0 || names[0] != "add" {
+		t.Fatalf("%+v", out)
+	}
+}

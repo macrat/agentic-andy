@@ -140,7 +140,7 @@ func (a *App) SaveTask(author, id string, spec TaskSpec) (*SaveResult, error) {
 	if !report.OK() {
 		return nil, &ProblemsError{report}
 	}
-	scen, err := compactJSON(spec.Scenario)
+	scen, err := indentJSON(spec.Scenario)
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +197,7 @@ func (a *App) SaveTask(author, id string, spec TaskSpec) (*SaveResult, error) {
 	return &res, nil
 }
 
-func compactJSON(raw json.RawMessage) (json.RawMessage, error) {
+func indentJSON(raw json.RawMessage) (json.RawMessage, error) {
 	var v any
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return nil, err

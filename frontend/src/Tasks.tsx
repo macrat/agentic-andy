@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import { api, errorText, useLive, type Report, type Scenario, type TaskView, type Trigger } from "./api";
 import { DataFlow } from "./DataFlow";
 import { errorMarks, Flow } from "./Flow";
-import { authorLabel, statusIcon, statusLabel, timeText, triggerKind, triggerText } from "./labels";
+import { authorLabel, StatusIcon, statusLabel, timeText, triggerKind, triggerText } from "./labels";
 import { navigate } from "./route";
 
 export function TaskList({ selected }: { selected?: string }) {
@@ -34,7 +34,7 @@ function TaskRow({ t, selected }: { t: TaskView; selected: boolean }) {
     <div class={`task-row${selected ? " selected" : ""}${t.enabled ? "" : " disabled"}`} onClick={() => navigate(`/tasks/${t.id}`)}>
       <div class="task-row-title">
         {t.running > 0 ? <i class="codicon codicon-sync codicon-modifier-spin" title="実行中" />
-          : t.lastRun ? <i class={`codicon codicon-${statusIcon[t.lastRun.status].replace("~spin", "")} st-${t.lastRun.status}`} title={`前回: ${statusLabel[t.lastRun.status]}`} />
+          : t.lastRun ? <StatusIcon status={t.lastRun.status} title={`前回: ${statusLabel[t.lastRun.status]}`} />
           : <i class="codicon codicon-circle-large-outline" />}
         <span>{t.title}</span>
         {t.pending && <span class="badge warn">承認待ち</span>}
@@ -145,7 +145,7 @@ export function TaskDetail({ id }: { id: string }) {
             <tbody>
               {runs?.map((r) => (
                 <tr onClick={() => navigate(`/runs/${r.id}`)}>
-                  <td><i class={`codicon codicon-${statusIcon[r.status].replace("~spin", "")} st-${r.status}`} /> {statusLabel[r.status]}</td>
+                  <td><StatusIcon status={r.status} /> {statusLabel[r.status]}</td>
                   <td>{timeText(r.startedAt)}</td>
                   <td class="muted">{triggerKind(r.trigger)}</td>
                   <td class="muted ellipsis">{r.status === "waiting" ? `${timeText(r.waitUntil)} に再開` : r.error ?? ""}</td>

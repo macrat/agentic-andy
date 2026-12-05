@@ -2,9 +2,13 @@
 package opdoc
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"sort"
 	"strings"
 
+	"github.com/macrat/agentic-andy/internal/agent"
 	"github.com/macrat/agentic-andy/internal/engine"
 	"github.com/macrat/agentic-andy/internal/scenario"
 )
@@ -69,4 +73,49 @@ func Define(op *engine.Op) Definition {
 		d.Output = scenario.TNull.String()
 	}
 	return d
+}
+
+// MCPLister は、シナリオの MCP サーバーのツールの一覧を返す(LLM のツールで MCP のツールも探せるようにするため)。
+type MCPLister func(ctx context.Context, server string) (any, error)
+
+// Tools は、操作を探すツールと定義を読むツール。mcp があれば、MCP サーバーのツールも探せる。
+func Tools(cat engine.Catalog, mcp MCPLister) []*agent.Tool {
+	props := map[string]any{"query": map[string]any{"type": "string"}}
+	desc := "語を含む操作の名前と説明の一覧を返す。query が空ならすべて。"
+	if mcp != nil {
+		props["mcp_server"] = map[string]any{"type": "string"}
+		desc += "mcp_server を渡すと、そのシナリオの MCP サーバーのツールを返す。"
+	} else {
+		desc += "MCP サーバーのツールは、mcp.tools 操作を使う単発のシナリオで調べる。"
+	}
+	return []*agent.Tool{
+		{Name: "search_operations", Summary: "シナリオで使える操作を探す", Description: desc, Schema: agent.Schema(props),
+			Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
+				args, err := agent.Decode[struct {
+					Query     string `json:"query"`
+					MCPServer string `json:"mcp_server"`
+				}](raw)
+				if err != nil {
+					return "", err
+				}
+				if args.MCPServer != "" && mcp != nil {
+					list, err := mcp(ctx, args.MCPServer)
+					return agent.JSON(list), err
+				}
+				return agent.JSON(Search(cat, args.Query)), nil
+			}},
+		{Name: "read_operation", Summary: "操作の定義(引数と結果の型)を読む", Description: "操作の名前を渡すと、引数と結果の型を返す。",
+			Schema: agent.Schema(map[string]any{"name": map[string]any{"type": "string"}}, "name"),
+			Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
+				args, err := agent.Decode[struct{ Name string }](raw)
+				if err != nil {
+					return "", err
+				}
+				op, ok := cat[args.Name]
+				if !ok {
+					return "", fmt.Errorf("操作 %s はありません", args.Name)
+				}
+				return agent.JSON(Define(op)), nil
+			}},
+	}
 }

@@ -376,3 +376,18 @@ func TestSecretsAreNotReadable(t *testing.T) {
 		t.Fatal("キーチェーンに残っている")
 	}
 }
+
+func TestSaveSettingsKeepsPause(t *testing.T) {
+	a, _ := openApp(t)
+	s, _ := a.Settings()
+	if err := a.SetPaused(true); err != nil {
+		t.Fatal(err)
+	}
+	// 一時停止する前に開いた設定を保存しても、一時停止は戻らない。
+	if err := a.SaveSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	if s2, _ := a.Settings(); !s2.Paused {
+		t.Fatal("設定の保存で一時停止が外れる")
+	}
+}

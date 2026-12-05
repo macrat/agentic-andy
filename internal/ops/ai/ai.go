@@ -213,42 +213,13 @@ func readImages(c *engine.Call, paths []string) ([]llm.Image, error) {
 // tools は llm.chat の LLM に渡すツール。
 func tools(c *engine.Call, allow []string) []*agent.Tool {
 	ops := c.Ops().Without("llm.chat")
-	ts := []*agent.Tool{
-		{Name: "search_operations", Summary: "シナリオで使える操作(MCP のツールを含む)を探す",
-			Description: "語を含む操作の名前と説明の一覧を返す。query が空ならすべて。mcp_server を渡すと、そのシナリオの MCP サーバーのツールを返す。",
-			Schema:      agent.Schema(map[string]any{"query": map[string]any{"type": "string"}, "mcp_server": map[string]any{"type": "string"}}),
-			Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
-				args, err := agent.Decode[struct {
-					Query     string `json:"query"`
-					MCPServer string `json:"mcp_server"`
-				}](raw)
-				if err != nil {
-					return "", err
-				}
-				if args.MCPServer != "" {
-					if !slices.ContainsFunc(allow, func(p string) bool { return MatchDest(p, DestMCP(args.MCPServer)) }) {
-						return "", fmt.Errorf("MCP サーバー %s は送り先として許されていません", args.MCPServer)
-					}
-					list, err := mcp.ListTools(ctx, c, args.MCPServer)
-					return agent.JSON(list), err
-				}
-				return agent.JSON(opdoc.Search(ops, args.Query)), nil
-			}},
-		{Name: "read_operation", Summary: "操作の定義(引数と結果の型)を読む",
-			Description: "操作の名前を渡すと、引数と結果の型を返す。",
-			Schema:      agent.Schema(map[string]any{"name": map[string]any{"type": "string"}}, "name"),
-			Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
-				args, err := agent.Decode[struct{ Name string }](raw)
-				if err != nil {
-					return "", err
-				}
-				op, ok := ops[args.Name]
-				if !ok {
-					return "", fmt.Errorf("操作 %s はありません", args.Name)
-				}
-				return agent.JSON(opdoc.Define(op)), nil
-			}},
-		{Name: "run_scenario", Summary: "単発のシナリオを実行して出力を受け取る(送り先は許されたものだけ)",
+	ts := append(opdoc.Tools(ops, func(ctx context.Context, server string) (any, error) {
+		if !slices.ContainsFunc(allow, func(p string) bool { return MatchDest(p, DestMCP(server)) }) {
+			return nil, fmt.Errorf("MCP サーバー %s は送り先として許されていません", server)
+		}
+		return mcp.ListTools(ctx, c, server)
+	}),
+		&agent.Tool{Name: "run_scenario", Summary: "単発のシナリオを実行して出力を受け取る(送り先は許されたものだけ)",
 			Description: "scenario にシナリオの JSON を渡す。許された送り先: " + strings.Join(allow, ", ") + "。この呼び出しの MCP サーバーの定義はシナリオの mcp に同じ名前で書く。",
 			Schema:      agent.Schema(map[string]any{"scenario": map[string]any{"type": "object"}}, "scenario"),
 			Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -257,8 +228,7 @@ func tools(c *engine.Call, allow []string) []*agent.Tool {
 					return "", err
 				}
 				return runSub(ctx, c, ops, allow, args.Scenario)
-			}},
-	}
+			}})
 	if slices.Contains(allow, DestJev) {
 		ts = append(ts, &agent.Tool{Name: "jev", Summary: "Jev(TypeSafe AI)に判定させる",
 			Description: "state(判定の対象)と questions(名前→{type: noul|choice|score, instructions, criteria})を渡す。jev.judge 操作と同じ。",

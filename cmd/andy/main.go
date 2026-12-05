@@ -16,6 +16,7 @@ import (
 
 	"github.com/macrat/agentic-andy/internal/cli"
 	"github.com/macrat/agentic-andy/internal/gui"
+	"github.com/macrat/agentic-andy/internal/instance"
 )
 
 func main() {
@@ -34,7 +35,7 @@ func main() {
 		os.Exit(2)
 	}
 	lg := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	a, closeApp, err := cli.Open(*dataDir, lg)
+	a, closeApp, err := instance.Open(*dataDir, lg)
 	if err != nil {
 		gui.ShowError(err.Error())
 		os.Exit(1)

@@ -9,7 +9,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/macrat/agentic-andy/internal/app"
-	"github.com/macrat/agentic-andy/internal/store"
 )
 
 // serve はタスクをスケジュールに沿って実行し、標準入出力で MCP サーバーとして CLI と同じ機能を出す。
@@ -156,14 +155,7 @@ func NewMCPServer(a *app.App) *mcp.Server {
 		return "変更しました", err
 	})
 	tool(s, "task_runs", "実行記録の一覧(新しい順)。task_id を渡すとそのタスクだけ", func(ctx context.Context, in runsArg) (any, error) {
-		runs, err := a.DB.Runs(in.TaskID, 100)
-		for _, r := range runs {
-			r.Scenario = nil
-		}
-		if runs == nil {
-			runs = []*store.Run{}
-		}
-		return runs, err
+		return a.Runs(in.TaskID, 100)
 	})
 	tool(s, "run_log", "実行ログ(手順ごとの記録)", func(ctx context.Context, in runIDArg) (any, error) { return a.RunView(in.RunID) })
 	tool(s, "secret_list", "秘密情報の一覧(オリジンと名前だけ。値は返さない)", func(ctx context.Context, _ struct{}) (any, error) { return a.DB.Secrets() })

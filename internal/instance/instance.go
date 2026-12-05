@@ -1,13 +1,17 @@
-// Package instance は、データフォルダの場所と、同じデータフォルダを開くプロセスを 1 つに限るロック。
+// Package instance は、データフォルダの場所を決め、同じデータフォルダを開くプロセスを 1 つに限って App を開く。
+// GUI と CLI のどの組み合わせでも二重に起動しない。
 package instance
 
 import (
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
 
 	"github.com/gofrs/flock"
+
+	"github.com/macrat/agentic-andy/internal/app"
 )
 
 // DefaultDataDir は OS ごとのデータフォルダ。
@@ -50,4 +54,25 @@ func Lock(dataDir string) (func(), error) {
 		return nil, ErrRunning
 	}
 	return func() { _ = l.Unlock() }, nil
+}
+
+// Open はデータフォルダ(空なら OS ごとの既定の場所)をロックして App を開く。返した関数で閉じてロックを外す。
+func Open(dataDir string, lg *slog.Logger) (*app.App, func(), error) {
+	if dataDir == "" {
+		d, err := DefaultDataDir()
+		if err != nil {
+			return nil, nil, err
+		}
+		dataDir = d
+	}
+	unlock, err := Lock(dataDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	a, err := app.Open(app.Options{DataDir: dataDir, Log: lg})
+	if err != nil {
+		unlock()
+		return nil, nil, err
+	}
+	return a, func() { a.Close(); unlock() }, nil
 }

@@ -512,6 +512,21 @@ func (j *journal) CountSince(step string, since time.Time) (int, error) {
 	return j.a.DB.CountOps(j.run.TaskID, j.run.ID, step, since)
 }
 
+// Runs は実行の一覧を新しい順に返す(シナリオは省く)。taskID が空ならすべて。
+func (a *App) Runs(taskID string, limit int) ([]*store.Run, error) {
+	runs, err := a.DB.Runs(taskID, limit)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range runs {
+		r.Scenario = nil
+	}
+	if runs == nil {
+		runs = []*store.Run{}
+	}
+	return runs, nil
+}
+
 // RunView は実行の詳細。
 type RunView struct {
 	*store.Run
