@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/macrat/agentic-andy/internal/api"
+	"github.com/macrat/agentic-andy/internal/coordinator"
 	"github.com/macrat/agentic-andy/internal/op"
 	"github.com/macrat/agentic-andy/internal/ops/artifact"
 	"github.com/macrat/agentic-andy/internal/ops/file"
@@ -60,7 +61,7 @@ func setup(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(api.New(svc, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	srv := httptest.NewServer(api.New(svc, coordinator.New(svc, &secrets.Memory{}), slog.New(slog.NewTextHandler(io.Discard, nil))))
 	t.Cleanup(func() {
 		srv.Close()
 		svc.Close()
@@ -534,6 +535,19 @@ func TestValues(t *testing.T) {
 	}
 	if e.do("GET", "/api/kv", "", &list); len(list) != 1 {
 		t.Errorf("after delete = %v", list)
+	}
+}
+
+func TestChat(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	var messages []any
+	if code := e.do("GET", "/api/chat", "", &messages); code != 200 || len(messages) != 0 {
+		t.Errorf("GET /api/chat = %d %v", code, messages)
+	}
+	var errs errorsBody
+	if code := e.do("POST", "/api/chat", `{"text":""}`, &errs); code != 400 || errs.Errors[0].Path != "/text" {
+		t.Errorf("POST /api/chat = %d %+v", code, errs)
 	}
 }
 

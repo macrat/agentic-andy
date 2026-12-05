@@ -1,4 +1,4 @@
-// Package api は、GUI・CLI・コーディネーターが使う HTTP JSON API。すべて /api の下に置く。
+// Package api は、GUI と CLI が使う HTTP JSON API。すべて /api の下に置く。
 //
 // 手元からだけ使えるように、ホスト名が手元のもののときだけ答え、書き込みは JSON の要求だけを受ける
 // (ほかのサイトのページからは、事前確認なしに送れない)。
@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/macrat/agentic-andy/internal/coordinator"
 	"github.com/macrat/agentic-andy/internal/diag"
 	"github.com/macrat/agentic-andy/internal/service"
 )
@@ -41,7 +42,7 @@ type handler struct {
 }
 
 // New は API の http.Handler を返す。
-func New(s *service.Service, log *slog.Logger) http.Handler {
+func New(s *service.Service, c *coordinator.Coordinator, log *slog.Logger) http.Handler {
 	h := &handler{s: s, log: log}
 	mux := http.NewServeMux()
 	route := func(pattern string, f func(w http.ResponseWriter, r *http.Request) error) {
@@ -237,6 +238,21 @@ func New(s *service.Service, log *slog.Logger) http.Handler {
 	})
 	route("GET /api/settings/schema", func(w http.ResponseWriter, r *http.Request) error {
 		return ok(w, s.SettingsSchema(), nil)
+	})
+	route("GET /api/chat", func(w http.ResponseWriter, r *http.Request) error {
+		v, err := c.Messages(r.Context())
+		return ok(w, v, err)
+	})
+	route("POST /api/chat", func(w http.ResponseWriter, r *http.Request) error {
+		var body struct {
+			Text string            `json:"text"`
+			Refs []coordinator.Ref `json:"refs"`
+		}
+		if err := read(r, &body); err != nil {
+			return err
+		}
+		v, err := c.Send(r.Context(), body.Text, body.Refs)
+		return ok(w, v, err)
 	})
 	route("/api/", func(w http.ResponseWriter, r *http.Request) error {
 		return status(http.StatusNotFound, diag.List{{Message: "ない API です: " + r.Method + " " + r.URL.Path}})

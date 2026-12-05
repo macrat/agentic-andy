@@ -1,4 +1,4 @@
-// Package store は、下書き・承認済みのタスク・実行とその記録・経過・設定・アーティファクトの目録・タスクをまたいで共有する値を 1 つの SQLite ファイルに置く。
+// Package store は、下書き・承認済みのタスク・実行とその記録・経過・設定・アーティファクトの目録・タスクをまたいで共有する値・コーディネーターとの会話を 1 つの SQLite ファイルに置く。
 // 書き込みはトランザクションで行うので、途中で止まっても壊れない。
 package store
 
@@ -96,6 +96,10 @@ var migrations = []string{
 		origin TEXT NOT NULL,
 		name TEXT NOT NULL,
 		PRIMARY KEY (origin, name)
+	);`,
+	`CREATE TABLE chat (
+		seq INTEGER PRIMARY KEY AUTOINCREMENT,
+		body TEXT NOT NULL
 	);`,
 	// trial は試しに動かした実行。flags はアプリ全体の切り替え(スケジューラーの一時停止など)
 	`ALTER TABLE runs ADD COLUMN trial INTEGER NOT NULL DEFAULT 0;
@@ -762,6 +766,36 @@ func (s *Store) AddSecretName(ctx context.Context, n SecretName) error {
 func (s *Store) DeleteSecretName(ctx context.Context, n SecretName) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM secrets WHERE origin = ? AND name = ?`, n.Origin, n.Name)
 	return err
+}
+
+// Chat はコーディネーターとの会話の発言を古い順に返す。
+func (s *Store) Chat(ctx context.Context) ([]json.RawMessage, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT body FROM chat ORDER BY seq`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []json.RawMessage{}
+	for rows.Next() {
+		var body string
+		if err := rows.Scan(&body); err != nil {
+			return nil, err
+		}
+		out = append(out, json.RawMessage(body))
+	}
+	return out, rows.Err()
+}
+
+// AddChat は会話に発言を順に足す。すべて足すか、何も足さない。
+func (s *Store) AddChat(ctx context.Context, bodies ...json.RawMessage) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		for _, b := range bodies {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO chat (body) VALUES (?)`, string(b)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // Flag はアプリ全体の切り替えが入っているか。置いていなければ false。
