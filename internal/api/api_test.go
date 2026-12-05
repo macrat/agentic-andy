@@ -46,7 +46,7 @@ func setup(t *testing.T) *env {
 					return nil, ctx.Err()
 				}
 			}},
-			{Name: "t.send", Effect: true, Send: true, Args: []*op.Arg{{Name: "value"}}, Run: func(context.Context, *op.Call) (any, error) {
+			{Name: "t.send", Effect: true, Args: []*op.Arg{{Name: "value"}}, Run: func(context.Context, *op.Call) (any, error) {
 				panic("試しに動かすときは送らない")
 			}},
 		},
@@ -178,12 +178,7 @@ func TestRunLifecycle(t *testing.T) {
 	}
 
 	// 経過を購読しておく
-	req, _ := http.NewRequest("GET", e.url+"/api/runs/"+started.ID+"/events", nil)
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
+	stream := e.stream("/api/runs/" + started.ID + "/events")
 
 	close(e.gate)
 	run := e.waitState(started.ID, "done")
@@ -195,7 +190,7 @@ func TestRunLifecycle(t *testing.T) {
 	}
 
 	types := []string{}
-	for ev := range events(res.Body) {
+	for ev := range events(stream) {
 		types = append(types, ev["type"].(string))
 		if ev["state"] == "done" {
 			break
@@ -241,14 +236,10 @@ func TestAllEventsStreamsNewEventsOfEveryRun(t *testing.T) {
 	e.waitState(first.ID, "done")
 
 	// 購読する前の経過は送らない
-	res, err := http.Get(e.url + "/api/events")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
+	stream := e.stream("/api/events")
 	var second struct{ ID string }
 	e.do("POST", "/api/tasks/demo/runs", `{"params":{"n":2}}`, &second)
-	for ev := range events(res.Body) {
+	for ev := range events(stream) {
 		if ev["run"] != second.ID || ev["task"] != "demo" {
 			t.Fatalf("event = %v", ev)
 		}
@@ -599,11 +590,18 @@ func TestSchedulerPause(t *testing.T) {
 	if code := e.do("PUT", "/api/scheduler", `{}`, nil); code != 400 {
 		t.Errorf("empty body: %d", code)
 	}
+	stream := bufio.NewScanner(e.stream("/api/events"))
 	if code := e.do("PUT", "/api/scheduler", `{"paused":true}`, nil); code != 204 {
 		t.Fatalf("pause: %d", code)
 	}
 	if e.do("GET", "/api/scheduler", "", &got); !got.Paused {
 		t.Error("not paused")
+	}
+	// 画面にも知らせる
+	for want := range strings.SplitSeq("event: scheduler\ndata: {\"paused\":true}", "\n") {
+		if !stream.Scan() || stream.Text() != want {
+			t.Fatalf("stream = %q, want %q", stream.Text(), want)
+		}
 	}
 }
 

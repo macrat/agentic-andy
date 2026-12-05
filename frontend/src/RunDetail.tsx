@@ -5,7 +5,7 @@ import { Link } from "wouter";
 import { api, pretty, type Run, type RunEvent } from "./api.ts";
 import { Artifacts } from "./Artifacts.tsx";
 import { JsonEditor } from "./JsonEditor.tsx";
-import { states, useRun, when } from "./queries.ts";
+import { runLabel, states, useRun, when } from "./queries.ts";
 import { Failure, Header, Icon } from "./ui.tsx";
 
 /** 実行の経過。始めにこれまでの経過が届き、そのあと新しい経過が届く。 */
@@ -98,7 +98,7 @@ export function RunDetail({ id }: { id: string }) {
       <Header
         icon={state.icon}
         title={run.task}
-        detail={`${run.trial ? "試し · " : ""}${state.label} · ${when(run.createdAt)} に開始`}
+        detail={`${runLabel(run)} · ${when(run.createdAt)} に開始`}
       >
         <Link href={`/tasks/${run.task}`}>タスクを開く</Link>
       </Header>

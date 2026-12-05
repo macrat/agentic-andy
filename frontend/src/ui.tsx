@@ -1,8 +1,10 @@
 import { VscodeCheckbox } from "@vscode-elements/react-elements";
+import type { UseMutationResult } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "wouter";
 import { problemsOf, type RunSummary } from "./api.ts";
 import {
+  runLabel,
   states,
   useScheduler,
   useSetEnabled,
@@ -47,24 +49,34 @@ export const Header = (
 export const RunLink = ({ run }: { run: RunSummary }) => (
   <Link href={`/runs/${run.id}`} className="run-link">
     <Icon name={states[run.state].icon} />
-    {run.trial && "試し · "}
-    {states[run.state].label} · {when(run.createdAt)}
+    {runLabel(run)} · {when(run.createdAt)}
   </Link>
 );
 
-/** タスクを有効か無効にするスイッチ。承認済みの版がなければ出さない。 */
-export function EnabledToggle(
-  { task }: { task: { name: string; approved: boolean; enabled: boolean } },
+/** 実行へのリンクと、失敗していればその理由。 */
+export const RunResult = ({ run }: { run: RunSummary }) => (
+  <>
+    <RunLink run={run} />
+    {run.error && <span className="error"> {run.error.message}</span>}
+  </>
+);
+
+/** 切り替えて、すぐ API に送るスイッチ。送れなければ理由を添える。 */
+function Switch(
+  { label, ariaLabel, checked, set }: {
+    label: string;
+    ariaLabel?: string;
+    checked: boolean;
+    set: UseMutationResult<unknown, Error, boolean>;
+  },
 ) {
-  const set = useSetEnabled(task.name);
-  if (!task.approved) return null;
   return (
     <>
       <VscodeCheckbox
         toggle
-        label="有効"
-        aria-label={`${task.name} を有効にする`}
-        checked={task.enabled}
+        label={label}
+        aria-label={ariaLabel}
+        checked={checked}
         disabled={set.isPending}
         onChange={(e) => set.mutate((e.target as HTMLInputElement).checked)}
       />
@@ -73,21 +85,26 @@ export function EnabledToggle(
   );
 }
 
+/** タスクを有効か無効にするスイッチ。承認済みの版がなければ出さない。 */
+export function EnabledToggle(
+  { task }: { task: { name: string; approved: boolean; enabled: boolean } },
+) {
+  const set = useSetEnabled(task.name);
+  if (!task.approved) return null;
+  return (
+    <Switch
+      label="有効"
+      ariaLabel={`${task.name} を有効にする`}
+      checked={task.enabled}
+      set={set}
+    />
+  );
+}
+
 /** すべてのタスクの定期起動を一時停止するスイッチ。動いている実行と、手で動かす実行は止めない。 */
 export function PauseToggle() {
   const paused = useScheduler().data?.paused;
   const set = useSetPaused();
   if (paused === undefined) return null;
-  return (
-    <>
-      <VscodeCheckbox
-        toggle
-        label="すべて一時停止"
-        checked={paused}
-        disabled={set.isPending}
-        onChange={(e) => set.mutate((e.target as HTMLInputElement).checked)}
-      />
-      <Failure error={set.error} />
-    </>
-  );
+  return <Switch label="すべて一時停止" checked={paused} set={set} />;
 }

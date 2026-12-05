@@ -19,6 +19,7 @@ import {
   Icon,
   PauseToggle,
   RunLink,
+  RunResult,
 } from "./ui.tsx";
 
 /**
@@ -217,8 +218,7 @@ export function TaskDetail({ name }: { name: string }) {
               <ul className="runs">
                 {runs.map((r) => (
                   <li key={r.id}>
-                    <RunLink run={r} />
-                    {r.error && <span className="error"> {r.error.message}</span>}
+                    <RunResult run={r} />
                   </li>
                 ))}
               </ul>

@@ -104,8 +104,8 @@ type Spec struct {
 	Args   []*Arg
 	// Effect なら、2 回動かすと外に影響が残りうる。
 	Effect bool
-	// Send なら、外へ送ったり外の状態を変えたりする。試しに動かすときは動かさない。
-	Send bool
+	// Local なら、影響は実行の作業フォルダの中に限られる。Effect の操作は、Local でなければ試しに動かすときに動かさない。
+	Local bool
 	// Browser なら、ブラウザを使う。シナリオの origins が要り、同時に動く回の中では使えない。
 	Browser bool
 	// URL は開くページの URL の引数の名前。書いたままの URL は origins の中にあるかを読み込むときに確かめ、

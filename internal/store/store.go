@@ -103,6 +103,7 @@ var migrations = []string{
 	);`,
 	// trial は試しに動かした実行。flags はアプリ全体の切り替え(スケジューラーの一時停止など)
 	`ALTER TABLE runs ADD COLUMN trial INTEGER NOT NULL DEFAULT 0;
+	CREATE INDEX runs_task_real ON runs (task, created_at) WHERE NOT trial;
 	CREATE TABLE flags (
 		name TEXT PRIMARY KEY,
 		value INTEGER NOT NULL
@@ -324,7 +325,7 @@ type Run struct {
 	Task   string
 	Body   json.RawMessage
 	Params json.RawMessage
-	// Trial なら試しに動かした実行で、外へ送る操作は動かさない。
+	// Trial なら試しに動かした実行で、外に影響が残る操作は動かさない。
 	Trial   bool
 	State   State
 	Output  json.RawMessage

@@ -93,12 +93,24 @@ func (a *App) Run(url string, sched Scheduler) error {
 		}
 	})
 	// 画面から切り替えたときもトレイに映す
+	// 知らせは実行の経過でも届くので、値が変わったときだけメニューに触る
 	notify, cancel := sched.Subscribe()
-	defer cancel()
+	done := make(chan struct{})
+	defer func() {
+		cancel()
+		close(done)
+	}()
 	go func() {
-		for range notify {
-			if paused := sched.SchedulerPaused(); pause.Checked() != paused {
-				pause.SetChecked(paused)
+		shown := sched.SchedulerPaused()
+		for {
+			select {
+			case <-done:
+				return
+			case <-notify:
+				if paused := sched.SchedulerPaused(); paused != shown {
+					shown = paused
+					pause.SetChecked(paused)
+				}
 			}
 		}
 	}()

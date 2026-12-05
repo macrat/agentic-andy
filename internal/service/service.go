@@ -620,7 +620,8 @@ func (s *Service) SetSchedulerPaused(ctx context.Context, paused bool) error {
 	return nil
 }
 
-// Start は承認済みのタスクを引数を渡して動かし始め、実行 ID を返す。引数の誤りは本文の params の位置付きの diag.List で返す。
+// Start は承認済みのタスクを引数を渡して動かし始め、実行 ID を返す。params が nil なら定期起動の引数を使う。
+// 引数の誤りは本文の params の位置付きの diag.List で返す。
 func (s *Service) Start(ctx context.Context, name string, params map[string]any) (string, error) {
 	d, err := s.store.Document(ctx, store.Tasks, name)
 	if err != nil {
@@ -630,7 +631,7 @@ func (s *Service) Start(ctx context.Context, name string, params map[string]any)
 }
 
 // Trial はタスクを試しに動かし始め、実行 ID を返す。承認を待つ下書きがあればそれを、なければ承認済みの版を動かす。
-// 外へ送る操作は動かさない。params が nil なら定期起動の引数を使う。
+// 外に影響が残る操作は動かさない。
 func (s *Service) Trial(ctx context.Context, name string, params map[string]any) (string, error) {
 	d, err := s.store.Document(ctx, store.Drafts, name)
 	if errors.Is(err, ErrNotFound) {
@@ -647,7 +648,7 @@ func (s *Service) begin(ctx context.Context, d store.Document, params map[string
 	if err != nil {
 		return "", err
 	}
-	if params == nil && trial && t.Trigger != nil {
+	if params == nil && t.Trigger != nil {
 		params = t.Trigger.Args
 	}
 	if params == nil {

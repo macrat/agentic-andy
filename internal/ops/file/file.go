@@ -39,6 +39,7 @@ var Family = op.Family{
 			Name:   "file.write",
 			Output: "null",
 			Effect: true,
+			Local:  true,
 			Args: []*op.Arg{
 				{Name: "path", Schema: str, Description: "作業フォルダからのパス。フォルダがなければ作る"},
 				{Name: "content", Description: "文字列はそのまま、それ以外は JSON にして書く"},

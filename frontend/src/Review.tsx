@@ -4,7 +4,7 @@ import { useMemo } from "react";
 import { api, type Flow, pretty, type Revision, type Task } from "./api.ts";
 import { JsonEditor } from "./JsonEditor.tsx";
 import { useRun, when } from "./queries.ts";
-import { Failure, Icon, RunLink } from "./ui.tsx";
+import { Failure, Icon, RunResult } from "./ui.tsx";
 
 const families: Record<string, string> = {
   browser: "ブラウザ",
@@ -139,13 +139,7 @@ export function Facts(
 /** 試しに動かした実行の今の状態と、止まった理由。 */
 function TrialResult({ id }: { id: string }) {
   const run = useRun(id).data;
-  if (!run) return null;
-  return (
-    <p className="trial">
-      <RunLink run={run} />
-      {run.error && <span className="problem">{run.error.message}</span>}
-    </p>
-  );
+  return run ? <p><RunResult run={run} /></p> : null;
 }
 
 /** 承認を待つ下書きと、承認するかやめるかのボタン。承認では見せた版を送り、見せた後に変わっていれば断られる。 */

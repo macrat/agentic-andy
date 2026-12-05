@@ -99,7 +99,7 @@ func New(s *service.Service, c *coordinator.Coordinator, log *slog.Logger) http.
 	route("POST /api/tasks/{name}/runs", func(w http.ResponseWriter, r *http.Request) error {
 		var body struct {
 			Params map[string]any `json:"params"`
-			// Trial なら試しに動かす(承認を待つ下書きがあればそれを動かし、外へ送る操作は動かさない)。
+			// Trial なら試しに動かす(承認を待つ下書きがあればそれを動かし、外に影響が残る操作は動かさない)。
 			Trial bool `json:"trial"`
 		}
 		if r.ContentLength != 0 {
@@ -397,6 +397,7 @@ func (h *handler) runEvents(w http.ResponseWriter, r *http.Request) error {
 }
 
 // allEvents はすべての実行の新しい経過を Server-Sent Events で送る。data は {seq, run, task, event}。
+// 定期起動の一時停止が切り替わったら、event: scheduler で {paused} を送る。
 // つなぎ直すときは Last-Event-ID から続ける。
 func (h *handler) allEvents(w http.ResponseWriter, r *http.Request) error {
 	from, err := h.s.LastEventSeq(r.Context())
@@ -429,7 +430,12 @@ func (h *handler) stream(w http.ResponseWriter, r *http.Request, run string, fro
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
+	paused := h.s.SchedulerPaused()
 	send := func() error {
+		if now := h.s.SchedulerPaused(); run == "" && now != paused {
+			paused = now
+			fmt.Fprintf(w, "event: scheduler\ndata: {\"paused\":%t}\n\n", now)
+		}
 		events, err := h.s.Events(r.Context(), run, last)
 		if err != nil {
 			return err

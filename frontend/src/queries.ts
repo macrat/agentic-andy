@@ -49,12 +49,11 @@ export const useSettingsSchema = () =>
     queryFn: () => api<Schema>("/settings/schema"),
     staleTime: Infinity,
   });
-/** 定期起動の一時停止。トレイからも切り替わるので、画面に戻るたびに読み直す。 */
+/** 定期起動の一時停止。トレイから切り替えたときは useLiveUpdates が読み直す。 */
 export const useScheduler = () =>
   useQuery({
     queryKey: ["scheduler"],
     queryFn: () => api<{ paused: boolean }>("/scheduler"),
-    staleTime: 0,
   });
 export function useSetPaused() {
   const client = useQueryClient();
@@ -90,6 +89,10 @@ export function useLiveUpdates() {
       client.invalidateQueries({ queryKey: ["tasks"], exact: true });
       client.invalidateQueries({ queryKey: ["tasks", task] });
     };
+    events.addEventListener(
+      "scheduler",
+      () => client.invalidateQueries({ queryKey: ["scheduler"] }),
+    );
     return () => events.close();
   }, [client]);
 }
@@ -113,6 +116,9 @@ export const states: Record<RunState, { icon: string; label: string }> = {
   failed: { icon: "error", label: "失敗" },
   cancelled: { icon: "debug-stop", label: "中止" },
 };
+/** 実行の状態の名前。試しに動かした実行はそうとわかるようにする。 */
+export const runLabel = (run: RunSummary) =>
+  (run.trial ? "試し · " : "") + states[run.state].label;
 
 const format = new Intl.DateTimeFormat("ja-JP", {
   month: "numeric",

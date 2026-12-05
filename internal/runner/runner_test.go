@@ -43,7 +43,7 @@ func newFixture() *fixture {
 			count("echo", c)
 			return c.Args["value"], nil
 		}},
-		{Name: "t.effect", Effect: true, Args: []*op.Arg{{Name: "value"}}, Run: func(_ context.Context, c *op.Call) (any, error) {
+		{Name: "t.effect", Effect: true, Local: true, Args: []*op.Arg{{Name: "value"}}, Run: func(_ context.Context, c *op.Call) (any, error) {
 			count("effect", c)
 			n := f.active.Add(1)
 			defer f.active.Add(-1)
@@ -57,7 +57,7 @@ func newFixture() *fixture {
 			}
 			return c.Args["value"], nil
 		}},
-		{Name: "t.send", Effect: true, Send: true, Args: []*op.Arg{{Name: "value"}}, Run: func(_ context.Context, c *op.Call) (any, error) {
+		{Name: "t.send", Effect: true, Args: []*op.Arg{{Name: "value"}}, Run: func(_ context.Context, c *op.Call) (any, error) {
 			count("send", c)
 			return c.Args["value"], nil
 		}},
