@@ -88,8 +88,7 @@ func (a *Agent) activeTools(history []llm.Message) []llm.Tool {
 		return nil
 	}
 	tools := []llm.Tool{{Name: LoadTools, Description: "ツールの定義を読み、呼べるようにする",
-		Schema: map[string]any{"type": "object", "properties": map[string]any{
-			"names": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}}, "required": []any{"names"}}}}
+		Schema: Schema(map[string]any{"names": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}}, "names")}}
 	names := loaded(history)
 	sort.Strings(names)
 	for _, n := range slices.Compact(names) {

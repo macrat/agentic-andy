@@ -1,5 +1,5 @@
 // 画面に出す言葉と印。
-import type { Investigation as Inv, RunStatus, Trigger } from "./api";
+import type { Investigation as Inv, RunStatus, RunView, Trigger } from "./api";
 
 // endpoint は読み先・送り先の名前を、利用者に分かる言葉にする。
 export function endpoint(name: string): string {
@@ -79,4 +79,9 @@ export function Investigation({ inv }: { inv: Inv }) {
       {inv.fix && <div><b>直し方の案</b>: {inv.fix}</div>}
     </div>
   );
+}
+
+// sentEvents は、実行がすでに外へ送ったもの(送ったか分からないものも含む)。
+export function sentEvents(run: RunView) {
+  return run.events.filter((e) => e.kind === "sent" || e.kind === "uncertain");
 }

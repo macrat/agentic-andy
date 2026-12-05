@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { api, errorText, useAction, useLive, type Attachment, type ChatMessage } from "./api";
 import { DataFlow } from "./DataFlow";
 import { Flow } from "./Flow";
-import { Investigation, timeText, statusLabel } from "./labels";
+import { Investigation, sentEvents, timeText, statusLabel } from "./labels";
 import { navigate } from "./route";
 
 // 発言の Markdown を HTML にする。HTML は書かれていても文字として出す。
@@ -140,7 +140,7 @@ function FailureCard({ runId, text }: { runId: string; text: string }) {
   const [run] = useLive(() => api.run(runId), ["runs", "runlog"], [runId], runId);
   const [error, busy, act] = useAction();
   if (!run) return <div class="card">{text}</div>;
-  const sent = run.events.filter((e) => e.kind === "sent" || e.kind === "uncertain");
+  const sent = sentEvents(run);
   const open = run.awaitingDecision;
   const inv = run.investigation;
   const decision: Record<string, string> = { fix: "修正を頼みました", skip: "スキップしました", disable: "タスクを無効にしました" };
