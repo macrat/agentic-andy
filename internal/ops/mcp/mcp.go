@@ -27,7 +27,56 @@ const (
 
 // Ops は MCP の操作。
 func Ops() []*engine.Op {
-	return []*engine.Op{call}
+	return []*engine.Op{call, tools}
+}
+
+// checkServer は server の引数が、シナリオに書いた MCP サーバーかを確かめる。
+func checkServer(c *OpCheck) (string, bool) {
+	name, _ := c.LitString("server")
+	s := c.MCP(name)
+	if s == nil {
+		c.Errorf("MCP サーバー %q はシナリオの mcp に書かれていません", name)
+		return name, false
+	}
+	if s.URL != "" && s.Secret != "" {
+		if origin, err := OriginOf(s.URL); err == nil {
+			c.Secret(origin, s.Secret)
+		}
+	}
+	return name, true
+}
+
+var toolInfoType = TArray(TObject(map[string]*Type{"name": TString, "description": TString, "inputSchema": TUnknown}))
+
+var tools = &engine.Op{
+	OpSpec: &OpSpec{
+		Name:    "mcp.tools",
+		Summary: "MCP サーバーのツールの一覧(名前・説明・引数の JSON Schema)を読む",
+		Doc:     `server はシナリオの "mcp" に書いたサーバーの名前。`,
+		Args: []ArgSpec{
+			{Name: "server", Type: TString, Required: true, Literal: true, Doc: `シナリオの "mcp" に書いたサーバーの名前`},
+		},
+		Output: toolInfoType,
+		Analyze: func(c *OpCheck) *Type {
+			name, ok := checkServer(c)
+			if ok {
+				c.Send(DestMCP(name))
+				c.Read(SrcMCP(name), toolInfoType)
+			}
+			return toolInfoType
+		},
+	},
+	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+		server, err := engine.ArgString(args, "server")
+		if err != nil {
+			return nil, err
+		}
+		list, err := ListTools(ctx, c, server)
+		if err != nil {
+			return nil, err
+		}
+		return plain(list)
+	},
 }
 
 var call = &engine.Op{
@@ -43,16 +92,9 @@ var call = &engine.Op{
 		},
 		Output: TUnknown,
 		Analyze: func(c *OpCheck) *Type {
-			name, _ := c.LitString("server")
-			s := c.MCP(name)
-			if s == nil {
-				c.Errorf("MCP サーバー %q はシナリオの mcp に書かれていません", name)
+			name, ok := checkServer(c)
+			if !ok {
 				return TUnknown
-			}
-			if s.URL != "" && s.Secret != "" {
-				if origin, err := OriginOf(s.URL); err == nil {
-					c.Secret(origin, s.Secret)
-				}
 			}
 			c.Send(DestMCP(name), c.Args("tool", "arguments"))
 			c.Read(SrcMCP(name), TUnknown)
@@ -132,9 +174,9 @@ func plain(v any) (any, error) {
 
 // ToolInfo は MCP サーバーのツールの説明。
 type ToolInfo struct {
-	Name        string
-	Description string
-	InputSchema any
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	InputSchema any    `json:"inputSchema"`
 }
 
 // ListTools は MCP サーバーのツールの一覧を返す。接続は mcp.call と同じものを使う。

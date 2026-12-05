@@ -1,0 +1,226 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+)
+
+// Run は 1 回の実行。
+type Run struct {
+	ID             string          `json:"id"`
+	TaskID         string          `json:"taskId,omitempty"`
+	Version        int             `json:"version,omitempty"`
+	Scenario       json.RawMessage `json:"scenario"`
+	Trigger        json.RawMessage `json:"trigger"`
+	Status         string          `json:"status"`
+	State          json.RawMessage `json:"-"`
+	Output         json.RawMessage `json:"output,omitempty"`
+	ErrorStep      string          `json:"errorStep,omitempty"`
+	Error          string          `json:"error,omitempty"`
+	WaitUntil      *time.Time      `json:"waitUntil,omitempty"`
+	Investigation  json.RawMessage `json:"investigation,omitempty"`
+	Decision       string          `json:"decision,omitempty"`
+	BrowserVisible bool            `json:"-"`
+	WorkDir        string          `json:"-"`
+	StartedAt      time.Time       `json:"startedAt"`
+	EndedAt        *time.Time      `json:"endedAt,omitempty"`
+}
+
+const (
+	RunRunning   = "running"
+	RunWaiting   = "waiting"
+	RunSucceeded = "succeeded"
+	RunFailed    = "failed"
+	RunCanceled  = "canceled"
+)
+
+// Event は実行の手順ごとの記録。
+type Event struct {
+	Seq     int             `json:"seq"`
+	At      time.Time       `json:"at"`
+	Step    string          `json:"step"`
+	Kind    string          `json:"kind"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
+}
+
+const runCols = `id, COALESCE(task_id, ''), COALESCE(version, 0), scenario, trigger, status, state, output, error_step, error,
+	wait_until, investigation, decision, browser_visible, work_dir, started_at, ended_at`
+
+func scanRun(row interface{ Scan(...any) error }) (*Run, error) {
+	var r Run
+	var scen, trig string
+	var state, out, inv sql.NullString
+	var wait, ended sql.NullInt64
+	var started int64
+	err := row.Scan(&r.ID, &r.TaskID, &r.Version, &scen, &trig, &r.Status, &state, &out, &r.ErrorStep, &r.Error,
+		&wait, &inv, &r.Decision, &r.BrowserVisible, &r.WorkDir, &started, &ended)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.Scenario, r.Trigger = json.RawMessage(scen), json.RawMessage(trig)
+	if state.Valid {
+		r.State = json.RawMessage(state.String)
+	}
+	if out.Valid {
+		r.Output = json.RawMessage(out.String)
+	}
+	if inv.Valid {
+		r.Investigation = json.RawMessage(inv.String)
+	}
+	if wait.Valid {
+		t := Time(wait.Int64)
+		r.WaitUntil = &t
+	}
+	if ended.Valid {
+		t := Time(ended.Int64)
+		r.EndedAt = &t
+	}
+	r.StartedAt = Time(started)
+	return &r, nil
+}
+
+func nullStr(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+// CreateRun は実行の記録を作る。
+func (d *DB) CreateRun(r *Run) error {
+	r.StartedAt = time.UnixMilli(now())
+	_, err := d.db.Exec(`INSERT INTO runs (id, task_id, version, scenario, trigger, status, browser_visible, work_dir, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, nullStr(r.TaskID), r.Version, string(r.Scenario), string(r.Trigger), r.Status, r.BrowserVisible, r.WorkDir, r.StartedAt.UnixMilli())
+	return err
+}
+
+func (d *DB) Run(id string) (*Run, error) {
+	return scanRun(d.db.QueryRow(`SELECT `+runCols+` FROM runs WHERE id = ?`, id))
+}
+
+// Runs は実行の一覧を新しい順に返す。taskID が空ならすべて。
+func (d *DB) Runs(taskID string, limit int) ([]*Run, error) {
+	q := `SELECT ` + runCols + ` FROM runs`
+	var args []any
+	if taskID != "" {
+		q += ` WHERE task_id = ?`
+		args = append(args, taskID)
+	}
+	q += ` ORDER BY started_at DESC LIMIT ?`
+	args = append(args, limit)
+	return d.queryRuns(q, args...)
+}
+
+// RunsByStatus は状態ごとの実行の一覧。
+func (d *DB) RunsByStatus(status string) ([]*Run, error) {
+	return d.queryRuns(`SELECT `+runCols+` FROM runs WHERE status = ? ORDER BY started_at`, status)
+}
+
+func (d *DB) queryRuns(q string, args ...any) ([]*Run, error) {
+	rows, err := d.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// SaveState は実行の途中の状態を保存する。
+func (d *DB) SaveState(id string, state []byte) error {
+	_, err := d.db.Exec(`UPDATE runs SET state = ? WHERE id = ?`, string(state), id)
+	return err
+}
+
+// FinishRun は実行の結果を保存する。status が終わりの状態なら終了時刻も入れる。
+func (d *DB) FinishRun(r *Run) error {
+	var ended, wait any
+	if r.Status != RunRunning && r.Status != RunWaiting && !(r.Status == RunFailed && r.Decision == "") {
+		ended = now()
+	}
+	if r.WaitUntil != nil {
+		wait = r.WaitUntil.UnixMilli()
+	}
+	var out any
+	if r.Output != nil {
+		out = string(r.Output)
+	}
+	_, err := d.db.Exec(`UPDATE runs SET status = ?, output = ?, error_step = ?, error = ?, wait_until = ?, ended_at = ?, version = ?, scenario = ? WHERE id = ?`,
+		r.Status, out, r.ErrorStep, r.Error, wait, ended, r.Version, string(r.Scenario), r.ID)
+	return err
+}
+
+// SetDecision は失敗した実行への利用者の決定(fix, skip, disable)を保存する。
+func (d *DB) SetDecision(id, decision string) error {
+	_, err := d.db.Exec(`UPDATE runs SET decision = ? WHERE id = ?`, decision, id)
+	return err
+}
+
+func (d *DB) SetInvestigation(id string, v any) error {
+	_, err := d.db.Exec(`UPDATE runs SET investigation = ? WHERE id = ?`, toJSON(v), id)
+	return err
+}
+
+// AddEvent は実行の記録を足す。
+func (d *DB) AddEvent(runID, taskID string, e Event) error {
+	_, err := d.db.Exec(`INSERT INTO run_events (run_id, seq, task_id, at, step, kind, message, data)
+		VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM run_events WHERE run_id = ?), ?, ?, ?, ?, ?, ?)`,
+		runID, runID, nullStr(taskID), now(), e.Step, e.Kind, e.Message, nullStr(string(e.Data)))
+	return err
+}
+
+func (d *DB) Events(runID string) ([]Event, error) {
+	rows, err := d.db.Query(`SELECT seq, at, step, kind, message, data FROM run_events WHERE run_id = ? ORDER BY seq`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Event{}
+	for rows.Next() {
+		var e Event
+		var at int64
+		var data sql.NullString
+		if err := rows.Scan(&e.Seq, &at, &e.Step, &e.Kind, &e.Message, &data); err != nil {
+			return nil, err
+		}
+		e.At = Time(at)
+		if data.Valid {
+			e.Data = json.RawMessage(data.String)
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// CountOps は、手順 step の操作を since 以降に実行した回数。taskID があればそのタスクのすべての実行で、なければ runID の実行の中で数える。
+func (d *DB) CountOps(taskID, runID, step string, since time.Time) (int, error) {
+	q, key := `SELECT COUNT(*) FROM run_events WHERE task_id = ? AND step = ? AND kind = 'op' AND at >= ?`, taskID
+	if taskID == "" {
+		q, key = `SELECT COUNT(*) FROM run_events WHERE run_id = ? AND step = ? AND kind = 'op' AND at >= ?`, runID
+	}
+	var n int
+	err := d.db.QueryRow(q, key, step, since.UnixMilli()).Scan(&n)
+	return n, err
+}
+
+// DeleteRunsBefore は、t より前に終わった実行の記録を消す。
+func (d *DB) DeleteRunsBefore(t time.Time) (int64, error) {
+	res, err := d.db.Exec(`DELETE FROM runs WHERE ended_at IS NOT NULL AND ended_at < ?`, t.UnixMilli())
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}

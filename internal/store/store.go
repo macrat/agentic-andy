@@ -1,0 +1,142 @@
+// Package store は、データフォルダの andy.db(SQLite)に設定・タスク・実行の記録などを保存する。
+package store
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"encoding/base32"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// DB はデータフォルダ。andy.db とアーティファクトのファイルを持つ。
+type DB struct {
+	db  *sql.DB
+	dir string
+}
+
+// ErrNotFound は探したものがないときの誤り。
+var ErrNotFound = errors.New("見つかりません")
+
+const schema = `
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tasks (
+	id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL, enabled INTEGER NOT NULL,
+	browser_visible INTEGER NOT NULL, active_version INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS task_versions (
+	task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, version INTEGER NOT NULL,
+	scenario TEXT NOT NULL, triggers TEXT NOT NULL, report TEXT NOT NULL, signature TEXT NOT NULL,
+	author TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (task_id, version));
+CREATE TABLE IF NOT EXISTS approvals (
+	id TEXT PRIMARY KEY, kind TEXT NOT NULL, task_id TEXT, version INTEGER, payload TEXT NOT NULL,
+	status TEXT NOT NULL, created_at INTEGER NOT NULL, decided_at INTEGER);
+CREATE TABLE IF NOT EXISTS runs (
+	id TEXT PRIMARY KEY, task_id TEXT, version INTEGER, scenario TEXT NOT NULL, trigger TEXT NOT NULL,
+	status TEXT NOT NULL, state TEXT, output TEXT, error_step TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+	wait_until INTEGER, investigation TEXT, decision TEXT NOT NULL DEFAULT '', browser_visible INTEGER NOT NULL DEFAULT 0,
+	work_dir TEXT NOT NULL DEFAULT '', started_at INTEGER NOT NULL, ended_at INTEGER);
+CREATE INDEX IF NOT EXISTS runs_task ON runs (task_id, started_at);
+CREATE TABLE IF NOT EXISTS run_events (
+	run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, seq INTEGER NOT NULL, task_id TEXT,
+	at INTEGER NOT NULL, step TEXT NOT NULL, kind TEXT NOT NULL, message TEXT NOT NULL, data TEXT,
+	PRIMARY KEY (run_id, seq));
+CREATE INDEX IF NOT EXISTS run_events_limit ON run_events (task_id, step, kind, at);
+CREATE TABLE IF NOT EXISTS chat (
+	id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL,
+	card_kind TEXT NOT NULL DEFAULT '', card_ref TEXT NOT NULL DEFAULT '', attachments TEXT);
+CREATE TABLE IF NOT EXISTS coordinator_history (id INTEGER PRIMARY KEY AUTOINCREMENT, message TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS artifacts (name TEXT PRIMARY KEY, size INTEGER NOT NULL, task_id TEXT NOT NULL, saved_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS folder_seen (task_id TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL, PRIMARY KEY (task_id, path));
+CREATE TABLE IF NOT EXISTS secrets (origin TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (origin, name));
+CREATE TABLE IF NOT EXISTS always_approved (dest TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS secret_requests (id TEXT PRIMARY KEY, origin TEXT NOT NULL, name TEXT NOT NULL, reason TEXT NOT NULL, created_at INTEGER NOT NULL);
+`
+
+// Open はデータフォルダ dir の andy.db を開き、なければ作る。
+func Open(dir string) (*DB, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "andy.db")
+	dsn := "file:" + filepath.ToSlash(path) + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)&_pragma=synchronous(NORMAL)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("andy.db を準備できません: %w", err)
+	}
+	_ = os.Chmod(path, 0o600)
+	return &DB{db: db, dir: dir}, nil
+}
+
+func (d *DB) Close() error { return d.db.Close() }
+
+// Dir はデータフォルダ。
+func (d *DB) Dir() string { return d.dir }
+
+// NewID はランダムな ID を作る。
+func NewID(prefix string) string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return prefix + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b))
+}
+
+func now() int64 { return time.Now().UnixMilli() }
+
+// Time は保存した時刻(ミリ秒)を time.Time にする。
+func Time(ms int64) time.Time { return time.UnixMilli(ms) }
+
+func toJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func fromJSON[T any](s sql.NullString) T {
+	var v T
+	if s.Valid && s.String != "" {
+		_ = json.Unmarshal([]byte(s.String), &v)
+	}
+	return v
+}
+
+// tx は関数をトランザクションの中で実行する。
+func (d *DB) tx(fn func(*sql.Tx) error) error {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+// GetSetting は設定の値を v に読む。なければ v を変えずに false を返す。
+func (d *DB) GetSetting(key string, v any) (bool, error) {
+	var s string
+	err := d.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&s)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, json.Unmarshal([]byte(s), v)
+}
+
+func (d *DB) SetSetting(key string, v any) error {
+	_, err := d.db.Exec(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, toJSON(v))
+	return err
+}

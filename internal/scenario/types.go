@@ -31,6 +31,8 @@ type Type struct {
 	Elem    *Type
 	Fields  map[string]*Type
 	Rest    *Type
+	// text は JSON から読み直した型の表記。保存した静的チェックの結果を表示するためだけに使う。
+	text string
 }
 
 var (
@@ -196,6 +198,9 @@ func (t *Type) String() string {
 	if t == nil {
 		return "null"
 	}
+	if t.text != "" {
+		return t.text
+	}
 	if t.Unknown {
 		return "不定"
 	}
@@ -255,6 +260,9 @@ func quoteKey(k string) string {
 }
 
 func (t *Type) MarshalJSON() ([]byte, error) { return json.Marshal(t.String()) }
+
+// UnmarshalJSON は MarshalJSON で書いた表記を読む。読んだ型は表示にだけ使える。
+func (t *Type) UnmarshalJSON(b []byte) error { return json.Unmarshal(b, &t.text) }
 
 // Equal は 2 つの型が同じかを返す。
 func (t *Type) Equal(u *Type) bool { return t.String() == u.String() }

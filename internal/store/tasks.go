@@ -1,0 +1,209 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+)
+
+// Task はタスク。シナリオと起動条件はバージョン(Version)に持つ。
+type Task struct {
+	ID             string    `json:"id"`
+	Title          string    `json:"title"`
+	Description    string    `json:"description"`
+	Enabled        bool      `json:"enabled"`
+	BrowserVisible bool      `json:"browserVisible"`
+	ActiveVersion  int       `json:"activeVersion"` // 0 なら承認済みのバージョンがない
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+// Version はタスクのシナリオと起動条件の 1 つの版。
+type Version struct {
+	TaskID    string          `json:"taskId"`
+	Version   int             `json:"version"`
+	Scenario  json.RawMessage `json:"scenario"`
+	Triggers  json.RawMessage `json:"triggers"`
+	Report    json.RawMessage `json:"report"`
+	Signature string          `json:"-"`
+	Author    string          `json:"author"` // human, ai, import
+	Status    string          `json:"status"` // active, pending, rejected, old
+	CreatedAt time.Time       `json:"createdAt"`
+}
+
+const (
+	VersionActive   = "active"
+	VersionPending  = "pending"
+	VersionRejected = "rejected"
+	VersionOld      = "old"
+)
+
+const taskCols = `id, title, description, enabled, browser_visible, COALESCE(active_version, 0), created_at, updated_at`
+
+func scanTask(row interface{ Scan(...any) error }) (*Task, error) {
+	var t Task
+	var c, u int64
+	err := row.Scan(&t.ID, &t.Title, &t.Description, &t.Enabled, &t.BrowserVisible, &t.ActiveVersion, &c, &u)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	t.CreatedAt, t.UpdatedAt = Time(c), Time(u)
+	return &t, err
+}
+
+func (d *DB) Tasks() ([]*Task, error) {
+	rows, err := d.db.Query(`SELECT ` + taskCols + ` FROM tasks ORDER BY created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Task
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) Task(id string) (*Task, error) {
+	return scanTask(d.db.QueryRow(`SELECT `+taskCols+` FROM tasks WHERE id = ?`, id))
+}
+
+// CreateTask はタスクと最初のバージョンを作る。
+func (d *DB) CreateTask(t *Task, v *Version) error {
+	return d.tx(func(tx *sql.Tx) error {
+		n := now()
+		if _, err := tx.Exec(`INSERT INTO tasks (id, title, description, enabled, browser_visible, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			t.ID, t.Title, t.Description, t.Enabled, t.BrowserVisible, n, n); err != nil {
+			return err
+		}
+		v.TaskID, v.Version = t.ID, 1
+		return insertVersion(tx, v)
+	})
+}
+
+func insertVersion(tx *sql.Tx, v *Version) error {
+	if _, err := tx.Exec(`INSERT INTO task_versions (task_id, version, scenario, triggers, report, signature, author, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		v.TaskID, v.Version, string(v.Scenario), string(v.Triggers), string(v.Report), v.Signature, v.Author, v.Status, now()); err != nil {
+		return err
+	}
+	if v.Status == VersionActive {
+		return activate(tx, v.TaskID, v.Version)
+	}
+	if v.Status == VersionPending {
+		// 承認待ちは 1 つだけにする。前の承認待ちは新しいものに置き換わる。
+		_, err := tx.Exec(`UPDATE task_versions SET status = ? WHERE task_id = ? AND status = ? AND version <> ?`, VersionRejected, v.TaskID, VersionPending, v.Version)
+		return err
+	}
+	return nil
+}
+
+func activate(tx *sql.Tx, taskID string, version int) error {
+	if _, err := tx.Exec(`UPDATE task_versions SET status = ? WHERE task_id = ? AND status = ?`, VersionOld, taskID, VersionActive); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE task_versions SET status = ? WHERE task_id = ? AND version = ?`, VersionActive, taskID, version); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE task_versions SET status = ? WHERE task_id = ? AND status = ? AND version < ?`, VersionRejected, taskID, VersionPending, version); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`UPDATE tasks SET active_version = ?, updated_at = ? WHERE id = ?`, version, now(), taskID)
+	return err
+}
+
+// AddVersion はタスクに新しいバージョンを足す。
+func (d *DB) AddVersion(v *Version) error {
+	return d.tx(func(tx *sql.Tx) error {
+		if err := tx.QueryRow(`SELECT COALESCE(MAX(version), 0) + 1 FROM task_versions WHERE task_id = ?`, v.TaskID).Scan(&v.Version); err != nil {
+			return err
+		}
+		return insertVersion(tx, v)
+	})
+}
+
+// Activate は承認待ちのバージョンを有効にする。
+func (d *DB) Activate(taskID string, version int) error {
+	return d.tx(func(tx *sql.Tx) error { return activate(tx, taskID, version) })
+}
+
+// Reject は承認待ちのバージョンを取り下げる。
+func (d *DB) Reject(taskID string, version int) error {
+	_, err := d.db.Exec(`UPDATE task_versions SET status = ? WHERE task_id = ? AND version = ? AND status = ?`, VersionRejected, taskID, version, VersionPending)
+	return err
+}
+
+func (d *DB) Version(taskID string, version int) (*Version, error) {
+	var v Version
+	var scen, trig, rep string
+	var c int64
+	err := d.db.QueryRow(`SELECT task_id, version, scenario, triggers, report, signature, author, status, created_at FROM task_versions WHERE task_id = ? AND version = ?`,
+		taskID, version).Scan(&v.TaskID, &v.Version, &scen, &trig, &rep, &v.Signature, &v.Author, &v.Status, &c)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	v.Scenario, v.Triggers, v.Report, v.CreatedAt = json.RawMessage(scen), json.RawMessage(trig), json.RawMessage(rep), Time(c)
+	return &v, err
+}
+
+// PendingVersion は承認待ちのバージョン。なければ nil。
+func (d *DB) PendingVersion(taskID string) (*Version, error) {
+	var n int
+	err := d.db.QueryRow(`SELECT version FROM task_versions WHERE task_id = ? AND status = ? ORDER BY version DESC LIMIT 1`, taskID, VersionPending).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return d.Version(taskID, n)
+}
+
+// UpdateTaskInfo はタイトル・説明文・ブラウザの表示を変える。
+func (d *DB) UpdateTaskInfo(t *Task) error {
+	_, err := d.db.Exec(`UPDATE tasks SET title = ?, description = ?, browser_visible = ?, updated_at = ? WHERE id = ?`,
+		t.Title, t.Description, t.BrowserVisible, now(), t.ID)
+	return err
+}
+
+func (d *DB) SetEnabled(id string, enabled bool) error {
+	res, err := d.db.Exec(`UPDATE tasks SET enabled = ?, updated_at = ? WHERE id = ?`, enabled, now(), id)
+	return notFoundIfNone(res, err)
+}
+
+func (d *DB) DeleteTask(id string) error {
+	return d.tx(func(tx *sql.Tx) error {
+		for _, q := range []string{`DELETE FROM folder_seen WHERE task_id = ?`, `DELETE FROM tasks WHERE id = ?`} {
+			if _, err := tx.Exec(q, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func notFoundIfNone(res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// FolderSeen は監視フォルダで処理済みのファイルかを返し、まだなら記録する。
+func (d *DB) FolderSeen(taskID, path string, size, mtime int64) (bool, error) {
+	res, err := d.db.Exec(`INSERT INTO folder_seen (task_id, path, size, mtime) VALUES (?, ?, ?, ?)
+		ON CONFLICT(task_id, path) DO UPDATE SET size = excluded.size, mtime = excluded.mtime
+		WHERE folder_seen.size <> excluded.size OR folder_seen.mtime <> excluded.mtime`, taskID, path, size, mtime)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 0, nil
+}

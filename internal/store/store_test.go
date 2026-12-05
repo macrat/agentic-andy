@@ -1,0 +1,130 @@
+package store
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+)
+
+func open(t *testing.T) *DB {
+	t.Helper()
+	d, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	return d
+}
+
+func TestVersions(t *testing.T) {
+	d := open(t)
+	task := &Task{ID: "t1", Title: "x", Enabled: true}
+	if err := d.CreateTask(task, &Version{Scenario: json.RawMessage(`{}`), Triggers: json.RawMessage(`[]`), Report: json.RawMessage(`{}`), Author: "ai", Status: VersionPending}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := d.Task("t1")
+	if got.ActiveVersion != 0 {
+		t.Fatalf("承認前に有効なバージョンがある: %d", got.ActiveVersion)
+	}
+	v2 := &Version{TaskID: "t1", Scenario: json.RawMessage(`{}`), Triggers: json.RawMessage(`[]`), Report: json.RawMessage(`{}`), Author: "ai", Status: VersionPending}
+	if err := d.AddVersion(v2); err != nil {
+		t.Fatal(err)
+	}
+	if v1, _ := d.Version("t1", 1); v1.Status != VersionRejected {
+		t.Fatalf("前の承認待ちが残っている: %s", v1.Status)
+	}
+	if err := d.Activate("t1", 2); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = d.Task("t1")
+	if p, _ := d.PendingVersion("t1"); got.ActiveVersion != 2 || p != nil {
+		t.Fatalf("有効にできていない: %d %v", got.ActiveVersion, p)
+	}
+	if err := d.DeleteTask("t1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Version("t1", 2); err != ErrNotFound {
+		t.Fatalf("タスクを消してもバージョンが残っている: %v", err)
+	}
+}
+
+func TestRunsAndEvents(t *testing.T) {
+	d := open(t)
+	r := &Run{ID: "r1", TaskID: "t", Scenario: json.RawMessage(`{}`), Trigger: json.RawMessage(`{}`), Status: RunRunning}
+	if err := d.CreateRun(r); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if err := d.AddEvent("r1", "t", Event{Step: "s", Kind: "op", Message: "m"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, _ := d.CountOps("t", "r1", "s", time.Now().Add(-time.Minute)); n != 3 {
+		t.Fatalf("回数 %d", n)
+	}
+	r.Status, r.ErrorStep, r.Error = RunFailed, "s", "boom"
+	if err := d.FinishRun(r); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := d.Run("r1")
+	if got.EndedAt != nil {
+		t.Fatal("決定前の失敗は終わっていない扱いにする")
+	}
+	r.Decision = "skip"
+	r.Status = RunCanceled
+	d.FinishRun(r)
+	if n, _ := d.DeleteRunsBefore(time.Now().Add(time.Second)); n != 1 {
+		t.Fatalf("消した数 %d", n)
+	}
+	if ev, _ := d.Events("r1"); len(ev) != 0 {
+		t.Fatal("実行と一緒に記録も消す")
+	}
+}
+
+func TestArtifactsStayInDataFolder(t *testing.T) {
+	d := open(t)
+	for _, bad := range []string{"../x", "/etc/passwd", "a/../../x", ""} {
+		if err := d.ArtifactSave(bad, []byte("x"), ""); err == nil {
+			t.Errorf("%q を保存できてしまう", bad)
+		}
+	}
+	if err := d.ArtifactSave("a/b.txt", []byte("hi"), "t"); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := d.ArtifactRead("a/b.txt"); err != nil || string(b) != "hi" {
+		t.Fatal(b, err)
+	}
+	if l, _ := d.ArtifactList("a/"); len(l) != 1 || l[0].Size != 2 {
+		t.Fatal(l)
+	}
+	if n, _ := d.DeleteArtifactsBefore(time.Now().Add(time.Second)); n != 1 {
+		t.Fatal(n)
+	}
+	if _, err := d.ArtifactRead("a/b.txt"); err == nil {
+		t.Fatal("消えていない")
+	}
+}
+
+func TestKVAndChat(t *testing.T) {
+	d := open(t)
+	d.StoreSet("p:a", map[string]any{"n": 1})
+	d.StoreSet("q", 1)
+	if k, _ := d.StoreList("p:"); len(k) != 1 {
+		t.Fatal(k)
+	}
+	v, ok, _ := d.StoreGet("p:a")
+	if !ok || v.(map[string]any)["n"].(float64) != 1 {
+		t.Fatal(v)
+	}
+	for _, s := range []string{"1", "2", "3"} {
+		d.AddChat(&ChatMessage{Role: "user", Text: s})
+	}
+	last, _ := d.Chat(0, 2)
+	if len(last) != 2 || last[0].Text != "2" || last[1].Text != "3" {
+		t.Fatal(last)
+	}
+	prev, _ := d.Chat(last[0].ID, 10)
+	if len(prev) != 1 || prev[0].Text != "1" {
+		t.Fatal(prev)
+	}
+}
