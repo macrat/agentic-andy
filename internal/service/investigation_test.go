@@ -21,23 +21,24 @@ import (
 type failing struct {
 	t        *testing.T
 	dir      string
+	tmp      string
 	s        *Service
 	notified chan Investigation
 }
 
 const failingTask = `{"scenario":{"steps":[{"id":"x","op":"t.fail","args":{"value":1}}]}}`
 
-var failingCatalog = op.NewCatalog(op.Family{Specs: []*op.Spec{
+var failingFamily = op.Family{Specs: []*op.Spec{
 	{Name: "t.fail", Args: []*op.Arg{{Name: "value"}}, Run: func(ctx context.Context, c *op.Call) (any, error) {
 		return nil, errors.New("見つかりません")
 	}},
 	{Name: "t.ok", Args: []*op.Arg{{Name: "value"}}, Run: func(ctx context.Context, c *op.Call) (any, error) {
 		return c.Args["value"], nil
 	}},
-}})
+}}
 
 func newFailing(t *testing.T, investigator func(context.Context, investigate.Input) (investigate.Report, error)) *failing {
-	f := &failing{t: t, dir: t.TempDir(), notified: make(chan Investigation, 10)}
+	f := &failing{t: t, dir: t.TempDir(), tmp: t.TempDir(), notified: make(chan Investigation, 10)}
 	f.open(investigator)
 	t.Cleanup(func() { f.s.Close() })
 	ctx := context.Background()
@@ -52,7 +53,7 @@ func newFailing(t *testing.T, investigator func(context.Context, investigate.Inp
 }
 
 func (f *failing) open(investigator func(context.Context, investigate.Input) (investigate.Report, error)) {
-	s, err := Open(Options{Dir: f.dir, Secrets: &secrets.Memory{}, Catalog: failingCatalog,
+	s, err := Open(Options{Dir: f.dir, TempDir: f.tmp, Secrets: &secrets.Memory{}, Families: []op.Family{failingFamily},
 		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Investigate: investigator,
 		OnInvestigated: func(ctx context.Context, v Investigation) {

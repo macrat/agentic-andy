@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -163,6 +164,10 @@ func connect(ctx context.Context, c *op.Call, name string) (*session, error) {
 		}
 		// 実行の途中で止めないよう、コマンドは呼び出しの ctx に結びつけない。止めるのは Close。
 		cmd := exec.Command(conf.Command, conf.Args...)
+		// 相対パスは実行の作業フォルダから読み書きさせる
+		if cmd.Dir, err = filepath.Abs(c.Env.Workdir.Name()); err != nil {
+			return nil, err
+		}
 		cmd.Env = os.Environ()
 		for k, v := range env {
 			cmd.Env = append(cmd.Env, k+"="+v)
