@@ -12,7 +12,15 @@ import {
   useTasks,
   when,
 } from "./queries.ts";
-import { EnabledToggle, Failure, Header, Icon, RunLink } from "./ui.tsx";
+import {
+  EnabledToggle,
+  Failure,
+  Header,
+  Icon,
+  PauseToggle,
+  RunLink,
+  RunResult,
+} from "./ui.tsx";
 
 /**
  * タスクを JSON のファイルから読み込む。ファイル名がタスクの名前になり、下書きとして置くので、
@@ -131,6 +139,7 @@ export function TaskList() {
   return (
     <>
       <Header icon="checklist" title="タスク">
+        <PauseToggle />
         <Import />
       </Header>
       <div className="scroll">
@@ -209,8 +218,7 @@ export function TaskDetail({ name }: { name: string }) {
               <ul className="runs">
                 {runs.map((r) => (
                   <li key={r.id}>
-                    <RunLink run={r} />
-                    {r.error && <span className="error"> {r.error.message}</span>}
+                    <RunResult run={r} />
                   </li>
                 ))}
               </ul>

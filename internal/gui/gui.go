@@ -4,6 +4,7 @@
 package gui
 
 import (
+	"context"
 	"crypto/rand"
 	_ "embed"
 	"errors"
@@ -22,13 +23,14 @@ var icon []byte
 
 // App はトレイに常駐するアプリ。
 type App struct {
+	log    *slog.Logger
 	app    *application.App
 	window *application.WebviewWindow
 }
 
 // New はアプリを作る。すでに動いていれば、そちらの窓を前に出してこのプロセスを終える。
 func New(log *slog.Logger) (*App, error) {
-	a := &App{}
+	a := &App{log: log}
 	// 画面は手元の API を開くだけで残すべきものはないので、WebView2 のデータはキャッシュのフォルダに置き、起動のたびに消す。
 	// Wails は WebView2 の InPrivate を選べない。
 	var webview string
@@ -69,7 +71,7 @@ func New(log *slog.Logger) (*App, error) {
 func (a *App) show() { a.window.Show().Focus() }
 
 // Run は url を開く窓とトレイを出し、終了を選ぶか Quit を呼ぶまで戻らない。
-func (a *App) Run(url string) error {
+func (a *App) Run(url string, sched Scheduler) error {
 	a.window = a.app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:  "Agentic Andy",
 		Width:  1280,
@@ -83,6 +85,35 @@ func (a *App) Run(url string) error {
 
 	menu := a.app.NewMenu()
 	menu.Add("開く").OnClick(func(*application.Context) { a.show() })
+	pause := menu.AddCheckbox("すべて一時停止", sched.SchedulerPaused())
+	pause.OnClick(func(*application.Context) {
+		if err := sched.SetSchedulerPaused(context.Background(), pause.Checked()); err != nil {
+			a.log.Error("一時停止を切り替えられません", "error", err)
+			pause.SetChecked(sched.SchedulerPaused())
+		}
+	})
+	// 画面から切り替えたときもトレイに映す
+	// 知らせは実行の経過でも届くので、値が変わったときだけメニューに触る
+	notify, cancel := sched.Subscribe()
+	done := make(chan struct{})
+	defer func() {
+		cancel()
+		close(done)
+	}()
+	go func() {
+		shown := sched.SchedulerPaused()
+		for {
+			select {
+			case <-done:
+				return
+			case <-notify:
+				if paused := sched.SchedulerPaused(); paused != shown {
+					shown = paused
+					pause.SetChecked(paused)
+				}
+			}
+		}
+	}()
 	menu.AddSeparator()
 	menu.Add("終了").OnClick(func(*application.Context) { a.Quit() })
 	tray := a.app.SystemTray.New()

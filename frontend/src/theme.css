@@ -167,6 +167,7 @@ table.grid th { font-weight: 600; color: var(--vscode-descriptionForeground); }
 }
 .statusbar { --icon-size: 14px; }
 .statusbar .codicon { vertical-align: text-bottom; }
+.statusbar a { color: inherit; }
 
 .narrow { max-width: 640px; }
 .description, .empty { color: var(--vscode-descriptionForeground); }

@@ -104,6 +104,12 @@ type Spec struct {
 	Args   []*Arg
 	// Effect なら、2 回動かすと外に影響が残りうる。
 	Effect bool
+	// Traceless なら、実行の作業フォルダの外に何も残さない(読むだけか、作業フォルダの中だけを変える)。
+	// 試しに動かすときは、Traceless の操作と、次の Navigate の印を付けた呼び出しだけを動かす。
+	Traceless bool
+	// Navigate は、書いたままの値が true なら、読むための呼び出し(ログイン・検索・ページ移動)だという印の引数の名前。
+	// 印を付けた呼び出しは、書いたままの値・引数・秘密情報・ブラウザで読んだものだけを渡すなら、試しに動かすときも動かす。
+	Navigate string
 	// Browser なら、ブラウザを使う。シナリオの origins が要り、同時に動く回の中では使えない。
 	Browser bool
 	// URL は開くページの URL の引数の名前。書いたままの URL は origins の中にあるかを読み込むときに確かめ、

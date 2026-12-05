@@ -23,7 +23,7 @@ const scenario = {
     },
   ],
 };
-const revision = (version: string, extra: Partial<Revision> = {}): Revision => ({
+export const revision = (version: string, extra: Partial<Revision> = {}): Revision => ({
   version,
   scenario,
   trigger: { schedule: "0 9 * * 1-5", args: { keyword: "請求書" } },
@@ -32,6 +32,7 @@ const revision = (version: string, extra: Partial<Revision> = {}): Revision => (
     path: "/steps/1",
     to: "browser.click:https://example.com",
     from: ["param:keyword"],
+    trial: false,
   }],
   ...extra,
 });
@@ -72,6 +73,7 @@ export async function mockApi(
     chat: [] as ChatMessage[],
     secrets: [] as (Secret & { value?: string })[],
     settings,
+    paused: false,
   };
   const summary = (t: Task) => {
     const { current, draft, ...rest } = t;
@@ -115,6 +117,23 @@ export async function mockApi(
     }
     if ((m = key.match(/^PUT \/tasks\/([^/]+)\/enabled$/))) {
       state.tasks[m[1]].enabled = body.enabled;
+      return none();
+    }
+    if ((m = key.match(/^POST \/tasks\/([^/]+)\/runs$/))) {
+      const run: RunSummary = {
+        id: `run-${state.runs.length + 1}`,
+        task: m[1],
+        trial: body?.trial,
+        state: "done",
+        createdAt: "2026-12-05T00:00:00Z",
+        updatedAt: "2026-12-05T00:00:10Z",
+      };
+      state.runs.unshift(run);
+      return json({ id: run.id });
+    }
+    if (key === "GET /scheduler") return json({ paused: state.paused });
+    if (key === "PUT /scheduler") {
+      state.paused = body.paused;
       return none();
     }
     if (key === "GET /runs") {

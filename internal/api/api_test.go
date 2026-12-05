@@ -46,6 +46,9 @@ func setup(t *testing.T) *env {
 					return nil, ctx.Err()
 				}
 			}},
+			{Name: "t.send", Effect: true, Args: []*op.Arg{{Name: "value"}}, Run: func(context.Context, *op.Call) (any, error) {
+				panic("試しに動かすときは送らない")
+			}},
 		},
 	}
 	svc, err := service.Open(service.Options{
@@ -175,12 +178,7 @@ func TestRunLifecycle(t *testing.T) {
 	}
 
 	// 経過を購読しておく
-	req, _ := http.NewRequest("GET", e.url+"/api/runs/"+started.ID+"/events", nil)
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
+	stream := e.stream("/api/runs/" + started.ID + "/events")
 
 	close(e.gate)
 	run := e.waitState(started.ID, "done")
@@ -192,7 +190,7 @@ func TestRunLifecycle(t *testing.T) {
 	}
 
 	types := []string{}
-	for ev := range events(res.Body) {
+	for ev := range events(stream) {
 		types = append(types, ev["type"].(string))
 		if ev["state"] == "done" {
 			break
@@ -238,14 +236,10 @@ func TestAllEventsStreamsNewEventsOfEveryRun(t *testing.T) {
 	e.waitState(first.ID, "done")
 
 	// 購読する前の経過は送らない
-	res, err := http.Get(e.url + "/api/events")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
+	stream := e.stream("/api/events")
 	var second struct{ ID string }
 	e.do("POST", "/api/tasks/demo/runs", `{"params":{"n":2}}`, &second)
-	for ev := range events(res.Body) {
+	for ev := range events(stream) {
 		if ev["run"] != second.ID || ev["task"] != "demo" {
 			t.Fatalf("event = %v", ev)
 		}
@@ -546,4 +540,78 @@ func TestChat(t *testing.T) {
 	if code := e.do("POST", "/api/chat", `{"text":""}`, &errs); code != 400 || errs.Errors[0].Path != "/text" {
 		t.Errorf("POST /api/chat = %d %+v", code, errs)
 	}
+}
+
+func TestTrialRunsDraftWithoutSending(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	task := `{"trigger": {"schedule": "0 9 * * *", "args": {"n": 1}}, "scenario": {
+		"params": {"n": {"type": "integer"}},
+		"steps": [{"id": "send", "op": "t.send", "args": {"value": {"$ref": "n"}}}],
+		"output": {"$ref": "n"}
+	}}`
+	if code := e.do("PUT", "/api/tasks/demo/draft", task, nil); code != 200 {
+		t.Fatalf("draft: %d", code)
+	}
+	if code := e.do("POST", "/api/tasks/demo/runs", `{}`, nil); code != 404 {
+		t.Errorf("start unapproved: %d", code)
+	}
+	var started struct{ ID string }
+	if code := e.do("POST", "/api/tasks/demo/runs", `{"trial":true}`, &started); code != 200 {
+		t.Fatalf("trial: %d", code)
+	}
+	run := e.waitState(started.ID, "done")
+	if run["trial"] != true || run["output"] != 1.0 {
+		t.Errorf("run = %v", run)
+	}
+	var evs []map[string]any
+	for ev := range events(e.stream("/api/runs/" + started.ID + "/events")) {
+		evs = append(evs, ev)
+		if ev["state"] == "done" {
+			break
+		}
+	}
+	if len(evs) < 2 || evs[1]["type"] != "skip" || evs[1]["path"] != "/steps/0" {
+		t.Errorf("events = %v", evs)
+	}
+	var tasks []map[string]any
+	if e.do("GET", "/api/tasks", "", &tasks); len(tasks) != 1 || tasks[0]["last"] != nil {
+		t.Errorf("trial runs are not the last run of the task: %v", tasks)
+	}
+}
+
+func TestSchedulerPause(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	var got struct{ Paused bool }
+	if e.do("GET", "/api/scheduler", "", &got); got.Paused {
+		t.Fatal("paused at first")
+	}
+	if code := e.do("PUT", "/api/scheduler", `{}`, nil); code != 400 {
+		t.Errorf("empty body: %d", code)
+	}
+	stream := bufio.NewScanner(e.stream("/api/events"))
+	if code := e.do("PUT", "/api/scheduler", `{"paused":true}`, nil); code != 204 {
+		t.Fatalf("pause: %d", code)
+	}
+	if e.do("GET", "/api/scheduler", "", &got); !got.Paused {
+		t.Error("not paused")
+	}
+	// 画面にも知らせる
+	for want := range strings.SplitSeq("event: scheduler\ndata: {\"paused\":true}", "\n") {
+		if !stream.Scan() || stream.Text() != want {
+			t.Fatalf("stream = %q, want %q", stream.Text(), want)
+		}
+	}
+}
+
+// stream は path の Server-Sent Events の本文を返す。テストの終わりに閉じる。
+func (e *env) stream(path string) io.Reader {
+	e.t.Helper()
+	res, err := http.Get(e.url + path)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(func() { res.Body.Close() })
+	return res.Body
 }

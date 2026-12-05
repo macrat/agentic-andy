@@ -372,6 +372,12 @@ func (w *world) read(name, artifact string) string {
 // 待つステップはすぐに終わる。
 func (w *world) run(name string, params map[string]any) (any, error) {
 	w.t.Helper()
+	return w.start(name, params, false)
+}
+
+// start は run と同じだが、trial なら承認せずに試しに動かす。
+func (w *world) start(name string, params map[string]any, trial bool) (any, error) {
+	w.t.Helper()
 	raw, err := os.ReadFile(name + ".json")
 	if err != nil {
 		w.t.Fatal(err)
@@ -381,12 +387,16 @@ func (w *world) run(name string, params map[string]any) (any, error) {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	if err := w.svc.Approve(ctx, name, rev.Version); err != nil {
-		w.t.Fatal(err)
+	begin := w.svc.Trial
+	if !trial {
+		if err := w.svc.Approve(ctx, name, rev.Version); err != nil {
+			w.t.Fatal(err)
+		}
+		begin = w.svc.Start
 	}
 	notify, cancel := w.svc.Subscribe()
 	defer cancel()
-	id, err := w.svc.Start(ctx, name, params)
+	id, err := begin(ctx, name, params)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -478,6 +488,28 @@ func TestApplyListings(t *testing.T) {
 		}) {
 			t.Errorf("applied-listings に %s の応募文がありません: %v", id, sent)
 		}
+	}
+}
+
+// 試しに動かすと、ログインして読み、文章を作るところまで動き、送信も送信済みの記録もしない。
+func TestApplyListingsTrial(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, nil)
+	const name = "apply-listings"
+	w.put(name, "template.txt", []byte("貴社の求人に応募します"))
+	out, err := w.start(name, map[string]any{"keyword": "", "limit": 2}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 送ったことにして数えるが、実際には送っていない
+	equal(t, "output", out, map[string]any{"i": 3, "sent": 2, "errors": []any{}})
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.applications) != 0 {
+		t.Errorf("applied = %v", w.applications)
+	}
+	if sent, _ := w.svc.Values(context.Background(), "applied-listings"); len(sent) != 0 {
+		t.Errorf("applied-listings = %v", sent)
 	}
 }
 

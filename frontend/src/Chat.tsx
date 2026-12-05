@@ -8,6 +8,7 @@ import { Artifacts } from "./Artifacts.tsx";
 import { Approval } from "./Review.tsx";
 import { SecretForm } from "./Settings.tsx";
 import {
+  runLabel,
   states,
   useRun,
   useSecrets,
@@ -61,7 +62,7 @@ function RunCard({ id }: { id: string }) {
         <Icon name={states[run.state].icon} />
         <strong>{run.task}</strong>
         <span className="detail">
-          {states[run.state].label} · {when(run.createdAt)}
+          {runLabel(run)} · {when(run.createdAt)}
         </span>
         <Link href={`/runs/${id}`}>詳しく見る</Link>
       </div>

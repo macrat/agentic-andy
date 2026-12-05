@@ -193,7 +193,7 @@ func desktop(args []string) error {
 		}
 		stopped <- err
 	}()
-	err = app.Run(s.url)
+	err = app.Run(s.url, s.svc)
 	err = errors.Join(err, s.close())
 	if serveErr := <-stopped; !errors.Is(serveErr, http.ErrServerClosed) {
 		err = errors.Join(err, serveErr)
