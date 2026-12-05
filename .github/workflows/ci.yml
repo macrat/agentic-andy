@@ -24,6 +24,9 @@ jobs:
             ~/Library/Caches/agentic-andy/wazero
             ~/AppData/Local/agentic-andy/wazero
           key: wazero-${{ runner.os }}-${{ hashFiles('go.sum') }}
+      # Ubuntu 23.10 以降は AppArmor が非特権のユーザー名前空間を禁じ、ブラウザのテストで Chrome がサンドボックスを作れない。
+      - if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - if: runner.os == 'Linux'
         run: test -z "$(gofmt -l .)"
       - if: runner.os == 'Linux'

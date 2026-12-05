@@ -41,6 +41,8 @@ type Options struct {
 	Secrets secrets.Store
 	Catalog *op.Catalog
 	Logger  *slog.Logger
+	// Sleep は待つステップの待ち方。nil なら実時間で待つ。テストで差し替える。
+	Sleep func(ctx context.Context, until time.Time) error
 }
 
 // Service は常駐するサービス。
@@ -51,6 +53,7 @@ type Service struct {
 	catalog *op.Catalog
 	schema  map[string]any
 	log     *slog.Logger
+	sleep   func(ctx context.Context, until time.Time) error
 	cron    *cron.Cron
 
 	ctx  context.Context
@@ -91,6 +94,7 @@ func Open(opts Options) (*Service, error) {
 		catalog:     opts.Catalog,
 		schema:      scenario.Schema(opts.Catalog),
 		log:         logger,
+		sleep:       opts.Sleep,
 		cron:        cron.New(cron.WithParser(scenario.CronParser)),
 		ctx:         ctx,
 		stop:        stop,
@@ -546,6 +550,7 @@ func (s *Service) execute(ctx context.Context, r store.Run) (any, error) {
 		Journal:  journal,
 		Env:      env,
 		Event:    func(e runner.Event) { s.publish(context.WithoutCancel(ctx), r.ID, e) },
+		Sleep:    s.sleep,
 	}
 	return run.Run(ctx, params)
 }

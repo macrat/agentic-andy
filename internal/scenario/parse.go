@@ -355,15 +355,29 @@ func (p *parser) opStep(o *object, b Base) Step {
 			p.errs = append(p.errs, expr.CheckPlain(v, path)...)
 			st.Args[a.Name] = expr.Literal{Value: v}
 		case op.Fill:
-			fo := p.object(v, path)
-			if fo == nil {
+			items, ok := v.([]any)
+			if !ok {
+				p.errs.Add(path, "配列ではありません")
 				continue
 			}
-			fields := expr.Object{}
-			for _, k := range sortedKeys(fo.m) {
-				e, errs := expr.Parse(fo.m[k], fo.at(k), expr.Options{Secret: true})
-				p.errs = append(p.errs, errs...)
-				fields[k] = e
+			fields := expr.Array{}
+			for i, item := range items {
+				fo := p.object(item, diag.Pointer(path, i))
+				if fo == nil {
+					continue
+				}
+				sel := fo.str("selector", true)
+				if sel == "" {
+					p.errs.Add(fo.at("selector"), "空です")
+				}
+				var value expr.Expr
+				if v, ok := fo.get("value", true); ok {
+					e, errs := expr.Parse(v, fo.at("value"), expr.Options{Secret: true})
+					p.errs = append(p.errs, errs...)
+					value = e
+				}
+				fo.done()
+				fields = append(fields, expr.Object{"selector": expr.Literal{Value: sel}, "value": value})
 			}
 			st.Args[a.Name] = fields
 		}

@@ -58,7 +58,7 @@ func newFixture() *fixture {
 			return c.Args["value"], nil
 		}},
 		{Name: "t.login", Args: []*op.Arg{{Name: "fill", Kind: op.Fill}}, Run: func(ctx context.Context, c *op.Call) (any, error) {
-			pw, err := c.Env.Reveal(ctx, c.Args["fill"].(map[string]any)["pw"], "https://a.example")
+			pw, err := c.Env.Reveal(ctx, op.FillFields(c.Args["fill"])[0].Value, "https://a.example")
 			if err != nil {
 				return nil, err
 			}
@@ -283,7 +283,7 @@ func TestSecretIsRedacted(t *testing.T) {
 	t.Parallel()
 	f := newFixture()
 	f.secrets.Set(context.Background(), "https://a.example", "pw", "hunter2")
-	s := f.load(t, `{"steps": [{"id": "l", "op": "t.login", "args": {"fill": {"pw": {"$secret": "pw"}}}}]}`)
+	s := f.load(t, `{"steps": [{"id": "l", "op": "t.login", "args": {"fill": [{"selector": "pw", "value": {"$secret": "pw"}}]}}]}`)
 	_, err := f.run(t, s, &runner.MemoryJournal{}, nil)
 	if err == nil || strings.Contains(err.Error(), "hunter2") || !strings.Contains(err.Error(), "***") {
 		t.Errorf("err = %v", err)
