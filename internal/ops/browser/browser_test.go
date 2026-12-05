@@ -346,3 +346,44 @@ func TestStaysInsideOrigins(t *testing.T) {
 		t.Errorf("after clicks = %v", got)
 	}
 }
+
+func TestInspectWritesCleanedPage(t *testing.T) {
+	t.Parallel()
+	base, _, _ := site(t)
+	store := &secrets.Memory{}
+	store.Set(context.Background(), base, "pw", "secret-pw")
+	h := newHarness(t, base, t.TempDir(), t.TempDir(), store)
+	h.must("browser.open", map[string]any{"url": base + "/disguised"})
+	h.must("browser.click", map[string]any{"selector": "nothing-here, button", "fill": fill(
+		"[name=pw]", expr.Secret{Name: "pw"},
+	)})
+	pages := h.env.Inspect(context.Background())
+	page := pages["browser"]
+	for _, want := range []string{"URL: " + base + "/disguised", "<title>t</title>", `<input name="pw" type="password"/>`, "<button>login</button>"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("missing %q in\n%s", want, page)
+		}
+	}
+	for _, unwanted := range []string{"<script", "defineProperty", "secret-pw"} {
+		if strings.Contains(page, unwanted) {
+			t.Errorf("unexpected %q in\n%s", unwanted, page)
+		}
+	}
+}
+
+func TestCleanHTML(t *testing.T) {
+	t.Parallel()
+	got, err := cleanHTML(`<!doctype html><html><head><title>T</title><style>p{}</style><meta charset=utf-8></head>
+		<body>  <!-- c -->
+		<p   style="color:red" onclick="x()" class="a">  hello
+		  world </p><svg><path d="M0"/></svg><img src="data:` + strings.Repeat("あ", 300) + `">
+		<input type=PASSWORD value=leak><script>1</script></body></html>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `<html><head><title>T</title></head> <body><p class="a"> hello world </p><svg></svg><img src="data:` +
+		strings.Repeat("あ", 195) + `…"/> <input type="PASSWORD"/></body></html>`
+	if got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}

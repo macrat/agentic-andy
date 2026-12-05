@@ -330,11 +330,14 @@ func (env *Env) Redact(err error) error {
 	if len(env.revealed) == 0 {
 		return err
 	}
-	msg := err.Error()
+	return errors.New(env.redact(err.Error()))
+}
+
+func (env *Env) redact(text string) string {
 	for _, v := range env.revealed {
-		msg = strings.ReplaceAll(msg, v, "***")
+		text = strings.ReplaceAll(text, v, "***")
 	}
-	return errors.New(msg)
+	return text
 }
 
 type session struct {
@@ -366,6 +369,40 @@ func Session[T io.Closer](ctx context.Context, env *Env, key string, open func(c
 		s.value = v
 	}
 	return s.value.(T), nil
+}
+
+// Inspector は、実行が失敗したときに、調べる材料として今の状態を文章で書き出せるもの。Session で作るものが持つ。
+type Inspector interface {
+	Inspect(ctx context.Context) (string, error)
+}
+
+// Inspect は、実行の中で作ったもののうち Inspector を持つものの今の状態を、Session のキーごとに返す。
+// この実行で引いた秘密情報は伏せる。書き出せなかったものは、その理由を書く。
+func (env *Env) Inspect(ctx context.Context) map[string]string {
+	env.mu.Lock()
+	inspectors := map[string]*session{}
+	for key, s := range env.sessions {
+		if _, ok := s.value.(Inspector); ok {
+			inspectors[key] = s
+		}
+	}
+	env.mu.Unlock()
+	out := map[string]string{}
+	for key, s := range inspectors {
+		s.mu.Lock()
+		text, err := s.value.(Inspector).Inspect(ctx)
+		s.mu.Unlock()
+		if err != nil {
+			text = "書き出せませんでした: " + err.Error()
+		}
+		out[key] = text
+	}
+	env.mu.Lock()
+	defer env.mu.Unlock()
+	for key, text := range out {
+		out[key] = env.redact(text)
+	}
+	return out
 }
 
 // Close は実行の中で作ったものをすべて閉じる。
