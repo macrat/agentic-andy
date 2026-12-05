@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"path/filepath"
 	"testing"
 )
@@ -107,5 +108,44 @@ func TestRunsPersist(t *testing.T) {
 	}
 	if running, _ := s.Runs(ctx, RunFilter{States: []State{Running}}); len(running) != 0 {
 		t.Errorf("running runs = %v", running)
+	}
+}
+
+func TestWatchedFiles(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _ := open(t)
+	a, b := Stamp{Size: 1, Modified: 10}, Stamp{Size: 2, Modified: 20}
+	if err := s.ResetWatchedFiles(ctx, "t", map[string]Stamp{"a": a, "old": b}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ResetWatchedFiles(ctx, "other", map[string]Stamp{"x": a}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ForgetWatchedFile(ctx, "t", "old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateWatchedRun(ctx, Run{ID: "r", Task: "t", Body: json.RawMessage(`{}`), Params: json.RawMessage(`{}`)}, "b", b); err != nil {
+		t.Fatal(err)
+	}
+	// 実行を置けなければ、ファイルも済ませたことにしない
+	if err := s.CreateWatchedRun(ctx, Run{ID: "r", Task: "t", Body: json.RawMessage(`{}`), Params: json.RawMessage(`{}`)}, "c", b); err == nil {
+		t.Fatal("duplicate run id")
+	}
+	got, err := s.WatchedFiles(ctx, "t")
+	if err != nil || !maps.Equal(got, map[string]Stamp{"a": a, "b": b}) {
+		t.Fatalf("WatchedFiles = %v, %v", got, err)
+	}
+	if _, err := s.Run(ctx, "r"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ResetWatchedFiles(ctx, "t", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.WatchedFiles(ctx, "t"); err != nil || len(got) != 0 {
+		t.Fatalf("after reset = %v, %v", got, err)
+	}
+	if got, err := s.WatchedFiles(ctx, "other"); err != nil || len(got) != 1 {
+		t.Fatalf("other = %v, %v", got, err)
 	}
 }

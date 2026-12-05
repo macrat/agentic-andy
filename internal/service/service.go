@@ -3,6 +3,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -43,6 +44,9 @@ type Options struct {
 	Logger  *slog.Logger
 	// Sleep は待つステップの待ち方。nil なら実時間で待つ。テストで差し替える。
 	Sleep func(ctx context.Context, until time.Time) error
+	// WatchInterval は、タスクが見張るフォルダのファイルを数える間隔。ゼロなら 5 秒。
+	// 書き込みが落ち着いたと見るのは、続けて 2 回数えて変わらなかったとき。
+	WatchInterval time.Duration
 }
 
 // Service は常駐するサービス。
@@ -56,14 +60,17 @@ type Service struct {
 	sleep   func(ctx context.Context, until time.Time) error
 	cron    *cron.Cron
 
+	watchInterval time.Duration
+
 	ctx  context.Context
 	stop context.CancelFunc
 	wg   sync.WaitGroup
 
-	mu          sync.Mutex
-	loaded      map[string]*scenario.Task
-	runs        map[string]*active
-	jobs        map[string]cron.EntryID
+	mu     sync.Mutex
+	loaded map[string]*scenario.Task
+	runs   map[string]*active
+	// triggers は、承認済みのタスクごとの、自動の起動を止める関数。
+	triggers    map[string]func()
 	subscribers map[chan struct{}]struct{}
 }
 
@@ -73,7 +80,7 @@ type active struct {
 	done      chan struct{}
 }
 
-// Open はサービスを作る。終わっていなかった実行を続きから動かし、有効なタスクの定期起動を設定する。
+// Open はサービスを作る。終わっていなかった実行を続きから動かし、有効なタスクの自動の起動を設定する。
 func Open(opts Options) (*Service, error) {
 	if err := os.MkdirAll(opts.Dir, 0o700); err != nil {
 		return nil, err
@@ -100,8 +107,10 @@ func Open(opts Options) (*Service, error) {
 		stop:        stop,
 		loaded:      map[string]*scenario.Task{},
 		runs:        map[string]*active{},
-		jobs:        map[string]cron.EntryID{},
+		triggers:    map[string]func(){},
 		subscribers: map[chan struct{}]struct{}{},
+
+		watchInterval: cmp.Or(opts.WatchInterval, 5*time.Second),
 	}
 	running, err := st.Runs(ctx, store.RunFilter{States: []store.State{store.Running}})
 	if err != nil {
@@ -122,13 +131,13 @@ func Open(opts Options) (*Service, error) {
 		return nil, err
 	}
 	for _, d := range tasks {
-		s.schedule(d)
+		s.schedule(d, false)
 	}
 	s.cron.Start()
 	return s, nil
 }
 
-// Close は定期起動と実行を止める。実行は running のまま残り、次に開いたときに続きから動く。
+// Close は自動の起動と実行を止める。実行は running のまま残り、次に開いたときに続きから動く。
 func (s *Service) Close() error {
 	<-s.cron.Stop().Done()
 	s.stop()
@@ -177,7 +186,7 @@ func (s *Service) revision(d store.Document) (*Revision, error) {
 	if err := json.Unmarshal(d.Body, &parts); err != nil {
 		return nil, err
 	}
-	return &Revision{Version: d.Version, Scenario: parts.Scenario, Trigger: parts.Trigger, Flows: scenario.Flows(t.Scenario)}, nil
+	return &Revision{Version: d.Version, Scenario: parts.Scenario, Trigger: parts.Trigger, Flows: t.Flows()}, nil
 }
 
 // PutDraft はタスクの下書きを検証して置く。同じ名前の下書きは置き換える。誤りは diag.List で返す。
@@ -215,7 +224,7 @@ func (s *Service) DeleteDraft(ctx context.Context, name string) error {
 	return nil
 }
 
-// Approve は承認画面で見せた版の下書きを登録し、定期起動を設定し直す。
+// Approve は承認画面で見せた版の下書きを登録し、自動の起動を設定し直す。
 func (s *Service) Approve(ctx context.Context, name, version string) error {
 	d, err := s.store.Approve(ctx, name, version)
 	if errors.Is(err, store.ErrVersion) {
@@ -224,7 +233,7 @@ func (s *Service) Approve(ctx context.Context, name, version string) error {
 	if err != nil {
 		return fmt.Errorf("タスク %s の下書きが%w", name, err)
 	}
-	s.schedule(d)
+	s.schedule(d, true)
 	return nil
 }
 
@@ -247,8 +256,9 @@ type TaskSummary struct {
 	Name    string          `json:"name"`
 	Trigger json.RawMessage `json:"trigger,omitempty"`
 	Enabled bool            `json:"enabled"`
-	Next    *time.Time      `json:"next,omitempty"`
-	Last    *RunSummary     `json:"last,omitempty"`
+	// Next は次に日時で起動する日時。
+	Next *time.Time  `json:"next,omitempty"`
+	Last *RunSummary `json:"last,omitempty"`
 	// Pending なら、承認を待つ下書き(新しいタスクか変更)がある。
 	Pending bool `json:"pending"`
 }
@@ -306,8 +316,9 @@ func (s *Service) summarize(d store.Document) *TaskSummary {
 	}
 	row.Trigger = rev.Trigger
 	if t, _ := s.load(d); d.Enabled && t.Trigger != nil {
-		next := t.Trigger.Next(time.Now())
-		row.Next = &next
+		if next := t.Trigger.Next(time.Now()); !next.IsZero() {
+			row.Next = &next
+		}
 	}
 	return row
 }
@@ -346,7 +357,7 @@ func (s *Service) Task(ctx context.Context, name string) (TaskDetail, error) {
 	return out, nil
 }
 
-// DeleteTask はタスクとその下書きを消し、定期起動を止める。動いている実行と実行の記録は残す。
+// DeleteTask はタスクとその下書きを消し、自動の起動を止める。動いている実行と実行の記録は残す。
 func (s *Service) DeleteTask(ctx context.Context, name string) error {
 	errTask := s.store.DeleteDocument(ctx, store.Tasks, name)
 	errDraft := s.store.DeleteDocument(ctx, store.Drafts, name)
@@ -359,7 +370,7 @@ func (s *Service) DeleteTask(ctx context.Context, name string) error {
 		}
 	}
 	s.unschedule(name)
-	return nil
+	return s.store.ResetWatchedFiles(ctx, name, nil)
 }
 
 // SetEnabled はタスクの自動の起動を有効か無効にする。
@@ -371,12 +382,13 @@ func (s *Service) SetEnabled(ctx context.Context, name string, enabled bool) err
 	if err != nil {
 		return err
 	}
-	s.schedule(d)
+	s.schedule(d, enabled)
 	return nil
 }
 
-// schedule は承認済みのタスクの定期起動を設定し直す。
-func (s *Service) schedule(d store.Document) {
+// schedule は承認済みのタスクの自動の起動を設定し直す。
+// reset なら、見張るフォルダに今あるファイルでは起動しない。そうでなければ、止まっている間に置かれたファイルでも起動する。
+func (s *Service) schedule(d store.Document, reset bool) {
 	s.unschedule(d.Name)
 	t, err := s.load(d)
 	if err != nil {
@@ -386,28 +398,55 @@ func (s *Service) schedule(d store.Document) {
 	if !d.Enabled || t.Trigger == nil {
 		return
 	}
-	name, args := d.Name, t.Trigger.Args
-	id := s.cron.Schedule(t.Trigger.Schedule, cron.FuncJob(func() {
-		if _, err := s.Start(s.ctx, name, args); err != nil {
-			s.log.Error("定期起動できません", "task", name, "error", err)
+	name := d.Name
+	var stop func()
+	switch {
+	case t.Trigger.Watch != nil:
+		w, err := s.newWatcher(name, t.Trigger, reset)
+		if err != nil {
+			s.log.Error("フォルダを見張れません", "task", name, "error", err)
+			return
 		}
-	}))
+		ctx, cancel := context.WithCancel(s.ctx)
+		done := make(chan struct{})
+		s.wg.Go(func() {
+			defer close(done)
+			w.run(ctx)
+		})
+		stop = func() { cancel(); <-done }
+	default:
+		args := t.Trigger.Args
+		id := s.cron.Schedule(t.Trigger.Schedule, cron.FuncJob(func() {
+			if _, err := s.Start(s.ctx, name, args); err != nil {
+				s.log.Error("定期起動できません", "task", name, "error", err)
+			}
+		}))
+		stop = func() { s.cron.Remove(id) }
+	}
 	s.mu.Lock()
-	s.jobs[name] = id
+	s.triggers[name] = stop
 	s.mu.Unlock()
 }
 
+// unschedule はタスクの自動の起動を止める。止まるまで待つ。
 func (s *Service) unschedule(name string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if id, ok := s.jobs[name]; ok {
-		s.cron.Remove(id)
-		delete(s.jobs, name)
+	stop, ok := s.triggers[name]
+	delete(s.triggers, name)
+	s.mu.Unlock()
+	// 見張りは止まるまでに実行を始めることがあり、それには s.mu が要るので、放してから待つ
+	if ok {
+		stop()
 	}
 }
 
 // Start は承認済みのタスクを引数を渡して動かし始め、実行 ID を返す。引数の誤りは本文の params の位置付きの diag.List で返す。
 func (s *Service) Start(ctx context.Context, name string, params map[string]any) (string, error) {
+	return s.start(ctx, name, params, nil, s.store.CreateRun)
+}
+
+// start はタスクを動かし始める。prepare があれば、実行を置く前に作業フォルダを用意する。create は実行を置く。
+func (s *Service) start(ctx context.Context, name string, params map[string]any, prepare func(store.Run) error, create func(context.Context, store.Run) error) (string, error) {
 	d, err := s.store.Document(ctx, store.Tasks, name)
 	if err != nil {
 		return "", fmt.Errorf("承認済みのタスク %s が%w", name, err)
@@ -427,7 +466,12 @@ func (s *Service) Start(ctx context.Context, name string, params map[string]any)
 		return "", err
 	}
 	r := store.Run{ID: rand.Text(), Task: name, Body: t.Raw, Params: rawParams, State: store.Running}
-	if err := s.store.CreateRun(ctx, r); err != nil {
+	if prepare != nil {
+		if err := prepare(r); err != nil {
+			return "", err
+		}
+	}
+	if err := create(ctx, r); err != nil {
 		return "", err
 	}
 	s.publish(ctx, r.ID, runner.Event{Type: "state", State: string(store.Running)})
@@ -508,6 +552,9 @@ func (s *Service) launch(r store.Run) {
 	}()
 }
 
+// workdir は実行の作業フォルダ。ファイル操作はこの中に限る。
+func (s *Service) workdir(r store.Run) string { return filepath.Join(s.dir, "work", r.Task) }
+
 func (s *Service) execute(ctx context.Context, r store.Run) (any, error) {
 	sc, err := scenario.Load(r.Body, s.catalog)
 	if err != nil {
@@ -517,7 +564,7 @@ func (s *Service) execute(ctx context.Context, r store.Run) (any, error) {
 	if err := json.Unmarshal(r.Params, &params); err != nil {
 		return nil, err
 	}
-	workdir := filepath.Join(s.dir, "work", r.Task)
+	workdir := s.workdir(r)
 	stateDir := filepath.Join(s.dir, "runs", r.ID)
 	for _, d := range []string{workdir, stateDir} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
