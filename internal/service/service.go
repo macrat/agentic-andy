@@ -370,7 +370,7 @@ func (s *Service) DeleteTask(ctx context.Context, name string) error {
 		}
 	}
 	s.unschedule(name)
-	return s.store.ResetWatchedFiles(ctx, name, nil)
+	return nil
 }
 
 // SetEnabled はタスクの自動の起動を有効か無効にする。
@@ -382,7 +382,7 @@ func (s *Service) SetEnabled(ctx context.Context, name string, enabled bool) err
 	if err != nil {
 		return err
 	}
-	s.schedule(d, enabled)
+	s.schedule(d, true)
 	return nil
 }
 
@@ -394,6 +394,13 @@ func (s *Service) schedule(d store.Document, reset bool) {
 	if err != nil {
 		s.log.Error("承認済みのタスクが読めません", "task", d.Name, "error", err)
 		return
+	}
+	if !d.Enabled || t.Trigger == nil || t.Trigger.Watch == nil {
+		if reset {
+			if err := s.store.ResetWatchedFiles(s.ctx, d.Name, nil); err != nil {
+				s.log.Error("見張るファイルの記録を消せません", "task", d.Name, "error", err)
+			}
+		}
 	}
 	if !d.Enabled || t.Trigger == nil {
 		return
@@ -414,7 +421,7 @@ func (s *Service) schedule(d store.Document, reset bool) {
 			w.run(ctx)
 		})
 		stop = func() { cancel(); <-done }
-	default:
+	case t.Trigger.Schedule != nil:
 		args := t.Trigger.Args
 		id := s.cron.Schedule(t.Trigger.Schedule, cron.FuncJob(func() {
 			if _, err := s.Start(s.ctx, name, args); err != nil {
@@ -442,41 +449,44 @@ func (s *Service) unschedule(name string) {
 
 // Start は承認済みのタスクを引数を渡して動かし始め、実行 ID を返す。引数の誤りは本文の params の位置付きの diag.List で返す。
 func (s *Service) Start(ctx context.Context, name string, params map[string]any) (string, error) {
-	return s.start(ctx, name, params, nil, s.store.CreateRun)
+	r, err := s.newRun(ctx, name, params)
+	if err != nil {
+		return "", err
+	}
+	if err := s.store.CreateRun(ctx, r); err != nil {
+		return "", err
+	}
+	s.begin(ctx, r)
+	return r.ID, nil
 }
 
-// start はタスクを動かし始める。prepare があれば、実行を置く前に作業フォルダを用意する。create は実行を置く。
-func (s *Service) start(ctx context.Context, name string, params map[string]any, prepare func(store.Run) error, create func(context.Context, store.Run) error) (string, error) {
+// newRun は承認済みのタスクの実行を、置かずに作る。
+func (s *Service) newRun(ctx context.Context, name string, params map[string]any) (store.Run, error) {
 	d, err := s.store.Document(ctx, store.Tasks, name)
 	if err != nil {
-		return "", fmt.Errorf("承認済みのタスク %s が%w", name, err)
+		return store.Run{}, fmt.Errorf("承認済みのタスク %s が%w", name, err)
 	}
 	t, err := s.load(d)
 	if err != nil {
-		return "", err
+		return store.Run{}, err
 	}
 	if params == nil {
 		params = map[string]any{}
 	}
 	if errs := scenario.CheckParams(t.Scenario, params, "/params"); len(errs) > 0 {
-		return "", errs
+		return store.Run{}, errs
 	}
 	rawParams, err := json.Marshal(params)
 	if err != nil {
-		return "", err
+		return store.Run{}, err
 	}
-	r := store.Run{ID: rand.Text(), Task: name, Body: t.Raw, Params: rawParams, State: store.Running}
-	if prepare != nil {
-		if err := prepare(r); err != nil {
-			return "", err
-		}
-	}
-	if err := create(ctx, r); err != nil {
-		return "", err
-	}
+	return store.Run{ID: rand.Text(), Task: name, Body: t.Raw, Params: rawParams, State: store.Running}, nil
+}
+
+// begin は置いた実行を動かし始める。
+func (s *Service) begin(ctx context.Context, r store.Run) {
 	s.publish(ctx, r.ID, runner.Event{Type: "state", State: string(store.Running)})
 	s.launch(r)
-	return r.ID, nil
 }
 
 // RunError は実行のエラー。Path は止まったステップのシナリオの中の位置。

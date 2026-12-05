@@ -7,7 +7,6 @@ package browser
 import (
 	"context"
 	"errors"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -173,19 +172,11 @@ func download(ctx context.Context, c *op.Call) (any, error) {
 
 // move はダウンロードしたファイルを作業フォルダの p へ移す。
 func move(src string, root *os.Root, p string) error {
-	if err := op.MkdirParent(root, p); err != nil {
-		return err
-	}
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(src)
 	defer in.Close()
-	out, err := root.Create(p)
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(out, in)
-	return errors.Join(err, out.Close())
+	return op.CopyIn(root, p, in)
 }

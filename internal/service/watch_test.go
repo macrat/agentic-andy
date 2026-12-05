@@ -73,15 +73,27 @@ func TestWatchStartsRunPerFile(t *testing.T) {
 		}
 		return out
 	}
+	eventually := func(ok func() bool, failure func()) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				failure()
+				t.FailNow()
+			}
+		}
+	}
 	waitFor := func(s *Service, want map[string]string) {
 		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
-		for got := outputs(s); !maps.Equal(got, want); got = outputs(s) {
-			if time.Now().After(deadline) {
-				t.Fatalf("outputs = %v, want %v", got, want)
-			}
-			time.Sleep(5 * time.Millisecond)
+		eventually(func() bool { return maps.Equal(outputs(s), want) },
+			func() { t.Errorf("outputs = %v, want %v", outputs(s), want) })
+	}
+	runs := func(s *Service) int {
+		t.Helper()
+		list, err := s.Runs(ctx)
+		if err != nil {
+			t.Fatal(err)
 		}
+		return len(list)
 	}
 	// settle は、見張りが何度か数え終わるのを待つ。
 	settle := func() { time.Sleep(50 * time.Millisecond) }
@@ -141,20 +153,7 @@ func TestWatchStartsRunPerFile(t *testing.T) {
 	}
 	settle()
 	put("closed.txt", "again")
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		runs, err := s.Runs(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(runs) == 4 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("runs = %d", len(runs))
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	eventually(func() bool { return runs(s) == 4 }, func() { t.Errorf("runs = %d", runs(s)) })
 
 	// 消したタスクは見張らない
 	if err := s.DeleteTask(ctx, "w"); err != nil {
@@ -162,8 +161,8 @@ func TestWatchStartsRunPerFile(t *testing.T) {
 	}
 	put("deleted.txt", "deleted")
 	settle()
-	if runs, _ := s.Runs(ctx); len(runs) != 4 {
-		t.Errorf("runs after delete = %d", len(runs))
+	if n := runs(s); n != 4 {
+		t.Errorf("runs after delete = %d", n)
 	}
 	s.Close()
 }

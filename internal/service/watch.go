@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -23,10 +22,9 @@ var errWriting = errors.New("写している間にファイルが変わりまし
 // 見張るファイルを数えるたびに、前に数えたときと大きさも更新日時も同じで(書き込みが落ち着いていて)、
 // まだ起動していないファイルで起動する。
 type watcher struct {
-	s     *Service
-	task  string
-	watch *scenario.Watch
-	args  map[string]any
+	s       *Service
+	task    string
+	trigger *scenario.Trigger
 	// seen は、起動を済ませたか見張り始めたときにあったファイル。保存したものと同じ。
 	seen map[string]store.Stamp
 	// last は前に数えたときのファイル。
@@ -63,7 +61,7 @@ func stampOf(info fs.FileInfo) store.Stamp {
 
 // newWatcher は見張りを用意する。reset なら今あるファイルを起動を済ませたものとし、そうでなければ保存した記録から続ける。
 func (s *Service) newWatcher(name string, t *scenario.Trigger, reset bool) (*watcher, error) {
-	w := &watcher{s: s, task: name, watch: t.Watch, args: t.Args, reported: map[string]string{}}
+	w := &watcher{s: s, task: name, trigger: t, reported: map[string]string{}}
 	if !reset {
 		var err error
 		w.seen, err = s.store.WatchedFiles(s.ctx, name)
@@ -91,7 +89,7 @@ func (w *watcher) run(ctx context.Context) {
 }
 
 func (w *watcher) poll(ctx context.Context) {
-	now, err := stamp(w.watch)
+	now, err := stamp(w.trigger.Watch)
 	if w.report("", err) {
 		return
 	}
@@ -110,7 +108,7 @@ func (w *watcher) poll(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if !w.report(p, w.s.startWatched(ctx, w.task, w.watch, w.args, p, st)) {
+		if !w.report(p, w.start(ctx, p, st)) {
 			w.seen[p] = st
 		}
 	}
@@ -125,23 +123,32 @@ func (w *watcher) report(key string, err error) bool {
 	}
 	if msg := err.Error(); w.reported[key] != msg && w.s.ctx.Err() == nil {
 		w.reported[key] = msg
-		w.s.log.Warn("見張るファイルで起動できません", "task", w.task, "folder", w.watch.Folder, "path", key, "error", err)
+		w.s.log.Warn("見張るファイルで起動できません", "task", w.task, "folder", w.trigger.Watch.Folder, "path", key, "error", err)
 	}
 	return true
 }
 
-// startWatched は、見張るファイルを作業フォルダに写してタスクを動かし始める。
-func (s *Service) startWatched(ctx context.Context, name string, w *scenario.Watch, args map[string]any, p string, st store.Stamp) error {
-	params := maps.Clone(args)
-	params[w.Param] = p
-	_, err := s.start(ctx, name, params,
-		func(r store.Run) error { return copyIn(w.Folder, p, st, s.workdir(r)) },
-		func(ctx context.Context, r store.Run) error { return s.store.CreateWatchedRun(ctx, r, p, st) })
-	return err
+// start は、見張るファイル p を作業フォルダに写してタスクを動かし始める。
+func (w *watcher) start(ctx context.Context, p string, st store.Stamp) error {
+	watch := w.trigger.Watch
+	params := maps.Clone(w.trigger.Args)
+	params[watch.Param] = p
+	r, err := w.s.newRun(ctx, w.task, params)
+	if err != nil {
+		return err
+	}
+	if err := copyIn(watch.Folder, p, st, w.s.workdir(r)); err != nil {
+		return err
+	}
+	if err := w.s.store.CreateWatchedRun(ctx, r, p, st); err != nil {
+		return err
+	}
+	w.s.begin(ctx, r)
+	return nil
 }
 
 // copyIn はフォルダ folder のファイル p を、作業フォルダ workdir の同じパスに写す。写す前か間にファイルが変わったら errWriting。
-func copyIn(folder, p string, st store.Stamp, workdir string) (err error) {
+func copyIn(folder, p string, st store.Stamp, workdir string) error {
 	src, err := os.OpenRoot(folder)
 	if err != nil {
 		return err
@@ -152,6 +159,16 @@ func copyIn(folder, p string, st store.Stamp, workdir string) (err error) {
 		return err
 	}
 	defer in.Close()
+	unchanged := func() error {
+		info, err := in.Stat()
+		if err == nil && stampOf(info) != st {
+			err = errWriting
+		}
+		return err
+	}
+	if err := unchanged(); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(workdir, 0o700); err != nil {
 		return err
 	}
@@ -160,23 +177,8 @@ func copyIn(folder, p string, st store.Stamp, workdir string) (err error) {
 		return err
 	}
 	defer dst.Close()
-	if err := op.MkdirParent(dst, p); err != nil {
+	if err := op.CopyIn(dst, p, in); err != nil {
 		return err
 	}
-	out, err := dst.Create(p)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, out.Close()) }()
-	if _, err := io.Copy(out, in); err != nil {
-		return err
-	}
-	info, err := in.Stat()
-	if err != nil {
-		return err
-	}
-	if stampOf(info) != st {
-		return errWriting
-	}
-	return nil
+	return unchanged()
 }

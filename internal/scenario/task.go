@@ -50,9 +50,6 @@ type Watch struct {
 	Param string
 }
 
-// Source は承認画面に出す、ファイルの読み元。
-func (w *Watch) Source() string { return "watch:" + w.Folder }
-
 // Next は after より後の次の起動日時。日時で起動しないならゼロ値。
 func (t *Trigger) Next(after time.Time) time.Time {
 	if t.Schedule == nil {
@@ -65,7 +62,7 @@ func (t *Trigger) Next(after time.Time) time.Time {
 func (t *Task) Flows() []Flow {
 	var origins map[string]string
 	if t.Trigger != nil && t.Trigger.Watch != nil {
-		origins = map[string]string{t.Trigger.Watch.Param: t.Trigger.Watch.Source()}
+		origins = map[string]string{t.Trigger.Watch.Param: "watch:" + t.Trigger.Watch.Folder}
 	}
 	return Flows(t.Scenario, origins)
 }
@@ -105,12 +102,8 @@ func LoadTask(raw []byte, catalog *op.Catalog) (*Task, error) {
 
 func (p *parser) trigger(o *object, s *Scenario) *Trigger {
 	t := &Trigger{Args: map[string]any{}}
-	_, hasSchedule := o.m["schedule"]
-	_, hasWatch := o.m["watch"]
-	if hasSchedule == hasWatch {
-		p.errs.Add(o.path, "schedule と watch のどちらか 1 つを書きます")
-	}
-	if hasSchedule {
+	switch o.oneOf("schedule", "watch") {
+	case "schedule":
 		if expr := o.str("schedule", true); expr != "" {
 			sch, err := CronParser.Parse(expr)
 			if err != nil {
@@ -118,9 +111,8 @@ func (p *parser) trigger(o *object, s *Scenario) *Trigger {
 			}
 			t.Schedule = sch
 		}
-	}
-	if wo := o.child("watch", false); wo != nil {
-		t.Watch = p.watch(wo, s)
+	case "watch":
+		t.Watch = p.watch(o.child("watch", true), s)
 	}
 	if ao := o.child("args", false); ao != nil {
 		for k := range ao.m {
@@ -132,21 +124,32 @@ func (p *parser) trigger(o *object, s *Scenario) *Trigger {
 	if s == nil {
 		return t
 	}
-	args := t.Args
-	if t.Watch != nil && t.Watch.Param != "" {
-		if _, ok := args[t.Watch.Param]; ok {
-			p.errs.Add(diag.Pointer(o.at("args"), t.Watch.Param), "watch.param の引数は見張るファイルのパスを渡すので書けません")
-			return t
-		}
-		// 見張るファイルの引数は、起動するときに作業フォルダに写したファイルのパスを入れる
-		args = maps.Clone(args)
-		args[t.Watch.Param] = "file"
+	argsPath := o.at("args")
+	if t.Watch == nil || t.Watch.Param == "" {
+		p.errs = append(p.errs, CheckParams(s, t.Args, argsPath)...)
+		return t
 	}
-	p.errs = append(p.errs, CheckParams(s, args, o.at("args"))...)
+	paramPath := diag.Pointer(argsPath, t.Watch.Param)
+	if _, ok := t.Args[t.Watch.Param]; ok {
+		p.errs.Add(paramPath, "watch.param の引数は見張るファイルのパスを渡すので書けません")
+		return t
+	}
+	// 見張るファイルの引数には、起動するときに作業フォルダに写したファイルのパス(文字列)が入る
+	args := maps.Clone(t.Args)
+	args[t.Watch.Param] = "file"
+	for _, e := range CheckParams(s, args, argsPath) {
+		if e.Path == paramPath {
+			e = diag.Error{Path: o.at("watch") + "/param", Message: "ファイルのパス(文字列)を受け取れません: " + e.Message}
+		}
+		p.errs = append(p.errs, e)
+	}
 	return t
 }
 
 func (p *parser) watch(o *object, s *Scenario) *Watch {
+	if o == nil {
+		return nil
+	}
 	w := &Watch{Folder: o.str("folder", true), Pattern: o.str("pattern", true), Param: o.name("param", true)}
 	if _, ok := o.m["folder"]; ok && !filepath.IsAbs(w.Folder) {
 		p.errs.Add(o.at("folder"), "絶対パスではありません")

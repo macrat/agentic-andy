@@ -115,12 +115,12 @@ func TestTrigger(t *testing.T) {
 		{`{"trigger":{"schedule":"0 9 * * *"},"scenario":{"params":{"p":{"type":"string"}},"steps":[]}}`, "/trigger/args", "引数は p"},
 		{`{"trigger":{"schedule":"0 9 * * *","args":{"p":1}},"scenario":{"params":{"p":{"type":"string"}},"steps":[]}}`, "/trigger/args/p", ""},
 		{`{"trigger":{"schedule":"0 9 * * *"}}`, "", "scenario がありません"},
-		{`{"trigger":{},"scenario":{"steps":[]}}`, "/trigger", "どちらか 1 つ"},
-		{`{"trigger":{"schedule":"0 9 * * *","watch":{"folder":"/in","pattern":"*","param":"f"}},"scenario":{"params":{"f":{"type":"string"}},"steps":[]}}`, "/trigger", "どちらか 1 つ"},
+		{`{"trigger":{},"scenario":{"steps":[]}}`, "/trigger", "どれか 1 つ"},
+		{`{"trigger":{"schedule":"0 9 * * *","watch":{"folder":"/in","pattern":"*","param":"f"}},"scenario":{"params":{"f":{"type":"string"}},"steps":[]}}`, "/trigger", "1 つだけ"},
 		{`{"trigger":{"watch":{"folder":"in","pattern":"*","param":"f"}},"scenario":{"params":{"f":{"type":"string"}},"steps":[]}}`, "/trigger/watch/folder", "絶対パス"},
 		{`{"trigger":{"watch":{"folder":"/in","pattern":"[","param":"f"}},"scenario":{"params":{"f":{"type":"string"}},"steps":[]}}`, "/trigger/watch/pattern", "glob"},
 		{`{"trigger":{"watch":{"folder":"/in","pattern":"*","param":"f"}},"scenario":{"steps":[]}}`, "/trigger/watch/param", "params にありません"},
-		{`{"trigger":{"watch":{"folder":"/in","pattern":"*","param":"f"}},"scenario":{"params":{"f":{"type":"integer"}},"steps":[]}}`, "/trigger/args/f", ""},
+		{`{"trigger":{"watch":{"folder":"/in","pattern":"*","param":"f"}},"scenario":{"params":{"f":{"type":"integer"}},"steps":[]}}`, "/trigger/watch/param", "文字列"},
 		{`{"trigger":{"watch":{"folder":"/in","pattern":"*","param":"f"},"args":{"f":"x"}},"scenario":{"params":{"f":{"type":"string"}},"steps":[]}}`, "/trigger/args/f", "書けません"},
 		{`{"trigger":{"watch":{"folder":"/in","pattern":"*","param":"f"}},"scenario":{"params":{"f":{"type":"string"},"g":{}},"steps":[]}}`, "/trigger/args", "引数は"},
 	}
@@ -130,7 +130,7 @@ func TestTrigger(t *testing.T) {
 		if err == nil || errs[0].Path != tt.path || !strings.Contains(errs[0].Message, tt.message) {
 			t.Errorf("%s: %v", tt.json, err)
 		}
-		if strings.Contains(tt.message, "どちらか") && llmSchema.Validate(decode(t, tt.json), "") == nil {
+		if tt.path == "/trigger" && llmSchema.Validate(decode(t, tt.json), "") == nil {
 			t.Errorf("%s: JSON Schema accepts", tt.json)
 		}
 	}

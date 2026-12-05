@@ -225,16 +225,21 @@ func (s *Store) Documents(ctx context.Context, t Table) ([]Document, error) {
 	return out, rows.Err()
 }
 
-// DeleteDocument は名前のタスクを消す。
+// DeleteDocument は名前のタスクを消す。承認済みのタスクなら、見張るファイルの記録も消す。
 func (s *Store) DeleteDocument(ctx context.Context, t Table, name string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM `+string(t)+` WHERE name = ?`, name)
-	if err != nil {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM `+string(t)+` WHERE name = ?`, name)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		if t == Tasks {
+			_, err = tx.ExecContext(ctx, `DELETE FROM watched_files WHERE task = ?`, name)
+		}
 		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	})
 }
 
 // PutDraft は下書きを置く。同じ名前の下書きは置き換える。
@@ -311,14 +316,17 @@ const (
 	Cancelled State = "cancelled"
 )
 
-// CreateRun は実行を running で置く。
-func (s *Store) CreateRun(ctx context.Context, r Run) error {
-	return s.tx(ctx, func(tx *sql.Tx) error { return createRun(ctx, tx, r) })
+// execer は *sql.DB と *sql.Tx の、書き込みに使うところ。
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-func createRun(ctx context.Context, tx *sql.Tx, r Run) error {
+// CreateRun は実行を running で置く。
+func (s *Store) CreateRun(ctx context.Context, r Run) error { return createRun(ctx, s.db, r) }
+
+func createRun(ctx context.Context, db execer, r Run) error {
 	t := now()
-	_, err := tx.ExecContext(ctx,
+	_, err := db.ExecContext(ctx,
 		`INSERT INTO runs (id, task, body, params, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.Task, string(r.Body), string(r.Params), string(Running), t, t)
 	return err
@@ -381,8 +389,8 @@ func (s *Store) CreateWatchedRun(ctx context.Context, r Run, path string, st Sta
 	})
 }
 
-func putWatchedFile(ctx context.Context, tx *sql.Tx, task, path string, st Stamp) error {
-	_, err := tx.ExecContext(ctx,
+func putWatchedFile(ctx context.Context, db execer, task, path string, st Stamp) error {
+	_, err := db.ExecContext(ctx,
 		`INSERT INTO watched_files (task, path, size, modified) VALUES (?, ?, ?, ?)
 		ON CONFLICT (task, path) DO UPDATE SET size = excluded.size, modified = excluded.modified`,
 		task, path, st.Size, st.Modified)
