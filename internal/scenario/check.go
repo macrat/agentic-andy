@@ -786,7 +786,7 @@ func (o *OpCheck) MCP(name string) *MCPServer { return o.c.s.MCP[name] }
 
 // ProblemReport は、静的チェックまで進めなかったときの、誤りだけの結果。
 func ProblemReport(p ...Problem) *Report {
-	return (&checker{report: &Report{Errors: p}}).finish()
+	return (&Report{Errors: p}).normalize()
 }
 
 func (c *checker) finish() *Report {
@@ -806,6 +806,11 @@ func (c *checker) finish() *Report {
 	for _, k := range sortedKeys(c.limits) {
 		r.Limits = append(r.Limits, c.limits[k])
 	}
+	return r.normalize()
+}
+
+// normalize は空の一覧を nil でなく空の配列にし(JSON で null にしないため)、出力の型がなければ null にする。
+func (r *Report) normalize() *Report {
 	if r.Reads == nil {
 		r.Reads = []Read{}
 	}

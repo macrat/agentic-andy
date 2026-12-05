@@ -32,21 +32,6 @@ type nopWriteCloser struct{ goio.Writer }
 
 func (nopWriteCloser) Close() error { return nil }
 
-type idArg struct {
-	ID string `json:"id" jsonschema:"タスクの ID"`
-}
-
-type runIDArg struct {
-	RunID string `json:"run_id" jsonschema:"実行の ID"`
-}
-
-type addTaskArg struct{ app.TaskSpec }
-
-type updateTaskArg struct {
-	ID string `json:"id" jsonschema:"変更するタスクの ID"`
-	app.TaskSpec
-}
-
 type scenarioArg struct {
 	Scenario json.RawMessage `json:"scenario" jsonschema:"シナリオ"`
 	Triggers []app.Trigger   `json:"triggers,omitempty"`
@@ -60,11 +45,6 @@ type secretArg struct {
 type secretSetArg struct {
 	secretArg
 	Value string `json:"value"`
-}
-
-type enabledArg struct {
-	ID      string `json:"id"`
-	Enabled bool   `json:"enabled"`
 }
 
 type runsArg struct {
@@ -110,25 +90,25 @@ func NewMCPServer(a *app.App) *mcp.Server {
 		return r, nil
 	})
 	tool(s, "task_list", "タスクの一覧", func(ctx context.Context, _ struct{}) (any, error) { return a.TaskRows() })
-	tool(s, "task_get", "タスクの詳細", func(ctx context.Context, in idArg) (any, error) { return a.TaskView(in.ID) })
-	tool(s, "task_add", "タスクを追加する", func(ctx context.Context, in addTaskArg) (any, error) {
-		return a.SaveTask(app.AuthorHuman, "", in.TaskSpec)
+	tool(s, "task_get", "タスクの詳細", func(ctx context.Context, in app.TaskIDArgs) (any, error) { return a.TaskView(in.ID) })
+	tool(s, "task_add", "タスクを追加する", func(ctx context.Context, in app.TaskSpec) (any, error) {
+		return a.SaveTask(app.AuthorHuman, "", in)
 	})
-	tool(s, "task_update", "タスクを変更する(項目はすべて渡す)", func(ctx context.Context, in updateTaskArg) (any, error) {
+	tool(s, "task_update", "タスクを変更する(項目はすべて渡す)", func(ctx context.Context, in app.UpdateTaskArgs) (any, error) {
 		return a.SaveTask(app.AuthorHuman, in.ID, in.TaskSpec)
 	})
-	tool(s, "task_delete", "タスクを削除する", func(ctx context.Context, in idArg) (any, error) {
+	tool(s, "task_delete", "タスクを削除する", func(ctx context.Context, in app.TaskIDArgs) (any, error) {
 		_, err := a.DeleteTask(app.AuthorHuman, in.ID)
 		return "削除しました", err
 	})
-	tool(s, "task_set_enabled", "タスクを有効・無効にする", func(ctx context.Context, in enabledArg) (any, error) {
+	tool(s, "task_set_enabled", "タスクを有効・無効にする", func(ctx context.Context, in app.EnabledArgs) (any, error) {
 		_, err := a.SetEnabled(app.AuthorHuman, in.ID, in.Enabled)
 		return "変更しました", err
 	})
 	tool(s, "task_runs", "実行記録の一覧(新しい順)。task_id を渡すとそのタスクだけ", func(ctx context.Context, in runsArg) (any, error) {
 		return a.Runs(in.TaskID, 100)
 	})
-	tool(s, "run_log", "実行ログ(手順ごとの記録)", func(ctx context.Context, in runIDArg) (any, error) { return a.RunView(in.RunID) })
+	tool(s, "run_log", "実行ログ(手順ごとの記録)", func(ctx context.Context, in app.RunIDArgs) (any, error) { return a.RunView(in.RunID) })
 	tool(s, "secret_list", "秘密情報の一覧(オリジンと名前だけ。値は返さない)", func(ctx context.Context, _ struct{}) (any, error) { return a.Secrets() })
 	tool(s, "secret_set", "秘密情報を追加するか、値を変える", func(ctx context.Context, in secretSetArg) (any, error) {
 		return fmt.Sprintf("%s の %s を保存しました", in.Origin, in.Name), a.SetSecret(in.Origin, in.Name, in.Value)

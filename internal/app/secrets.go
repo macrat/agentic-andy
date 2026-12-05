@@ -58,7 +58,7 @@ func (a *App) RequestSecret(origin, name, reason string) error {
 	if err := a.db.CreateSecretRequest(r); err != nil {
 		return err
 	}
-	return a.postCard(fmt.Sprintf("%s で使う「%s」を入力してください。", origin, name), "secret", r.ID)
+	return a.postCard(fmt.Sprintf("%s で使う「%s」を入力してください。", origin, name), store.CardSecret, r.ID)
 }
 
 // SubmitSecret は入力カードに入れた値を保存し、コーディネーターに知らせる(値は知らせない)。

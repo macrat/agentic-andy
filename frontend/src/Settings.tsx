@@ -2,11 +2,9 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, errorText, useAction, useLive, type Connection, type Settings as S } from "./api";
 
-const jev = "typesafe";
 const providerLabel: Record<string, string> = {
-  openai: "OpenAI", anthropic: "Anthropic", google: "Google", "openai-compatible": "OpenAI 互換(Local LLM など)", [jev]: "TypeSafe AI(Jev)",
+  openai: "OpenAI", anthropic: "Anthropic", google: "Google", "openai-compatible": "OpenAI 互換(Local LLM など)", typesafe: "TypeSafe AI(Jev)",
 };
-const llmProviders = Object.keys(providerLabel).filter((p) => p !== jev);
 
 export function Settings() {
   const [settings, loadError, reload] = useLive(() => api.settings(), ["settings"]);
@@ -46,7 +44,7 @@ export function Settings() {
 
 function ModelInput({ s, value, placeholder, onChange }: { s: S; value: string; placeholder?: string; onChange: (v: string) => void }) {
   const [conn, model] = value.includes("/") ? [value.slice(0, value.indexOf("/")), value.slice(value.indexOf("/") + 1)] : ["", ""];
-  const llms = s.connections.filter((c) => c.provider !== jev);
+  const llms = s.connections.filter((c) => s.llmProviders.includes(c.provider));
   return (
     <span class="row">
       <select value={conn} onChange={(e) => { const c = (e.target as HTMLSelectElement).value; onChange(c ? `${c}/${model}` : ""); }}>
@@ -127,6 +125,7 @@ function Secrets() {
 
 // Setup は初回セットアップ。LLM の接続先と API キーを入れると、チャットへ進む。
 export function Setup({ onDone }: { onDone: () => void }) {
+  const [settings] = useLive(() => api.settings(), ["settings"]);
   const [provider, setProvider] = useState("openai");
   const [baseUrl, setBaseUrl] = useState("");
   const [key, setKey] = useState("");
@@ -135,7 +134,7 @@ export function Setup({ onDone }: { onDone: () => void }) {
   const submit = async (e: Event) => {
     e.preventDefault();
     try {
-      const s = await api.settings();
+      const s = settings ?? await api.settings();
       const name = provider;
       const connections = [...s.connections.filter((c) => c.name !== name), { name, provider, baseUrl: baseUrl || undefined }];
       await api.saveSettings({ ...s, connections, coordinator: `${name}/${model}` }, key ? { [name]: key } : {});
@@ -151,7 +150,7 @@ export function Setup({ onDone }: { onDone: () => void }) {
         <p>はじめに、コーディネーターが使う LLM の接続先を入れてください。あとから設定で変えられます。</p>
         <label>接続先
           <select value={provider} onChange={(e) => setProvider((e.target as HTMLSelectElement).value)}>
-            {llmProviders.map((p) => <option key={p} value={p}>{providerLabel[p]}</option>)}
+            {(settings?.llmProviders ?? [provider]).map((p) => <option key={p} value={p}>{providerLabel[p] ?? p}</option>)}
           </select>
         </label>
         {provider === "openai-compatible" && (

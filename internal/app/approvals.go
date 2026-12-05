@@ -43,7 +43,7 @@ func (a *App) requestApproval(kind, taskID string, version int, payload any) (st
 	case store.ApprovalOneShot:
 		text = "シナリオを 1 回だけ実行する承認をお願いします。"
 	}
-	if err := a.postCard(text, "approval", ap.ID); err != nil {
+	if err := a.postCard(text, store.CardApproval, ap.ID); err != nil {
 		return "", err
 	}
 	return ap.ID, nil

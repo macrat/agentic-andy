@@ -518,14 +518,13 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 		}
 	}
 	v, err := op.Run(ctx, x, args)
+	m.State.Pending = ""
 	if op.Sends && err != nil && !x.sent && ctx.Err() == nil {
 		// 何も送らずに失敗したので、再開したらこの手順をやり直す。
-		m.State.Pending = ""
 		if serr := m.Journal.Save(m.State); serr != nil {
 			return nil, serr
 		}
 	}
-	m.State.Pending = ""
 	if err != nil {
 		return nil, err
 	}

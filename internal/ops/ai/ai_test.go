@@ -91,19 +91,11 @@ func TestJev(t *testing.T) {
 		{"id": "j", "op": "jev.judge", "args": {"questions": {"relevant": {"type": "noul", "instructions": "関係ある?"}}}, "with": {"state": "\"本文\""}, "as": "a"}
 	], "output": "$a.relevant.noul > 0.5"}`)
 	r := scenario.Check(s, cat, scenario.CheckOptions{})
-	if !r.OK() || !reflect.DeepEqual(dests(r), []string{scenario.DestJev}) {
-		t.Fatalf("%v %v", r.Err(), dests(r))
+	if !r.OK() || !reflect.DeepEqual(testutil.Dests(r), []string{scenario.DestJev}) {
+		t.Fatalf("%v %v", r.Err(), testutil.Dests(r))
 	}
 	out, _ := testutil.Run(t, s, cat, svc)
 	if out.Status != engine.Succeeded || out.Output != true {
 		t.Fatalf("%+v", out)
 	}
-}
-
-func dests(r *scenario.Report) []string {
-	var ds []string
-	for _, s := range r.Sends {
-		ds = append(ds, s.Dest)
-	}
-	return ds
 }

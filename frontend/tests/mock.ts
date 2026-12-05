@@ -34,7 +34,7 @@ export function installMock(initial: { setupNeeded?: boolean; noTray?: boolean }
     a2: { id: "a2", kind: "oneshot", status: "pending", createdAt: now(), oneShot: { scenario, report: report(), purpose: "ページの見出しを読む" } },
   };
   const secretRequests: Record<string, SecretRequest> = { s1: { id: "s1", origin: "https://example.com", name: "token", reason: "ログインに使う", done: false } };
-  const settings: Omit<Settings, "keys" | "providers"> = {
+  const settings: Omit<Settings, "keys" | "providers" | "llmProviders"> = {
     connections: [{ name: "openai", provider: "openai" }], coordinator: initial.setupNeeded ? "" : "openai/model", investigator: "", artifactDays: 365, runDays: 30,
   };
   const s: Any = {
@@ -66,7 +66,8 @@ export function installMock(initial: { setupNeeded?: boolean; noTray?: boolean }
   const andy: Record<string, (...a: Any[]) => unknown> = {
     State: () => ({ setupNeeded: s.settings.coordinator === "", paused: s.paused, thinking: s.thinking, tray: s.tray }),
     Quit: () => { s.calls.push(["Quit"]); },
-    Settings: () => ({ ...s.settings, keys: s.keys, providers: ["openai", "anthropic", "google", "openai-compatible", "typesafe"] }),
+    Settings: () => ({ ...s.settings, keys: s.keys, providers: ["openai", "anthropic", "google", "openai-compatible", "typesafe"],
+      llmProviders: ["openai", "anthropic", "google", "openai-compatible"] }),
     SaveSettings: (st: Any, keys: Record<string, string>) => {
       s.calls.push(["SaveSettings", st, keys]);
       s.settings = { ...st };

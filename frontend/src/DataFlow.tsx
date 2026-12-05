@@ -1,15 +1,15 @@
 // 読むもの・送り先と送るもの・秘密情報・送信の上限を示す。前のバージョンを渡すと、変わったところを目立たせる。
-import type { Report, Trigger } from "./api";
+import type { Read, Report, SecretUse, Trigger } from "./api";
 import { endpoint, perLabel, triggerText } from "./labels";
 
-function sendKey(dest: string, type: string, sources?: string[]) {
-  return `${dest}\u0000${type}\u0000${(sources ?? []).join(",")}`;
-}
+const readKey = (r: Read) => `${r.source}\u0000${r.type}`;
+const sendKey = (dest: string, type: string, sources?: string[]) => `${dest}\u0000${type}\u0000${(sources ?? []).join(",")}`;
+const secretKey = (s: SecretUse) => `${s.origin} ${s.name}`;
 
 export function DataFlow({ report, previous, triggers }: { report: Report; previous?: Report; triggers?: Trigger[] }) {
-  const prevReads = new Set(previous?.reads.map((r) => r.source + "\u0000" + r.type));
+  const prevReads = new Set(previous?.reads.map(readKey));
   const prevSends = new Set(previous?.sends.flatMap((s) => s.data.map((d) => sendKey(s.dest, d.type, d.sources))));
-  const prevSecrets = new Set(previous?.secrets.map((s) => s.origin + " " + s.name));
+  const prevSecrets = new Set(previous?.secrets.map(secretKey));
   const changed = (old: Set<string>, key: string) => previous !== undefined && !old.has(key);
   const { reads, sends } = report;
   return (
@@ -18,7 +18,7 @@ export function DataFlow({ report, previous, triggers }: { report: Report; previ
         <h4><i class="codicon codicon-arrow-down" /> 読むもの</h4>
         {reads.length === 0 && <div class="muted">なし</div>}
         {reads.map((r) => (
-          <div key={r.source + "\u0000" + r.type} class={`df-row${changed(prevReads, r.source + "\u0000" + r.type) ? " changed" : ""}`}>
+          <div key={readKey(r)} class={`df-row${changed(prevReads, readKey(r)) ? " changed" : ""}`}>
             <span class="df-endpoint">{endpoint(r.source)}</span><code class="df-type">{r.type}</code>
           </div>
         ))}
@@ -42,7 +42,7 @@ export function DataFlow({ report, previous, triggers }: { report: Report; previ
         <section>
           <h4><i class="codicon codicon-key" /> 使う秘密情報</h4>
           {report.secrets.map((s) => (
-            <div key={s.origin + " " + s.name} class={`df-row${changed(prevSecrets, s.origin + " " + s.name) ? " changed" : ""}`}>{s.origin} の「{s.name}」</div>
+            <div key={secretKey(s)} class={`df-row${changed(prevSecrets, secretKey(s)) ? " changed" : ""}`}>{s.origin} の「{s.name}」</div>
           ))}
         </section>
       )}

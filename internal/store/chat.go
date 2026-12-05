@@ -80,9 +80,23 @@ type ChatMessage struct {
 	At          time.Time `json:"at"`
 	Role        string    `json:"role"` // user, coordinator
 	Text        string    `json:"text"`
-	CardKind    string    `json:"cardKind,omitempty"` // approval, secret, failure
+	CardKind    string    `json:"cardKind,omitempty"` // Card* のどれか
 	CardRef     string    `json:"cardRef,omitempty"`
 	Attachments []string  `json:"attachments,omitempty"`
+}
+
+// カードの種類。CardRef は、承認なら承認の ID、秘密情報なら入力の依頼の ID、失敗なら実行の ID。
+const (
+	CardApproval = "approval"
+	CardSecret   = "secret"
+	CardFailure  = "failure"
+)
+
+// HasCard は、その種類と参照先のカードがチャットにあるかを返す。
+func (d *DB) HasCard(kind, ref string) (bool, error) {
+	var n int
+	err := d.db.QueryRow(`SELECT COUNT(*) FROM chat WHERE card_kind = ? AND card_ref = ?`, kind, ref).Scan(&n)
+	return n > 0, err
 }
 
 func (d *DB) AddChat(m *ChatMessage) error {

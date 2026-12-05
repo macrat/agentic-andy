@@ -95,7 +95,7 @@ func (a *Agent) activeTools(history []llm.Message) []llm.Tool {
 	if len(a.Tools) == 0 {
 		return nil
 	}
-	tools := []llm.Tool{{Name: LoadTools, Description: "ツールの定義を読み、呼べるようにする", Schema: SchemaFor[loadArgs]()}}
+	tools := []llm.Tool{{Name: LoadTools, Description: "ツールの定義を読み、呼べるようにする", Schema: loadSchema}}
 	names := loaded(history)
 	sort.Strings(names)
 	for _, n := range slices.Compact(names) {
@@ -109,6 +109,8 @@ func (a *Agent) activeTools(history []llm.Message) []llm.Tool {
 type loadArgs struct {
 	Names []string `json:"names" jsonschema:"定義を読むツールの名前"`
 }
+
+var loadSchema = SchemaFor[loadArgs]()
 
 func (a *Agent) loadTools(history []llm.Message, args json.RawMessage) string {
 	var req loadArgs
@@ -227,8 +229,11 @@ func JSONSchema[T any]() *jsonschema.Schema {
 }
 
 // SchemaFor は T の JSON Schema を、LLM に渡す形にしたもの。
-func SchemaFor[T any]() map[string]any {
-	b, err := json.Marshal(JSONSchema[T]())
+func SchemaFor[T any]() map[string]any { return ForLLM(JSONSchema[T]()) }
+
+// ForLLM は JSON Schema を、LLM に渡す形にする。
+func ForLLM(s *jsonschema.Schema) map[string]any {
+	b, err := json.Marshal(s)
 	if err != nil {
 		panic(err)
 	}

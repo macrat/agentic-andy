@@ -1,6 +1,6 @@
 // タスクの一覧と詳細。詳細ではシナリオをフローで示し、その場で編集できる。
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { api, errorText, useAction, useLive, type Report, type Scenario, type TaskRow, type TaskSpec, type TaskView, type Trigger } from "./api";
+import { api, errorText, useAction, useCheck, useLive, type Scenario, type TaskRow, type TaskSpec, type TaskView, type Trigger } from "./api";
 import { DataFlow } from "./DataFlow";
 import { errorMarks, Flow } from "./Flow";
 import { authorLabel, StatusIcon, statusLabel, timeText, triggerKind, triggerText } from "./labels";
@@ -55,20 +55,14 @@ export function TaskDetail({ id }: { id: string }) {
   const [task, loadError] = useLive(() => (isNew ? Promise.resolve(undefined) : api.task(id)), ["tasks", "runs"], [id]);
   const [runs] = useLive(() => (isNew ? Promise.resolve([]) : api.runs(id, 20)), ["runs"], [id]);
   const [draft, setDraft] = useState<TaskSpec>();
-  const [problems, setProblems] = useState<Report>();
   const [error, busy, act] = useAction();
   const [showFlow, setShowFlow] = useState(true);
   const [showJson, setShowJson] = useState(false);
 
-  const reset = (d?: TaskSpec) => { setDraft(d); setProblems(undefined); };
-  useEffect(() => reset(isNew ? newDraft() : undefined), [id]);
-
   // 編集中は、保存する前に誤りを示す。
-  useEffect(() => {
-    if (!draft) return;
-    const t = setTimeout(() => api.check(draft.scenario, draft.triggers).then(setProblems, () => {}), 300);
-    return () => clearTimeout(t);
-  }, [draft?.scenario, draft?.triggers]);
+  const [problems, setProblems] = useCheck(draft?.scenario, draft?.triggers);
+  const reset = (d?: TaskSpec) => setDraft(d);
+  useEffect(() => reset(isNew ? newDraft() : undefined), [id]);
 
   if (loadError) return <div class="page"><div class="error-text">{loadError}</div></div>;
   if (!isNew && !task) return <div class="page" />;

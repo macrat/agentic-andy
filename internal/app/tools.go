@@ -14,24 +14,26 @@ import (
 	"github.com/macrat/agentic-andy/internal/store"
 )
 
-// ツールの引数。
+// ツールの引数。コーディネーターのツールと MCP サーバーで共通のものは公開する。
 type (
-	noArgs struct{}
-	idArgs struct {
+	TaskIDArgs struct {
 		ID string `json:"id" jsonschema:"タスクの ID"`
 	}
-	runArgs struct {
+	RunIDArgs struct {
 		RunID string `json:"run_id" jsonschema:"実行の ID"`
 	}
-	addTaskArgs    struct{ TaskSpec }
-	updateTaskArgs struct {
+	UpdateTaskArgs struct {
 		ID string `json:"id" jsonschema:"変えるタスクの ID"`
 		TaskSpec
 	}
-	enabledArgs struct {
+	EnabledArgs struct {
 		ID      string `json:"id" jsonschema:"タスクの ID"`
 		Enabled bool   `json:"enabled"`
 	}
+)
+
+type (
+	noArgs       struct{}
 	listRunsArgs struct {
 		TaskID string `json:"task_id,omitempty" jsonschema:"このタスクの実行だけを返す"`
 		Limit  int    `json:"limit,omitempty" jsonschema:"返す数(既定 20、最大 100)"`
@@ -65,23 +67,23 @@ func (a *App) tools(r role) []*agent.Tool {
 				return agent.JSON(rows), err
 			}),
 		agent.NewTool("get_task", "タスクの詳細。id のタスクの、有効なバージョンと承認待ちのバージョン(シナリオ・起動のきっかけ・読むもの送るもの)を返す。",
-			func(ctx context.Context, in idArgs) (string, error) {
+			func(ctx context.Context, in TaskIDArgs) (string, error) {
 				v, err := a.TaskView(in.ID)
 				return agent.JSON(v), err
 			}),
 		scenarioTool(agent.NewTool("add_task", "タスクを登録する。シナリオに誤りがあれば誤りを返す。利用者が承認するまで動かない。",
-			func(ctx context.Context, in addTaskArgs) (string, error) {
+			func(ctx context.Context, in TaskSpec) (string, error) {
 				if !mayAsk {
 					return "", errRefused
 				}
-				res, err := a.SaveTask(AuthorAI, "", in.TaskSpec)
+				res, err := a.SaveTask(AuthorAI, "", in)
 				if err != nil {
 					return "", err
 				}
 				return fmt.Sprintf("タスク %s を登録しました。承認カードを出したので、利用者が承認すると動きます。", res.Task.ID), nil
 			})),
 		scenarioTool(agent.NewTool("update_task", "タスクを変える。id のタスクを、渡した内容に置き換える(項目はすべて渡す)。シナリオに誤りがあれば誤りを返す。読むもの・送り先と送るデータの組み合わせが変わるときは、利用者の承認を待つ。",
-			func(ctx context.Context, in updateTaskArgs) (string, error) {
+			func(ctx context.Context, in UpdateTaskArgs) (string, error) {
 				res, err := a.saveTask(AuthorAI, in.ID, in.TaskSpec, mayAsk)
 				if err != nil {
 					return "", err
@@ -92,7 +94,7 @@ func (a *App) tools(r role) []*agent.Tool {
 				return "変更しました。新しいバージョンが有効になりました。", nil
 			})),
 		agent.NewTool("delete_task", "タスクを削除する。利用者の承認を待つ。",
-			func(ctx context.Context, in idArgs) (string, error) {
+			func(ctx context.Context, in TaskIDArgs) (string, error) {
 				if !mayAsk {
 					return "", errRefused
 				}
@@ -102,7 +104,7 @@ func (a *App) tools(r role) []*agent.Tool {
 				return "削除の確認カードを出しました。", nil
 			}),
 		agent.NewTool("set_task_enabled", "タスクを有効(enabled: true)か無効にする。無効にするときは利用者の承認を待つ。",
-			func(ctx context.Context, in enabledArgs) (string, error) {
+			func(ctx context.Context, in EnabledArgs) (string, error) {
 				if !in.Enabled && !mayAsk {
 					return "", errRefused
 				}
@@ -124,7 +126,7 @@ func (a *App) tools(r role) []*agent.Tool {
 				return agent.JSON(runs), err
 			}),
 		agent.NewTool("get_run_log", "実行のログ。run_id の実行の状態・誤り・手順ごとの記録を返す。",
-			func(ctx context.Context, in runArgs) (string, error) {
+			func(ctx context.Context, in RunIDArgs) (string, error) {
 				v, err := a.RunView(in.RunID)
 				return agent.JSON(v), err
 			}),
@@ -134,11 +136,11 @@ func (a *App) tools(r role) []*agent.Tool {
 				return a.requestOneShot(in.Scenario, in.Purpose, mayAsk)
 			})),
 		agent.NewTool("cancel_run", "run_id の実行を中止する。",
-			func(ctx context.Context, in runArgs) (string, error) {
+			func(ctx context.Context, in RunIDArgs) (string, error) {
 				return "中止しました。", a.Cancel(in.RunID)
 			}),
 		agent.NewTool("resume_run", "run_id の止まった実行を、止まった位置から、タスクのいま有効なバージョンで再開する。",
-			func(ctx context.Context, in runArgs) (string, error) {
+			func(ctx context.Context, in RunIDArgs) (string, error) {
 				return "再開しました。", a.Resume(in.RunID)
 			}),
 		agent.NewTool("request_secret", "利用者に秘密情報の入力を頼む。origin で使う秘密情報 name の入力カードを出す。値はあなたには見えない。シナリオでは browser.type の secret で使う。",

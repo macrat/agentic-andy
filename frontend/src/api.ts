@@ -4,11 +4,13 @@ import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 
 export type Problem = { step?: string; message: string };
 export type Value = { type: string; sources?: string[] };
+export type Read = { source: string; type: string };
+export type SecretUse = { origin: string; name: string };
 export type Report = {
   errors?: Problem[];
-  reads: { source: string; type: string }[];
+  reads: Read[];
   sends: { dest: string; data: Value[] }[];
-  secrets: { origin: string; name: string }[];
+  secrets: SecretUse[];
   limits: { step: string; op: string; max: number; per: string }[];
   output: string;
 };
@@ -49,7 +51,9 @@ export type SecretRequest = SecretRef & { id: string; reason: string; done: bool
 export type Connection = { name: string; provider: string; baseUrl?: string };
 export type Settings = {
   connections: Connection[]; coordinator: string; investigator: string; artifactDays: number;
-  runDays: number; keys: Record<string, boolean>; providers: string[];
+  runDays: number; keys: Record<string, boolean>;
+  // providers は接続先に選べるもの、llmProviders はそのうち LLM のもの(コーディネーターなどに選べる)。
+  providers: string[]; llmProviders: string[];
 };
 export type State = { setupNeeded: boolean; paused: boolean; thinking: boolean; tray: boolean };
 export type SaveTaskResult = { task?: Task; approval?: string; problems?: Report };
@@ -79,7 +83,7 @@ function call<T>(method: string, ...args: unknown[]): Promise<T> {
 export const api = {
   state: () => call<State>("State"),
   settings: () => call<Settings>("Settings"),
-  saveSettings: (s: Omit<Settings, "keys" | "providers">, keys: Record<string, string>) => call<void>("SaveSettings", s, keys),
+  saveSettings: (s: Omit<Settings, "keys" | "providers" | "llmProviders">, keys: Record<string, string>) => call<void>("SaveSettings", s, keys),
   setPaused: (p: boolean) => call<void>("SetPaused", p),
   quit: () => call<void>("Quit"),
   secrets: () => call<SecretRef[]>("Secrets"),
@@ -167,6 +171,18 @@ export function useAction(): [string | undefined, boolean, (fn: () => Promise<un
 }
 
 // useRun は実行の詳細を持つ。状態が変わったら読み直し、記録が増えたら増えた分だけ足す。
+// useCheck は、編集中のシナリオを少し待ってから静的チェックする。scenario がなければ何もしない。
+export function useCheck(scenario: Scenario | undefined, triggers: Trigger[] | undefined): [Report | undefined, (r?: Report) => void] {
+  const [report, setReport] = useState<Report>();
+  useEffect(() => {
+    setReport(undefined);
+    if (!scenario) return;
+    const t = setTimeout(() => api.check(scenario, triggers ?? []).then(setReport, () => {}), 300);
+    return () => clearTimeout(t);
+  }, [scenario, triggers]);
+  return [report, setReport];
+}
+
 export function useRun(id: string): [RunView | undefined, string | undefined] {
   const [run, error] = useLive(() => api.run(id), ["runs"], [id], id);
   const [events, setEvents] = useState<RunEvent[]>([]);

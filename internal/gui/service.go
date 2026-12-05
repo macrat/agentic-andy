@@ -7,6 +7,7 @@ import (
 	"path"
 
 	"github.com/macrat/agentic-andy/internal/app"
+	"github.com/macrat/agentic-andy/internal/llm"
 	"github.com/macrat/agentic-andy/internal/scenario"
 	"github.com/macrat/agentic-andy/internal/store"
 )
@@ -50,8 +51,10 @@ func (s *Service) State() (*State, error) {
 // SettingsView は設定画面の内容。API キーは保存されているかだけを示す。
 type SettingsView struct {
 	*app.Settings
-	Keys      map[string]bool `json:"keys"`
-	Providers []string        `json:"providers"`
+	Keys map[string]bool `json:"keys"`
+	// Providers は接続先に選べるもの、LLMProviders はそのうち LLM のもの。
+	Providers    []string `json:"providers"`
+	LLMProviders []string `json:"llmProviders"`
 }
 
 func (s *Service) Settings() (*SettingsView, error) {
@@ -59,7 +62,7 @@ func (s *Service) Settings() (*SettingsView, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &SettingsView{Settings: st, Keys: map[string]bool{}, Providers: app.Providers}
+	v := &SettingsView{Settings: st, Keys: map[string]bool{}, Providers: app.Providers, LLMProviders: llm.Providers}
 	for _, c := range st.Connections {
 		v.Keys[c.Name] = s.a.HasConnectionKey(c.Name)
 	}

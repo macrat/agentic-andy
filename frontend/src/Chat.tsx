@@ -1,7 +1,7 @@
 // コーディネーターとのチャット。依頼・承認・秘密情報の入力・失敗の報告が流れる。カードは表示するたびに最新の状態を出す。
 import { marked } from "marked";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { api, errorText, useAction, useLive, useRun, type Attachment, type Approval, type ChatMessage, type Report, type Scenario } from "./api";
+import { api, errorText, useAction, useCheck, useLive, useRun, type Approval, type Attachment, type ChatMessage, type Scenario } from "./api";
 import { DataFlow } from "./DataFlow";
 import { Flow } from "./Flow";
 import { Investigation, SentList, timeText, statusLabel } from "./labels";
@@ -73,13 +73,7 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
   const [error, busy, act] = useAction();
   const [showFlow, setShowFlow] = useState(false);
   const [draft, setDraft] = useState<Scenario>();
-  const [draftReport, setDraftReport] = useState<Report>();
-  useEffect(() => {
-    setDraftReport(undefined);
-    if (!draft) return;
-    const t = setTimeout(() => api.check(draft, ap?.version?.triggers ?? []).then(setDraftReport, () => {}), 300);
-    return () => clearTimeout(t);
-  }, [draft]);
+  const [draftReport, setDraftReport] = useCheck(draft, ap?.version?.triggers);
   if (!ap) return <div class="card">{text}</div>;
   const pending = ap.status === "pending";
   const decide = (d: string) => act(() => api.decide(id, d, ap.kind === "oneshot" ? draft : undefined));

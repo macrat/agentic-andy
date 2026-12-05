@@ -7,6 +7,7 @@ import (
 
 	"github.com/macrat/agentic-andy/internal/agent"
 	"github.com/macrat/agentic-andy/internal/llm"
+	"github.com/macrat/agentic-andy/internal/store"
 )
 
 // Investigation は調査セッションの結果。
@@ -17,13 +18,12 @@ type Investigation struct {
 }
 
 var investigationSchema = func() map[string]any {
-	s := agent.SchemaFor[Investigation]()
-	s["properties"].(map[string]any)["confidence"].(map[string]any)["enum"] = []any{"高", "中", "低"}
-	return s
+	s := agent.JSONSchema[Investigation]()
+	s.Properties["confidence"].Enum = []any{"高", "中", "低"}
+	return agent.ForLLM(s)
 }()
 
-// investigate は失敗した実行を調べ、結果をコーディネーターに伝える。コーディネーターが直し方を添えて
-// 利用者に直すかを聞いたあとに、失敗カードを出す。
+// investigate は失敗した実行を調べ、結果を残してから利用者に伝える。
 func (a *App) investigate(ctx context.Context, runID string) {
 	run, err := a.db.Run(runID)
 	if err != nil {
@@ -46,22 +46,31 @@ func (a *App) investigate(ctx context.Context, runID string) {
 			res = Investigation{Cause: run.Error, Confidence: "低", Fix: "調査できませんでした: " + err.Error()}
 		}
 	}
+	if err := a.db.SetInvestigation(runID, res); err != nil {
+		a.log.Error("調査の結果を保存できません", "run", runID, "err", err)
+		return
+	}
+	run.Investigation = mustJSON(res)
+	a.reportFailure(run)
+}
+
+// reportFailure は調査の結果をコーディネーターに伝える。コーディネーターが直し方を添えて利用者に直すかを
+// 聞いたあとに、失敗カードを出す。
+func (a *App) reportFailure(run *store.Run) {
+	var res Investigation
+	_ = json.Unmarshal(run.Investigation, &res)
 	title := a.taskTitle(run.TaskID)
 	a.coord.enqueue(turn{
 		text: fmt.Sprintf("[お知らせ] タスク「%s」(%s)の実行 %s が手順 %s で失敗し、調査セッションが調べました。\n"+
 			"原因: %s(確度 %s)\n直し方の案: %s\n"+
 			"利用者に、何が起きたかと直し方の案を短く伝え、直すかを聞いてください。あなたの答えのすぐあとに、"+
 			"「修正」「スキップ」「タスクを無効化」のボタンがある失敗カードが出ます。",
-			title, run.TaskID, runID, run.ErrorStep, res.Cause, res.Confidence, res.Fix),
-		// 調査の結果は失敗カードと一緒に残す。カードを出す前に終了したら、次の起動で調べ直す。
+			title, run.TaskID, run.ID, run.ErrorStep, res.Cause, res.Confidence, res.Fix),
 		after: func() {
-			if err := a.db.SetInvestigation(runID, res); err != nil {
-				a.log.Error("調査の結果を保存できません", "run", runID, "err", err)
+			if err := a.postCard(fmt.Sprintf("タスク「%s」の実行が失敗しました。", title), store.CardFailure, run.ID); err != nil {
+				a.log.Error("失敗カードを出せません", "run", run.ID, "err", err)
 			}
-			if err := a.postCard(fmt.Sprintf("タスク「%s」の実行が失敗しました。", title), "failure", runID); err != nil {
-				a.log.Error("失敗カードを出せません", "run", runID, "err", err)
-			}
-			a.bus.Publish(TopicRuns, runID)
+			a.bus.Publish(TopicRuns, run.ID)
 		},
 	})
 }

@@ -494,13 +494,13 @@ func TestInvestigatorRefusesOnlyWhatNeedsApproval(t *testing.T) {
 	refused("delete_task", map[string]any{"id": id})
 	refused("set_task_enabled", map[string]any{"id": id, "enabled": false})
 	changed := spec(`[{"id": "a", "op": "store.set", "args": {"key": "a"}, "with": {"value": "1"}}, {"id": "b", "op": "artifact.save", "args": {"name": "x", "content": "y"}}]`)
-	refused("update_task", updateTaskArgs{ID: id, TaskSpec: changed})
+	refused("update_task", UpdateTaskArgs{ID: id, TaskSpec: changed})
 	if v, _ := a.TaskView(id); v.Pending != nil || v.ActiveVersion != 1 {
 		t.Fatalf("断った変更が残っている: %+v", v)
 	}
 
 	same := spec(`[{"id": "a", "op": "store.set", "args": {"key": "a"}, "with": {"value": "2"}}]`)
-	if _, err := callTool(t, inv, "update_task", updateTaskArgs{ID: id, TaskSpec: same}); err != nil {
+	if _, err := callTool(t, inv, "update_task", UpdateTaskArgs{ID: id, TaskSpec: same}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := callTool(t, inv, "set_task_enabled", map[string]any{"id": id, "enabled": true}); err != nil {
@@ -561,5 +561,42 @@ func TestFixResumesAtOnceIfAlreadyFixed(t *testing.T) {
 	}
 	if r := waitRun(t, a, run.ID, store.RunSucceeded); r.Version != 2 {
 		t.Fatalf("直したバージョンで続いていない: %d", r.Version)
+	}
+}
+
+// 調べ終えたが失敗カードを出す前に終了した失敗は、次に起動したときに調べ直さずに伝え直す。
+func TestInvestigatedFailureIsReportedAfterRestart(t *testing.T) {
+	e := newEnv(t)
+	a := e.open()
+	res, err := a.SaveTask(AuthorHuman, "", spec(`[{"id": "b", "fail": "\"だめ\""}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Close()
+	db, err := store.Open(e.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := &store.Run{ID: "r1", TaskID: res.Task.ID, Version: 1, Scenario: json.RawMessage(`{"steps": []}`), Trigger: json.RawMessage(`{}`), Status: store.RunRunning}
+	if err := db.CreateRun(run); err != nil {
+		t.Fatal(err)
+	}
+	run.Status, run.ErrorStep, run.Error = store.RunFailed, "b", "だめ"
+	if err := db.UpdateRun(run); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetInvestigation("r1", Investigation{Cause: "式の誤り", Confidence: "高", Fix: "fail を消す"}); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	e.llm.Push(fakeai.Reply{Text: "直しますか?"})
+	a = e.open()
+	defer a.Close()
+	waitFor(t, "失敗カードが出ない", func() bool {
+		msgs, _ := a.db.Chat(0, 10)
+		return len(msgs) > 0 && msgs[len(msgs)-1].CardKind == store.CardFailure && msgs[len(msgs)-1].CardRef == "r1"
+	})
+	if reqs := e.llm.Requests(); len(reqs) != 1 || !strings.Contains(string(reqs[0]), "fail を消す") {
+		t.Fatalf("調べ直したか、コーディネーターに伝わっていない: %d 回", len(reqs))
 	}
 }

@@ -428,7 +428,8 @@ func (a *App) cancelTaskRuns(taskID string) {
 	}
 }
 
-// recoverRuns は起動したときに、前回止まった実行を続け、前回調べ終える前に終了した失敗を調べ直す。
+// recoverRuns は起動したときに、前回止まった実行を続け、前回利用者に伝える前に終了した失敗を、
+// 調べ終えていなければ調べ直し、調べ終えていれば伝え直す。
 func (a *App) recoverRuns() error {
 	running, err := a.db.RunsByStatus(store.RunRunning)
 	if err != nil {
@@ -441,14 +442,19 @@ func (a *App) recoverRuns() error {
 			_ = a.db.UpdateRun(r)
 		}
 	}
-	failed, err := a.db.RunsByStatus(store.RunFailed)
+	open, err := a.db.OpenRuns("")
 	if err != nil {
 		return err
 	}
-	for _, r := range failed {
-		if !r.Ended() && r.Decision == "" && r.Investigation == nil {
+	for _, r := range open {
+		if r.Status != store.RunFailed || r.Decision != "" {
+			continue
+		}
+		if r.Investigation == nil {
 			id := r.ID
 			a.goBackground(func(ctx context.Context) { a.investigate(ctx, id) })
+		} else if posted, err := a.db.HasCard(store.CardFailure, r.ID); err == nil && !posted {
+			a.reportFailure(r)
 		}
 	}
 	waiting, err := a.db.RunsByStatus(store.RunWaiting)
