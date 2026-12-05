@@ -108,7 +108,7 @@ export const api = {
   saveArtifact: (name: string) => call<boolean>("SaveArtifact", name),
 };
 
-type Topic = "tasks" | "runs" | "chat" | "settings" | "thinking";
+type Topic = "tasks" | "runs" | "runlog" | "chat" | "settings" | "thinking";
 type Listener = (topic: Topic, data: unknown) => void;
 const listeners = new Set<Listener>();
 
@@ -120,13 +120,13 @@ if (!(window as unknown as { __andy?: unknown }).__andy) {
   });
 }
 
-export function onChange(fn: Listener): () => void {
+function onChange(fn: Listener): () => void {
   listeners.add(fn);
   return () => listeners.delete(fn);
 }
 
-// useLive は fetch の結果を持ち、topics のどれかが変わるたびに読み直す。
-export function useLive<T>(fetch: () => Promise<T>, topics: Topic[], deps: unknown[] = []): [T | undefined, string | undefined, () => void] {
+// useLive は fetch の結果を持ち、topics のどれかが変わるたびに読み直す。id があれば、その ID の知らせだけで読み直す。
+export function useLive<T>(fetch: () => Promise<T>, topics: Topic[], deps: unknown[] = [], id?: string): [T | undefined, string | undefined, () => void] {
   const [value, setValue] = useState<T>();
   const [error, setError] = useState<string>();
   const reload = useCallback(() => {
@@ -135,8 +135,8 @@ export function useLive<T>(fetch: () => Promise<T>, topics: Topic[], deps: unkno
   useEffect(() => {
     reload();
     let timer: number | undefined;
-    return onChange((t) => {
-      if (!topics.includes(t)) return;
+    return onChange((t, data) => {
+      if (!topics.includes(t) || (id !== undefined && data !== id)) return;
       // 実行中は知らせが続くので、まとめて読み直す。
       clearTimeout(timer);
       timer = window.setTimeout(reload, 80);

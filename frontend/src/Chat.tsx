@@ -139,7 +139,7 @@ function SecretCard({ id, text }: { id: string; text: string }) {
 }
 
 function FailureCard({ runId, text }: { runId: string; text: string }) {
-  const [run] = useLive(() => api.run(runId), ["runs"], [runId]);
+  const [run] = useLive(() => api.run(runId), ["runs", "runlog"], [runId], runId);
   const [error, busy, act] = useAction();
   if (!run) return <div class="card">{text}</div>;
   const sent = run.events.filter((e) => e.kind === "sent" || e.kind === "uncertain");

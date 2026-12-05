@@ -111,7 +111,7 @@ export function installMock(initial: { setupNeeded?: boolean } = {}) {
     },
     Approval: (id: string) => s.approvals[id],
     Decide: (id: string, d: string) => { s.calls.push(["Decide", id, d]); s.approvals[id].status = ["cancel", "reject"].includes(d) ? "rejected" : "approved"; emit("chat"); },
-    DecideFailure: (id: string, d: string) => { s.calls.push(["DecideFailure", id, d]); s.runs[0].decision = d; emit("runs"); },
+    DecideFailure: (id: string, d: string) => { s.calls.push(["DecideFailure", id, d]); s.runs[0].decision = d; emit("runs", id); },
     SecretRequest: (id: string) => s.secretRequests[id],
     SubmitSecret: (id: string, v: string) => { s.secretValues[id] = v; s.secretRequests[id].done = true; emit("settings"); },
     SaveArtifact: () => true,

@@ -478,7 +478,7 @@ func (j *journal) Log(e engine.Event) error {
 		data = mustJSON(e.Data)
 	}
 	err := j.a.DB.AddEvent(j.run.ID, j.run.TaskID, store.Event{Step: e.Step, Kind: e.Kind, Message: e.Message, Data: data})
-	j.a.Bus.Publish(TopicRuns, j.run.ID)
+	j.a.Bus.Publish(TopicRunLog, j.run.ID)
 	return err
 }
 

@@ -7,7 +7,7 @@ import { navigate } from "./route";
 const kindLabel: Record<string, string> = { op: "操作", sent: "送信", uncertain: "送信済みとみなした", error: "誤り", wait: "待機", log: "記録" };
 
 export function RunDetail({ id }: { id: string }) {
-  const [run, loadError] = useLive(() => api.run(id), ["runs"], [id]);
+  const [run, loadError] = useLive(() => api.run(id), ["runs", "runlog"], [id], id);
   const [error, busy, act] = useAction();
   if (loadError) return <div class="page"><div class="error-text">{loadError}</div></div>;
   if (!run) return <div class="page" />;

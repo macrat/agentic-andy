@@ -5,7 +5,8 @@ import "sync"
 // 画面に変化を伝える話題。
 const (
 	TopicTasks    = "tasks"
-	TopicRuns     = "runs"
+	TopicRuns     = "runs"   // 実行の状態が変わった(data は実行の ID)
+	TopicRunLog   = "runlog" // 実行の記録が増えた(data は実行の ID)
 	TopicChat     = "chat"
 	TopicSettings = "settings"
 	TopicThinking = "thinking"
