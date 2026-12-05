@@ -3,7 +3,6 @@ package opdoc
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -78,44 +77,44 @@ func Define(op *engine.Op) Definition {
 // MCPLister は、シナリオの MCP サーバーのツールの一覧を返す(LLM のツールで MCP のツールも探せるようにするため)。
 type MCPLister func(ctx context.Context, server string) (any, error)
 
+type searchArgs struct {
+	Query string `json:"query,omitempty" jsonschema:"探す語(空白で区切ると、すべてを含むもの)"`
+}
+
+type searchWithMCPArgs struct {
+	searchArgs
+	MCPServer string `json:"mcp_server,omitempty" jsonschema:"このシナリオの MCP サーバーの名前。渡すと、そのサーバーのツールを返す"`
+}
+
+type readArgs struct {
+	Name string `json:"name" jsonschema:"操作の名前"`
+}
+
 // Tools は、操作を探すツールと定義を読むツール。mcp があれば、MCP サーバーのツールも探せる。
 func Tools(cat engine.Catalog, mcp MCPLister) []*agent.Tool {
-	props := map[string]any{"query": map[string]any{"type": "string"}}
-	desc := "語を含む操作の名前と説明の一覧を返す。query が空ならすべて。"
+	const summary, desc = "シナリオで使える操作を探す", "語を含む操作の名前と説明の一覧を返す。query が空ならすべて。"
+	search := agent.NewTool("search_operations", summary, desc+"MCP サーバーのツールは、mcp.tools 操作を使う単発のシナリオで調べる。",
+		func(ctx context.Context, in searchArgs) (string, error) {
+			return agent.JSON(Search(cat, in.Query)), nil
+		})
 	if mcp != nil {
-		props["mcp_server"] = map[string]any{"type": "string"}
-		desc += "mcp_server を渡すと、そのシナリオの MCP サーバーのツールを返す。"
-	} else {
-		desc += "MCP サーバーのツールは、mcp.tools 操作を使う単発のシナリオで調べる。"
+		search = agent.NewTool("search_operations", summary, desc+"mcp_server を渡すと、そのシナリオの MCP サーバーのツールを返す。",
+			func(ctx context.Context, in searchWithMCPArgs) (string, error) {
+				if in.MCPServer == "" {
+					return agent.JSON(Search(cat, in.Query)), nil
+				}
+				list, err := mcp(ctx, in.MCPServer)
+				return agent.JSON(list), err
+			})
 	}
-	return []*agent.Tool{
-		{Name: "search_operations", Summary: "シナリオで使える操作を探す", Description: desc, Schema: agent.Schema(props),
-			Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
-				args, err := agent.Decode[struct {
-					Query     string `json:"query"`
-					MCPServer string `json:"mcp_server"`
-				}](raw)
-				if err != nil {
-					return "", err
-				}
-				if args.MCPServer != "" && mcp != nil {
-					list, err := mcp(ctx, args.MCPServer)
-					return agent.JSON(list), err
-				}
-				return agent.JSON(Search(cat, args.Query)), nil
-			}},
-		{Name: "read_operation", Summary: "操作の定義(引数と結果の型)を読む", Description: "操作の名前を渡すと、引数と結果の型を返す。",
-			Schema: agent.Schema(map[string]any{"name": map[string]any{"type": "string"}}, "name"),
-			Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
-				args, err := agent.Decode[struct{ Name string }](raw)
-				if err != nil {
-					return "", err
-				}
-				op, ok := cat[args.Name]
+	return []*agent.Tool{search,
+		agent.NewTool("read_operation", "操作の定義(引数と結果の型)を読む", "操作の名前を渡すと、引数と結果の型を返す。",
+			func(ctx context.Context, in readArgs) (string, error) {
+				op, ok := cat[in.Name]
 				if !ok {
-					return "", fmt.Errorf("操作 %s はありません", args.Name)
+					return "", fmt.Errorf("操作 %s はありません", in.Name)
 				}
 				return agent.JSON(Define(op)), nil
-			}},
+			}),
 	}
 }

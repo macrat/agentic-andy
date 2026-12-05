@@ -191,6 +191,15 @@ func readImages(c *engine.Call, paths []string) ([]llm.Image, error) {
 	return out, nil
 }
 
+type subScenarioArgs struct {
+	Scenario json.RawMessage `json:"scenario" jsonschema:"シナリオ"`
+}
+
+type jevArgs struct {
+	State     any            `json:"state" jsonschema:"判定の対象(文字列か JSON)"`
+	Questions map[string]any `json:"questions" jsonschema:"問いの名前と問い"`
+}
+
 // tools は llm.chat の LLM に渡すツール。
 func tools(c *engine.Call, allow []string) []*agent.Tool {
 	ops := c.Ops().Without("llm.chat")
@@ -200,29 +209,18 @@ func tools(c *engine.Call, allow []string) []*agent.Tool {
 		}
 		return mcp.ListTools(ctx, c, server)
 	}),
-		&agent.Tool{Name: "run_scenario", Summary: "単発のシナリオを実行して出力を受け取る(送り先は許されたものだけ)",
-			Description: "scenario にシナリオの JSON を渡す。許された送り先: " + strings.Join(allow, ", ") + "。MCP サーバーは mcp を書かずに、元のシナリオで定義した名前で使う。",
-			Schema:      agent.Schema(map[string]any{"scenario": map[string]any{"type": "object"}}, "scenario"),
-			Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
-				args, err := agent.Decode[struct{ Scenario json.RawMessage }](raw)
-				if err != nil {
-					return "", err
-				}
-				return runSub(ctx, c, ops, allow, args.Scenario)
-			}})
+		agent.NewTool("run_scenario", "単発のシナリオを実行して出力を受け取る(送り先は許されたものだけ)",
+			"scenario にシナリオの JSON を渡す。許された送り先: "+strings.Join(allow, ", ")+"。MCP サーバーは mcp を書かずに、元のシナリオで定義した名前で使う。",
+			func(ctx context.Context, in subScenarioArgs) (string, error) {
+				return runSub(ctx, c, ops, allow, in.Scenario)
+			}))
 	if slices.Contains(allow, DestJev) {
-		ts = append(ts, &agent.Tool{Name: "jev", Summary: "Jev(TypeSafe AI)に判定させる",
-			Description: "state(判定の対象)と questions(名前→{type: noul|choice|score, instructions, criteria})を渡す。jev.judge 操作と同じ。",
-			Schema: agent.Schema(map[string]any{"state": map[string]any{}, "questions": map[string]any{"type": "object"}},
-				"state", "questions"),
-			Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
-				args, err := agent.Decode[map[string]any](raw)
-				if err != nil {
-					return "", err
-				}
-				v, err := runJev(ctx, c, args)
+		ts = append(ts, agent.NewTool("jev", "Jev(TypeSafe AI)に判定させる",
+			"state(判定の対象)と questions(名前→{type: noul|choice|score, instructions, criteria})を渡す。jev.judge 操作と同じ。",
+			func(ctx context.Context, in jevArgs) (string, error) {
+				v, err := runJev(ctx, c, map[string]any{"state": in.State, "questions": in.Questions})
 				return agent.JSON(v), err
-			}})
+			}))
 	}
 	return ts
 }

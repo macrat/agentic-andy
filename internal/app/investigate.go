@@ -11,16 +11,16 @@ import (
 
 // Investigation は調査セッションの結果。
 type Investigation struct {
-	Cause      string `json:"cause"`
+	Cause      string `json:"cause" jsonschema:"原因(利用者に分かる言葉で)"`
 	Confidence string `json:"confidence"`
-	Fix        string `json:"fix"`
+	Fix        string `json:"fix" jsonschema:"直し方の提案(シナリオのどこをどう変えるか)"`
 }
 
-var investigationSchema = agent.Schema(map[string]any{
-	"cause":      map[string]any{"type": "string", "description": "原因(利用者に分かる言葉で)"},
-	"confidence": map[string]any{"type": "string", "enum": []any{"高", "中", "低"}},
-	"fix":        map[string]any{"type": "string", "description": "直し方の提案(シナリオのどこをどう変えるか)"},
-}, "cause", "confidence", "fix")
+var investigationSchema = func() map[string]any {
+	s := agent.SchemaFor[Investigation]()
+	s["properties"].(map[string]any)["confidence"].(map[string]any)["enum"] = []any{"高", "中", "低"}
+	return s
+}()
 
 // investigate は失敗した実行を調べ、結果を添えて失敗カードを出す。
 func (a *App) investigate(ctx context.Context, runID string) {

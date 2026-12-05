@@ -9,9 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/macrat/agentic-andy/internal/llm"
 )
@@ -72,7 +75,7 @@ func loaded(history []llm.Message) []string {
 			if c.Name != LoadTools {
 				continue
 			}
-			var args struct{ Names []string }
+			var args loadArgs
 			if json.Unmarshal(c.Args, &args) == nil {
 				names = append(names, args.Names...)
 			}
@@ -85,8 +88,7 @@ func (a *Agent) activeTools(history []llm.Message) []llm.Tool {
 	if len(a.Tools) == 0 {
 		return nil
 	}
-	tools := []llm.Tool{{Name: LoadTools, Description: "ツールの定義を読み、呼べるようにする",
-		Schema: Schema(map[string]any{"names": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}}, "names")}}
+	tools := []llm.Tool{{Name: LoadTools, Description: "ツールの定義を読み、呼べるようにする", Schema: SchemaFor[loadArgs]()}}
 	names := loaded(history)
 	sort.Strings(names)
 	for _, n := range slices.Compact(names) {
@@ -97,8 +99,12 @@ func (a *Agent) activeTools(history []llm.Message) []llm.Tool {
 	return tools
 }
 
+type loadArgs struct {
+	Names []string `json:"names" jsonschema:"定義を読むツールの名前"`
+}
+
 func (a *Agent) loadTools(args json.RawMessage) string {
-	var req struct{ Names []string }
+	var req loadArgs
 	if err := json.Unmarshal(args, &req); err != nil {
 		return "引数を読めません: " + err.Error()
 	}
@@ -175,26 +181,63 @@ func (a *Agent) call(ctx context.Context, history []llm.Message, call llm.ToolCa
 	return out
 }
 
-// Schema は JSON Schema の object を組み立てる。props は名前と型の説明、required は必須の名前。
-func Schema(props map[string]any, required ...string) map[string]any {
-	req := make([]any, len(required))
-	for i, r := range required {
-		req[i] = r
-	}
-	return map[string]any{"type": "object", "properties": props, "required": req}
+// NewTool は、引数を In の形で受け取るツールを作る。引数の JSON Schema は In から作る
+// (json タグが名前、jsonschema タグが説明、omitempty のないものが必須)。json.RawMessage は任意の JSON のオブジェクトとする。
+func NewTool[In any](name, summary, description string, run func(context.Context, In) (string, error)) *Tool {
+	return &Tool{Name: name, Summary: summary, Description: description, Schema: SchemaFor[In](),
+		Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in In
+			if len(raw) == 0 {
+				raw = []byte("{}")
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("引数を読めません: %w", err)
+			}
+			return run(ctx, in)
+		}}
 }
 
-// Decode はツールの引数を読む。
-func Decode[T any](args json.RawMessage) (T, error) {
-	var v T
-	if len(args) == 0 {
-		args = []byte("{}")
-	}
-	err := json.Unmarshal(args, &v)
+// JSONSchema は T の JSON Schema。json.RawMessage は任意の JSON のオブジェクト、any は任意の値とする。
+func JSONSchema[T any]() *jsonschema.Schema {
+	s, err := jsonschema.For[T](&jsonschema.ForOptions{TypeSchemas: map[reflect.Type]*jsonschema.Schema{
+		reflect.TypeFor[json.RawMessage](): {Type: "object"},
+		reflect.TypeFor[any]():             {},
+	}})
 	if err != nil {
-		err = fmt.Errorf("引数を読めません: %w", err)
+		panic(err) // 引数の型の誤りで、プログラムの誤り
 	}
-	return v, err
+	return s
+}
+
+// SchemaFor は T の JSON Schema を、LLM に渡す形にしたもの。
+func SchemaFor[T any]() map[string]any {
+	b, err := json.Marshal(JSONSchema[T]())
+	if err != nil {
+		panic(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		panic(err)
+	}
+	dropNull(m)
+	return m
+}
+
+// dropNull は、Go の nil を表す ["null", "array"] のような型を "array" にする(型の配列を受け付けない LLM があるため)。
+func dropNull(v any) {
+	switch v := v.(type) {
+	case map[string]any:
+		if ts, ok := v["type"].([]any); ok && len(ts) == 2 && ts[0] == "null" {
+			v["type"] = ts[1]
+		}
+		for _, x := range v {
+			dropNull(x)
+		}
+	case []any:
+		for _, x := range v {
+			dropNull(x)
+		}
+	}
 }
 
 // JSON は値をツールの答えにする。

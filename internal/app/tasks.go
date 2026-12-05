@@ -18,11 +18,9 @@ import (
 
 // Trigger はタスクを起動するきっかけ。
 type Trigger struct {
-	Type string `json:"type"` // schedule, folder
-	// Cron は schedule の時刻(分 時 日 月 曜日、ローカル時刻)。
-	Cron string `json:"cron,omitempty"`
-	// Folder は folder の監視するフォルダ(絶対パス)。置かれたファイルを 1 つずつ渡す。
-	Folder string `json:"folder,omitempty"`
+	Type   string `json:"type" jsonschema:"schedule か folder"`
+	Cron   string `json:"cron,omitempty" jsonschema:"schedule の時刻(分 時 日 月 曜日、ローカル時刻)"`
+	Folder string `json:"folder,omitempty" jsonschema:"folder の監視するフォルダの絶対パス。置かれたファイルを 1 つずつ渡す"`
 }
 
 const (
@@ -75,9 +73,9 @@ var triggerType = scenario.TObject(map[string]*scenario.Type{
 type TaskSpec struct {
 	Title          string          `json:"title"`
 	Description    string          `json:"description"`
-	Scenario       json.RawMessage `json:"scenario"`
-	Triggers       []Trigger       `json:"triggers"`
-	BrowserVisible bool            `json:"browserVisible,omitempty"`
+	Scenario       json.RawMessage `json:"scenario" jsonschema:"シナリオ"`
+	Triggers       []Trigger       `json:"triggers" jsonschema:"起動のきっかけ"`
+	BrowserVisible bool            `json:"browserVisible,omitempty" jsonschema:"ブラウザの画面を出すか(既定は出さない)"`
 }
 
 // Check はシナリオと起動のきっかけを確かめ、読むもの・送るものを洗い出す。誤りは Report.Errors に入る。
