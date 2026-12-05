@@ -1,221 +1,869 @@
 package scenario
 
 import (
+	"encoding/json"
 	"fmt"
-	"maps"
+	"path"
 	"slices"
+	"sort"
 	"strings"
-
-	"github.com/macrat/agentic-andy/internal/diag"
-	"github.com/macrat/agentic-andy/internal/expr"
-	"github.com/macrat/agentic-andy/internal/origin"
 )
 
-// Check はスキーマでは表せない決まりを確かめ、違反を返す。名前の重複、見えない名前の参照、
-// 関数の呼び方の誤りと再帰、ブラウザで開けるオリジン、並列の中のブラウザ操作。
-func Check(s *Scenario) diag.List {
-	var errs diag.List
-	for _, p := range s.Procedures() {
-		errs = append(errs, checkProcedure(p, s.Functions)...)
-	}
-	for _, name := range sortedKeys(s.Functions) {
-		if reaches(s.Functions, name, name, map[string]bool{}) {
-			errs.Add(s.Functions[name].Path, "関数は自分を呼べない(呼んだ先から呼び戻すのも同じ)")
-		}
-	}
-	if len(errs) > 0 {
-		// 再帰があると、以下の関数を辿る検査が終わらない
-		return errs
-	}
-	return append(errs, checkBrowser(s)...)
+// Value は静的チェックで扱う値。型と、値の元になったデータの出どころ(Sources)を持つ。
+type Value struct {
+	Type    *Type    `json:"type"`
+	Sources []string `json:"sources,omitempty"`
 }
 
-func checkProcedure(p *Procedure, functions map[string]*Procedure) diag.List {
-	var errs diag.List
-	all := map[string]bool{}
-	Walk(p.Steps, func(s Step) { all[Info(s).ID] = true })
-	declared := map[string]bool{}
-	declare := func(name, path string) {
-		if declared[name] {
-			errs.Add(path, "名前 %s が重複しています", name)
-		}
-		declared[name] = true
-	}
-	reads := func(e expr.Expr, visible map[string]bool, path string) {
-		if e == nil {
-			return
-		}
-		for _, name := range expr.Refs(e) {
-			if visible[name] {
-				continue
-			}
-			if all[name] {
-				errs.Add(path, "%s はここから見えない。内側のブロックの値は output・next で外へ渡す", name)
-			} else {
-				errs.Add(path, "未定義の名前です: %s", name)
-			}
-		}
-	}
-	for _, name := range sortedKeys(p.Params) {
-		declare(name, diag.Pointer(p.Path, "params", name))
-	}
-
-	var walk func(steps []Step, visible map[string]bool)
-	walk = func(steps []Step, visible map[string]bool) {
-		for _, step := range steps {
-			b := Info(step)
-			declare(b.ID, diag.Pointer(b.Path, "id"))
-			// 中のステップの名前は、ブロックの中と output・next からだけ見える
-			block := func(steps []Step, inner map[string]bool, outputs ...expr.Expr) {
-				scope := maps.Clone(inner)
-				walk(steps, scope)
-				for _, o := range outputs {
-					reads(o, scope, b.Path)
-				}
-			}
-			switch s := step.(type) {
-			case *OpStep:
-				for _, name := range sortedKeys(s.Args) {
-					reads(s.Args[name], visible, diag.Pointer(b.Path, "args", name))
-				}
-			case *IfStep:
-				reads(s.If, visible, diag.Pointer(b.Path, "if"))
-				block(s.Then.Steps, visible, s.Then.Output)
-				if s.Else != nil {
-					block(s.Else.Steps, visible, s.Else.Output)
-				}
-			case *ForeachStep:
-				reads(s.Foreach, visible, diag.Pointer(b.Path, "foreach"))
-				declare(s.As, diag.Pointer(b.Path, "as"))
-				inner := with(visible, s.As)
-				block(s.Steps, inner, s.Output)
-			case *WhileStep:
-				reads(s.State, visible, diag.Pointer(b.Path, "state"))
-				declare(s.As, diag.Pointer(b.Path, "as"))
-				inner := with(visible, s.As)
-				reads(s.While, inner, diag.Pointer(b.Path, "while"))
-				block(s.Steps, inner, s.Next)
-			case *CallStep:
-				for _, name := range sortedKeys(s.Args) {
-					reads(s.Args[name], visible, diag.Pointer(b.Path, "args", name))
-				}
-				if f, ok := functions[s.Function]; !ok {
-					errs.Add(diag.Pointer(b.Path, "call"), "未定義の関数です: %s", s.Function)
-				} else if msg := checkArgNames(f, s.Args); msg != "" {
-					errs.Add(diag.Pointer(b.Path, "args"), "%s", msg)
-				}
-			case *TryStep:
-				block(s.Steps, visible, s.Output)
-			case *FailStep:
-				reads(s.Fail, visible, diag.Pointer(b.Path, "fail"))
-			}
-			if HasOutput(step) {
-				visible[b.ID] = true
-			}
-		}
-	}
-	visible := maps.Clone(declared)
-	walk(p.Steps, visible)
-	reads(p.Output, visible, diag.Pointer(p.Path, "output"))
-	return errs
+func joinValues(a, b Value) Value {
+	return Value{Type: Union(a.Type, b.Type), Sources: unionSources(a.Sources, b.Sources)}
 }
 
-func with(m map[string]bool, name string) map[string]bool {
-	out := maps.Clone(m)
-	out[name] = true
+func unionSources(a ...[]string) []string {
+	var all []string
+	for _, s := range a {
+		all = append(all, s...)
+	}
+	if len(all) == 0 {
+		return nil
+	}
+	return sortedSet(all)
+}
+
+// 出どころと送り先の名前。オリジン(https://example.com など)はそのまま使う。
+const (
+	SrcTrigger  = "trigger"  // 起動したきっかけ(監視フォルダのファイルなど)
+	SrcFile     = "file"     // 作業フォルダのファイル
+	SrcStore    = "store"    // 全タスク共通のデータストア
+	SrcArtifact = "artifact" // アーティファクト
+	SrcTime     = "time"
+	DestStore    = "store"
+	DestArtifact = "artifact"
+	DestJev      = "jev"
+)
+
+func DestLLM(conn string) string    { return "llm:" + conn }
+func DestMCP(server string) string  { return "mcp:" + server }
+func SrcMCP(server string) string   { return "mcp:" + server }
+func SrcLLM(conn string) string     { return "llm:" + conn }
+
+// Report は静的チェックの結果。承認ではこれを利用者に示す。
+type Report struct {
+	Errors  []Problem   `json:"errors,omitempty"`
+	Reads   []Read      `json:"reads"`
+	Sends   []Send      `json:"sends"`
+	Secrets []SecretUse `json:"secrets"`
+	Limits  []LimitUse  `json:"limits"`
+	Output  *Type       `json:"output"`
+}
+
+// Problem は誤り。Step は誤りのある手順の id(シナリオ全体の誤りなら空)。
+type Problem struct {
+	Step    string `json:"step,omitempty"`
+	Message string `json:"message"`
+}
+
+func (p Problem) Error() string {
+	if p.Step == "" {
+		return p.Message
+	}
+	return fmt.Sprintf("手順 %s: %s", p.Step, p.Message)
+}
+
+// Read はどこからどんなデータを読むか。
+type Read struct {
+	Source string `json:"source"`
+	Type   *Type  `json:"type"`
+}
+
+// Send はどこへどんなデータを送るか。Data の Sources で、送るデータの出どころが分かる。
+type Send struct {
+	Dest string  `json:"dest"`
+	Data []Value `json:"data"`
+}
+
+type SecretUse struct {
+	Origin string `json:"origin"`
+	Name   string `json:"name"`
+}
+
+type LimitUse struct {
+	Step string `json:"step"`
+	Op   string `json:"op"`
+	Max  int    `json:"max"`
+	Per  string `json:"per"`
+}
+
+// OK は誤りがないかを返す。
+func (r *Report) OK() bool { return len(r.Errors) == 0 }
+
+// Err は誤りをまとめて 1 つの error にする。誤りがなければ nil。
+func (r *Report) Err() error {
+	if r.OK() {
+		return nil
+	}
+	msgs := make([]string, len(r.Errors))
+	for i, p := range r.Errors {
+		msgs[i] = p.Error()
+	}
+	return fmt.Errorf("%s", strings.Join(msgs, "\n"))
+}
+
+// Dests は送り先の一覧。
+func (r *Report) Dests() []string {
+	var ds []string
+	for _, s := range r.Sends {
+		ds = append(ds, s.Dest)
+	}
+	return ds
+}
+
+// Signature は承認が要る変更かを比べるための値。読むもの、送り先と送るデータの組み合わせ、秘密情報、上限が同じなら同じになる。
+func (r *Report) Signature() string {
+	b, _ := json.Marshal(struct {
+		R []Read
+		S []Send
+		X []SecretUse
+		L []LimitUse
+	}{r.Reads, r.Sends, r.Secrets, limitsWithoutStep(r.Limits)})
+	return string(b)
+}
+
+func limitsWithoutStep(ls []LimitUse) []LimitUse {
+	out := make([]LimitUse, len(ls))
+	for i, l := range ls {
+		out[i] = LimitUse{Op: l.Op, Max: l.Max, Per: l.Per}
+	}
+	sort.Slice(out, func(i, j int) bool { return fmt.Sprint(out[i]) < fmt.Sprint(out[j]) })
 	return out
 }
 
-// checkArgNames は、渡す引数の名前が params と合わなければ、その誤りを返す。
-func checkArgNames[V any](p *Procedure, args map[string]V) string {
-	want := strings.Join(sortedKeys(p.Params), ", ")
-	got := strings.Join(sortedKeys(args), ", ")
-	if want == got {
-		return ""
-	}
-	if want == "" {
-		want = "なし"
-	}
-	return fmt.Sprintf("引数は %s です", want)
+// OpSpec は操作の定義。静的チェックでの振る舞いを Analyze に書く。
+type OpSpec struct {
+	Name    string
+	Summary string
+	Doc     string
+	Args    []ArgSpec
+	// Output は結果の型。Analyze が型を返すときは使わない。
+	Output *Type
+	// Analyze は読むもの・送るものを記録し、結果の型を返す(nil なら Output)。
+	Analyze func(c *OpCheck) *Type
 }
 
-// CheckParams はシナリオに渡す引数の値を params の JSON Schema で確かめる。path は values の位置。
-func CheckParams(s *Scenario, values map[string]any, path string) diag.List {
-	if msg := checkArgNames(&s.Procedure, values); msg != "" {
-		return diag.List{{Path: path, Message: msg}}
-	}
-	var errs diag.List
-	for _, name := range sortedKeys(values) {
-		if sch := s.ParamSchema(name); sch != nil {
-			errs = append(errs, sch.Validate(values[name], diag.Pointer(path, name))...)
+type ArgSpec struct {
+	Name     string
+	Type     *Type
+	Required bool
+	// Literal なら args に固定の値で書かなければならない(送り先などを承認の時点で決めるため)。
+	Literal bool
+	Doc     string
+}
+
+func (o *OpSpec) Arg(name string) *ArgSpec {
+	for i := range o.Args {
+		if o.Args[i].Name == name {
+			return &o.Args[i]
 		}
 	}
-	return errs
+	return nil
 }
 
-// reaches は関数 from から呼び出しを辿って to に着くか。
-func reaches(functions map[string]*Procedure, from, to string, seen map[string]bool) bool {
-	f, ok := functions[from]
-	if !ok {
-		return false
+// Catalog は名前で操作を引く。
+type Catalog interface {
+	Op(name string) *OpSpec
+}
+
+// CheckOptions は静的チェックの条件。
+type CheckOptions struct {
+	// Vars はシナリオの開始時にある変数。
+	Vars map[string]Value
+	// Forbid は使えない操作の名前と、その理由。
+	Forbid map[string]string
+	// Files は、開始時に作業フォルダにあるファイルの出どころ(監視フォルダから受け取ったファイルなど)。
+	Files []string
+}
+
+// TriggerVar は起動したきっかけを入れる変数の名前。
+const TriggerVar = "trigger"
+
+// Check はシナリオの誤りを探し、読むもの・送るものを洗い出す。
+func Check(s *Scenario, cat Catalog, opts CheckOptions) *Report {
+	c := &checker{s: s, cat: cat, opts: opts, report: &Report{}, reads: map[string]*Type{}, sends: map[string][]Value{},
+		secrets: map[SecretUse]bool{}, exprs: map[string]*Expr{}, analyzing: map[string]bool{}}
+	c.structure()
+	if !c.report.OK() {
+		return c.finish()
 	}
-	found := false
-	Walk(f.Steps, func(s Step) {
-		c, ok := s.(*CallStep)
-		if !ok || found {
+	st := &state{vars: map[string]Value{}, pools: map[string][]string{PoolFile: sortedSet(opts.Files)}}
+	for k, v := range opts.Vars {
+		st.vars[k] = v
+	}
+	fr := &frame{scope: c.mainScope()}
+	st = c.block(s.Steps, st, fr)
+	if s.Output != "" {
+		if e := c.expr("", s.Output, fr.scope); e != nil {
+			fr.ret = joinValues(fr.ret, c.eval(e, st))
+		}
+	}
+	if fr.ret.Type == nil {
+		fr.ret = Value{Type: TNull}
+	}
+	c.report.Output = fr.ret.Type
+	return c.finish()
+}
+
+type checker struct {
+	s         *Scenario
+	cat       Catalog
+	opts      CheckOptions
+	report    *Report
+	reads     map[string]*Type
+	sends     map[string][]Value
+	secrets   map[SecretUse]bool
+	exprs     map[string]*Expr
+	analyzing map[string]bool
+	funcRets  map[string]Value
+}
+
+type state struct {
+	vars    map[string]Value
+	browser []string // 開いているページで行き来できるオリジン。nil ならページを開いていない
+	pools   map[string][]string
+}
+
+func (s *state) clone() *state {
+	n := &state{vars: make(map[string]Value, len(s.vars)), browser: slices.Clone(s.browser), pools: map[string][]string{}}
+	for k, v := range s.vars {
+		n.vars[k] = v
+	}
+	for k, v := range s.pools {
+		n.pools[k] = v
+	}
+	return n
+}
+
+func join(a, b *state) *state {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	n := a.clone()
+	for k, v := range b.vars {
+		if w, ok := n.vars[k]; ok {
+			n.vars[k] = joinValues(w, v)
+		} else {
+			n.vars[k] = joinValues(v, Value{Type: TNull})
+		}
+	}
+	for k, w := range n.vars {
+		if _, ok := b.vars[k]; !ok {
+			n.vars[k] = joinValues(w, Value{Type: TNull})
+		}
+	}
+	if b.browser != nil {
+		n.browser = unionSources(n.browser, b.browser)
+	}
+	for k, v := range b.pools {
+		n.pools[k] = unionSources(n.pools[k], v)
+	}
+	return n
+}
+
+func (s *state) equal(o *state) bool {
+	a, _ := json.Marshal([]any{s.vars, s.browser, s.pools})
+	b, _ := json.Marshal([]any{o.vars, o.browser, o.pools})
+	return string(a) == string(b)
+}
+
+type frame struct {
+	scope []string
+	ret   Value
+}
+
+func (c *checker) errorf(step, format string, args ...any) {
+	c.report.Errors = append(c.report.Errors, Problem{Step: step, Message: fmt.Sprintf(format, args...)})
+}
+
+// structure は値の流れに関係しない形の誤りを探す。
+func (c *checker) structure() {
+	s := c.s
+	if s.Steps == nil {
+		c.errorf("", "steps がありません")
+	}
+	ids := map[string]bool{}
+	inLoop := map[*Step]bool{}
+	var mark func([]*Step, bool)
+	mark = func(steps []*Step, loop bool) {
+		for _, st := range steps {
+			inLoop[st] = loop
+			mark(st.Then, loop)
+			mark(st.Else, loop)
+			mark(st.Do, true)
+		}
+	}
+	mark(s.Steps, false)
+	for _, f := range s.Functions {
+		mark(f.Steps, false)
+	}
+	for name, f := range s.Functions {
+		if !ValidIdent(name) {
+			c.errorf("", "関数名 %q は使えません(英数字と _ だけ)", name)
+		}
+		if f == nil {
+			c.errorf("", "関数 %s の中身がありません", name)
+			continue
+		}
+		for _, p := range f.Params {
+			if !ValidIdent(p) {
+				c.errorf("", "関数 %s の引数名 %q は使えません", name, p)
+			}
+		}
+	}
+	for name, m := range s.MCP {
+		switch {
+		case m == nil || (len(m.Command) == 0) == (m.URL == ""):
+			c.errorf("", "MCP サーバー %s には command か url のどちらか一方を書いてください", name)
+		case m.URL != "":
+			if _, err := OriginOf(m.URL); err != nil {
+				c.errorf("", "MCP サーバー %s の url: %v", name, err)
+			}
+		case m.Secret != "":
+			c.errorf("", "MCP サーバー %s: 秘密情報は url のサーバーにだけ渡せます", name)
+		}
+	}
+	s.Walk(func(st *Step, b Block) {
+		if st == nil {
+			c.errorf("", "%s に空の手順があります", b.Ref())
 			return
 		}
-		if c.Function == to {
-			found = true
-		} else if !seen[c.Function] {
-			seen[c.Function] = true
-			found = reaches(functions, c.Function, to, seen)
+		if !ValidIdent(st.ID) {
+			c.errorf(st.ID, "手順の id %q は使えません(英数字と _ だけで、必ず付けます)", st.ID)
+		} else if ids[st.ID] {
+			c.errorf(st.ID, "手順の id %s が重複しています", st.ID)
 		}
-	})
-	return found
-}
-
-// Browses は、呼んだ関数の中も含めて、ブラウザ操作があるか。関数は再帰しない前提。
-func Browses(steps []Step, functions map[string]*Procedure) bool {
-	found := false
-	Walk(steps, func(s Step) {
-		switch s := s.(type) {
-		case *OpStep:
-			found = found || (s.Spec != nil && s.Spec.Browser)
-		case *CallStep:
-			if f, ok := functions[s.Function]; ok {
-				found = found || Browses(f.Steps, functions)
+		ids[st.ID] = true
+		kind := st.Kind()
+		if kind == "" {
+			c.errorf(st.ID, "手順は set・if・for・while・break・call・op・return・fail のどれか 1 つだけを書きます")
+			return
+		}
+		bad := func(field string, present bool) {
+			if present {
+				c.errorf(st.ID, "%s の手順に %s は書けません", kind, field)
 			}
 		}
-	})
-	return found
-}
-
-func checkBrowser(s *Scenario) diag.List {
-	var errs diag.List
-	for _, p := range s.Procedures() {
-		Walk(p.Steps, func(step Step) {
-			b := Info(step)
-			switch st := step.(type) {
-			case *OpStep:
-				if st.Spec == nil || !st.Spec.Browser {
-					return
-				}
-				if len(s.Origins) == 0 {
-					errs.Add(diag.Pointer(b.Path, "op"), "ブラウザ操作には origins が要る")
-					return
-				}
-				if u, ok := st.Written[st.Spec.URL].(string); ok && st.Spec.URL != "" {
-					if o, err := origin.Of(u); err == nil && !slices.Contains(s.Origins, o) {
-						errs.Add(diag.Pointer(b.Path, "args", st.Spec.URL), "%s は origins の外です", u)
-					}
-				}
-			case *ForeachStep:
-				if st.Concurrency > 1 && Browses(st.Steps, s.Functions) {
-					errs.Add(diag.Pointer(b.Path, "concurrency"), "concurrency が 2 以上の foreach の中ではブラウザを使えない")
+		bad("then/else", kind != KindIf && (st.Then != nil || st.Else != nil))
+		bad("do", kind != KindFor && kind != KindWhile && st.Do != nil)
+		bad("in", kind != KindFor && st.In != "")
+		bad("args", kind != KindOp && st.Args != nil)
+		bad("with", kind != KindOp && kind != KindCall && st.With != nil)
+		bad("as", kind != KindOp && kind != KindCall && st.As != "")
+		bad("limit", kind != KindOp && st.Limit != nil)
+		if st.As != "" && !ValidIdent(st.As) {
+			c.errorf(st.ID, "変数名 %q は使えません", st.As)
+		}
+		switch kind {
+		case KindSet:
+			if len(st.Set) == 0 {
+				c.errorf(st.ID, "set に代入する変数がありません")
+			}
+			for k := range st.Set {
+				if !ValidIdent(k) {
+					c.errorf(st.ID, "変数名 %q は使えません", k)
 				}
 			}
-		})
+		case KindFor:
+			if !ValidIdent(st.For) {
+				c.errorf(st.ID, "変数名 %q は使えません", st.For)
+			}
+			if st.In == "" {
+				c.errorf(st.ID, "for には in が要ります")
+			}
+		case KindBreak:
+			if !inLoop[st] {
+				c.errorf(st.ID, "break は for か while の中にだけ書けます")
+			}
+		case KindCall:
+			f, ok := s.Functions[st.Call]
+			if !ok || f == nil {
+				c.errorf(st.ID, "関数 %s がありません", st.Call)
+				break
+			}
+			for k := range st.With {
+				if !slices.Contains(f.Params, k) {
+					c.errorf(st.ID, "関数 %s に引数 %s はありません", st.Call, k)
+				}
+			}
+		case KindOp:
+			c.structureOp(st)
+		}
+	})
+}
+
+func (c *checker) structureOp(st *Step) {
+	spec := c.cat.Op(st.Op)
+	if spec == nil {
+		c.errorf(st.ID, "操作 %s はありません", st.Op)
+		return
 	}
-	return errs
+	if why, ok := c.opts.Forbid[st.Op]; ok {
+		c.errorf(st.ID, "操作 %s は使えません: %s", st.Op, why)
+	}
+	for k := range st.Args {
+		if spec.Arg(k) == nil {
+			c.errorf(st.ID, "操作 %s に引数 %s はありません", st.Op, k)
+		}
+		if _, ok := st.With[k]; ok {
+			c.errorf(st.ID, "引数 %s を args と with の両方に書いています", k)
+		}
+	}
+	for k := range st.With {
+		a := spec.Arg(k)
+		switch {
+		case a == nil:
+			c.errorf(st.ID, "操作 %s に引数 %s はありません", st.Op, k)
+		case a.Literal:
+			c.errorf(st.ID, "引数 %s は送り先などを承認の時点で決めるため、args に固定の値で書いてください", k)
+		}
+	}
+	for _, a := range spec.Args {
+		_, inArgs := st.Args[a.Name]
+		_, inWith := st.With[a.Name]
+		if a.Required && !inArgs && !inWith {
+			c.errorf(st.ID, "操作 %s には引数 %s が要ります", st.Op, a.Name)
+		}
+		if inArgs && a.Type != nil && !a.Type.accepts(TypeOf(st.Args[a.Name])) {
+			c.errorf(st.ID, "引数 %s は %s でなければなりません", a.Name, a.Type)
+		}
+	}
+	if l := st.Limit; l != nil {
+		if l.Max <= 0 {
+			c.errorf(st.ID, "limit.max は 1 以上にしてください")
+		}
+		if _, ok := LimitWindows[l.Per]; !ok {
+			c.errorf(st.ID, "limit.per は hour・day・week のどれかです")
+		}
+	}
+}
+
+// accepts は、値の型 v を引数の型 t として受け取れるかを返す。
+func (t *Type) accepts(v *Type) bool {
+	if t.Unknown || v.Unknown {
+		return true
+	}
+	return v.Kinds&^t.Kinds == 0
+}
+
+func (c *checker) mainScope() []string { return MainScope(c.s, sortedKeys(c.opts.Vars)) }
+
+// MainScope は本体から見える変数の名前。extra は開始時にある変数。
+func MainScope(s *Scenario, extra []string) []string {
+	names := append([]string{TriggerVar}, extra...)
+	return sortedSet(append(names, assigned(s.Steps)...))
+}
+
+// FuncScope は関数の中から見える変数の名前。
+func FuncScope(f *Function) []string {
+	return sortedSet(append(slices.Clone(f.Params), assigned(f.Steps)...))
+}
+
+func assigned(steps []*Step) []string {
+	var names []string
+	var walk func([]*Step)
+	walk = func(steps []*Step) {
+		for _, st := range steps {
+			for k := range st.Set {
+				names = append(names, k)
+			}
+			if st.For != "" {
+				names = append(names, st.For)
+			}
+			if st.As != "" {
+				names = append(names, st.As)
+			}
+			walk(st.Then)
+			walk(st.Else)
+			walk(st.Do)
+		}
+	}
+	walk(steps)
+	return names
+}
+
+
+// expr は式をコンパイルし、誤りなら記録して nil を返す。
+func (c *checker) expr(step, src string, scope []string) *Expr {
+	key := strings.Join(scope, ",") + "\x00" + src
+	if e, ok := c.exprs[key]; ok {
+		return e
+	}
+	e, err := CompileExpr(src, scope)
+	if err != nil {
+		c.errorf(step, "%v", err)
+	}
+	c.exprs[key] = e
+	return e
+}
+
+func (c *checker) eval(e *Expr, st *state) Value {
+	env := map[string]*Type{}
+	var srcs []string
+	for _, name := range e.vars {
+		v, ok := st.vars[name]
+		if !ok {
+			env[name] = TNull
+			continue
+		}
+		env[name] = v.Type
+	}
+	for _, name := range e.Refs {
+		srcs = unionSources(srcs, st.vars[name].Sources)
+	}
+	return Value{Type: e.Infer(env), Sources: srcs}
+}
+
+const maxLoopPasses = 12
+
+func (c *checker) block(steps []*Step, st *state, fr *frame) *state {
+	for _, s := range steps {
+		st = c.step(s, st, fr)
+	}
+	return st
+}
+
+func (c *checker) step(s *Step, st *state, fr *frame) *state {
+	switch s.Kind() {
+	case KindSet:
+		n := st.clone()
+		for _, k := range sortedKeys(s.Set) {
+			if e := c.expr(s.ID, s.Set[k], fr.scope); e != nil {
+				n.vars[k] = c.eval(e, st)
+			}
+		}
+		return n
+	case KindIf:
+		if e := c.expr(s.ID, *s.If, fr.scope); e != nil {
+			cond := c.eval(e, st)
+			// 分岐の条件に使った値は、どちらの枝で送るデータにも影響する。
+			st = taintAll(st, cond.Sources)
+		}
+		return join(c.block(s.Then, st.clone(), fr), c.block(s.Else, st.clone(), fr))
+	case KindFor:
+		var item Value
+		if e := c.expr(s.ID, s.In, fr.scope); e != nil {
+			list := c.eval(e, st)
+			if !list.Type.Unknown && list.Type.Kinds&^(KArray|KNull) != 0 {
+				c.errorf(s.ID, "for の in は配列でなければなりません(今は %s)", list.Type)
+			}
+			item = Value{Type: list.Type.Index(), Sources: list.Sources}
+			if !list.Type.Unknown && list.Type.Kinds&KArray != 0 && list.Type.Elem != nil {
+				item.Type = list.Type.Elem
+			}
+		}
+		return c.loop(s, st, fr, func(in *state) *state {
+			in = in.clone()
+			in.vars[s.For] = item
+			return in
+		})
+	case KindWhile:
+		return c.loop(s, st, fr, func(in *state) *state {
+			if e := c.expr(s.ID, *s.While, fr.scope); e != nil {
+				return taintAll(in, c.eval(e, in).Sources)
+			}
+			return in
+		})
+	case KindBreak:
+		return st
+	case KindCall:
+		return c.call(s, st, fr)
+	case KindOp:
+		return c.op(s, st, fr)
+	case KindReturn:
+		if e := c.expr(s.ID, *s.Return, fr.scope); e != nil {
+			fr.ret = joinValues(fr.ret, c.eval(e, st))
+		}
+		return st
+	case KindFail:
+		c.expr(s.ID, *s.Fail, fr.scope)
+		return st
+	}
+	return st
+}
+
+// taintAll は、条件に使ったデータの出どころを、以後のすべての変数に足す。
+// 分岐や繰り返しの条件を通して、送るデータに間接的に影響するため。
+func taintAll(st *state, sources []string) *state {
+	if len(sources) == 0 {
+		return st
+	}
+	n := st.clone()
+	for k, v := range n.vars {
+		n.vars[k] = Value{Type: v.Type, Sources: unionSources(v.Sources, sources)}
+	}
+	n.vars["\x00cond"] = joinValues(n.vars["\x00cond"], Value{Type: TNull, Sources: sources})
+	return n
+}
+
+func (c *checker) loop(s *Step, st *state, fr *frame, enter func(*state) *state) *state {
+	cur := st
+	for i := 0; i < maxLoopPasses; i++ {
+		body := c.block(s.Do, enter(cur), fr)
+		next := join(cur, body)
+		if next.equal(cur) {
+			return next
+		}
+		cur = next
+	}
+	// 決まらないときは、変数の型を不定にして打ち切る。
+	for k, v := range cur.vars {
+		cur.vars[k] = Value{Type: TUnknown, Sources: v.Sources}
+	}
+	return join(cur, c.block(s.Do, enter(cur), fr))
+}
+
+func (c *checker) call(s *Step, st *state, fr *frame) *state {
+	f := c.s.Functions[s.Call]
+	inner := &state{vars: map[string]Value{}, browser: st.browser, pools: st.pools}
+	for _, p := range f.Params {
+		inner.vars[p] = Value{Type: TNull}
+	}
+	for _, k := range sortedKeys(s.With) {
+		if e := c.expr(s.ID, s.With[k], fr.scope); e != nil {
+			inner.vars[k] = c.eval(e, st)
+		}
+	}
+	if cond, ok := st.vars["\x00cond"]; ok {
+		inner = taintAll(inner, cond.Sources)
+	}
+	var ret Value
+	if c.analyzing[s.Call] {
+		// 再帰呼び出し。引数の出どころをすべて引き継いだ不定の値とみなす。
+		var srcs []string
+		for _, v := range inner.vars {
+			srcs = unionSources(srcs, v.Sources)
+		}
+		ret = Value{Type: TUnknown, Sources: srcs}
+	} else {
+		c.analyzing[s.Call] = true
+		ffr := &frame{scope: FuncScope(f)}
+		out := c.block(f.Steps, inner, ffr)
+		c.analyzing[s.Call] = false
+		if ffr.ret.Type == nil {
+			ffr.ret = Value{Type: TNull}
+		}
+		ret = ffr.ret
+		st = st.clone()
+		st.browser = out.browser
+		st.pools = out.pools
+	}
+	if s.As != "" {
+		st = st.clone()
+		st.vars[s.As] = ret
+	}
+	return st
+}
+
+func (c *checker) op(s *Step, st *state, fr *frame) *state {
+	spec := c.cat.Op(s.Op)
+	oc := &OpCheck{c: c, step: s, spec: spec, st: st.clone(), args: map[string]Value{}}
+	for k, v := range s.Args {
+		oc.args[k] = Value{Type: TypeOf(v)}
+	}
+	for _, k := range sortedKeys(s.With) {
+		if e := c.expr(s.ID, s.With[k], fr.scope); e != nil {
+			v := c.eval(e, st)
+			if a := spec.Arg(k); a != nil && a.Type != nil && !a.Type.accepts(v.Type) {
+				c.errorf(s.ID, "引数 %s は %s でなければなりませんが、式の型は %s です", k, a.Type, v.Type)
+			}
+			oc.args[k] = v
+		}
+	}
+	if cond, ok := st.vars["\x00cond"]; ok {
+		oc.cond = cond.Sources
+	}
+	var out *Type
+	if spec.Analyze != nil {
+		out = spec.Analyze(oc)
+	}
+	if out == nil {
+		out = spec.Output
+	}
+	if out == nil {
+		out = TNull
+	}
+	if s.Limit != nil {
+		c.report.Limits = append(c.report.Limits, LimitUse{Step: s.ID, Op: s.Op, Max: s.Limit.Max, Per: s.Limit.Per})
+	}
+	n := oc.st
+	if s.As != "" {
+		n.vars[s.As] = Value{Type: out, Sources: unionSources(oc.outSources, oc.cond)}
+	}
+	return n
+}
+
+// OpCheck は、操作の静的チェックで使える情報と記録の手段。
+type OpCheck struct {
+	c          *checker
+	step       *Step
+	spec       *OpSpec
+	st         *state
+	args       map[string]Value
+	cond       []string
+	outSources []string
+}
+
+// Step は手順の id。
+func (o *OpCheck) Step() string { return o.step.ID }
+
+// Lit は args に固定で書いた値。なければ nil。
+func (o *OpCheck) Lit(name string) any { return o.step.Args[name] }
+
+// LitString は args に固定で書いた文字列。
+func (o *OpCheck) LitString(name string) (string, bool) {
+	s, ok := o.step.Args[name].(string)
+	return s, ok
+}
+
+// IsLit は引数を固定の値で書いたかを返す。
+func (o *OpCheck) IsLit(name string) bool {
+	_, ok := o.step.Args[name]
+	return ok
+}
+
+// Has は引数があるかを返す。
+func (o *OpCheck) Has(name string) bool {
+	_, ok := o.args[name]
+	return ok
+}
+
+// Arg は引数の値。条件分岐による間接的な影響も含める。
+func (o *OpCheck) Arg(name string) Value {
+	v, ok := o.args[name]
+	if !ok {
+		return Value{Type: TNull, Sources: o.cond}
+	}
+	return Value{Type: v.Type, Sources: unionSources(v.Sources, o.cond)}
+}
+
+// Args はすべての引数の値をまとめたもの。
+func (o *OpCheck) Args(names ...string) Value {
+	var v Value
+	for _, n := range names {
+		if o.Has(n) {
+			v = joinValues(v, o.Arg(n))
+		}
+	}
+	if v.Type == nil {
+		v.Type = TNull
+	}
+	v.Sources = unionSources(v.Sources, o.cond)
+	return v
+}
+
+// Errorf は誤りを記録する。
+func (o *OpCheck) Errorf(format string, args ...any) { o.c.errorf(o.step.ID, format, args...) }
+
+// Read は読むものを記録し、結果の値の出どころに加える。
+func (o *OpCheck) Read(source string, t *Type) {
+	o.c.reads[source] = Union(o.c.reads[source], t)
+	o.outSources = unionSources(o.outSources, []string{source})
+}
+
+// From は結果の値の出どころに、記録しない出どころを足す(作業フォルダのファイルなど)。
+func (o *OpCheck) From(sources ...string) { o.outSources = unionSources(o.outSources, sources) }
+
+// Send は送るものを記録する。
+func (o *OpCheck) Send(dest string, data ...Value) {
+	if len(data) == 0 {
+		data = []Value{{Type: TNull}}
+	}
+	for _, d := range data {
+		d.Sources = unionSources(d.Sources, o.cond)
+		o.c.sends[dest] = append(o.c.sends[dest], d)
+	}
+}
+
+// Secret は秘密情報を使うことを記録する。
+func (o *OpCheck) Secret(origin, name string) { o.c.secrets[SecretUse{Origin: origin, Name: name}] = true }
+
+// Browser は開いているページで行き来できるオリジン。ページを開いていなければ nil。
+func (o *OpCheck) Browser() []string { return o.st.browser }
+
+// SetBrowser は開いているページで行き来できるオリジンを決める。
+func (o *OpCheck) SetBrowser(origins []string) { o.st.browser = sortedSet(origins) }
+
+// Pool は、作業フォルダのファイルなどに書き込まれたデータの出どころ。
+func (o *OpCheck) Pool(name string) []string { return o.st.pools[name] }
+
+// AddPool は Pool に出どころを足す。
+func (o *OpCheck) AddPool(name string, sources []string) {
+	o.st.pools[name] = unionSources(o.st.pools[name], sources, o.cond)
+}
+
+// MCP はシナリオで定義した MCP サーバー。
+func (o *OpCheck) MCP(name string) *MCPServer { return o.c.s.MCP[name] }
+
+func (c *checker) finish() *Report {
+	r := c.report
+	for _, k := range sortedKeys(c.reads) {
+		r.Reads = append(r.Reads, Read{Source: k, Type: c.reads[k]})
+	}
+	for _, k := range sortedKeys(c.sends) {
+		r.Sends = append(r.Sends, Send{Dest: k, Data: mergeData(c.sends[k])})
+	}
+	for u := range c.secrets {
+		r.Secrets = append(r.Secrets, u)
+	}
+	sort.Slice(r.Secrets, func(i, j int) bool {
+		return r.Secrets[i].Origin+"\x00"+r.Secrets[i].Name < r.Secrets[j].Origin+"\x00"+r.Secrets[j].Name
+	})
+	sort.Slice(r.Limits, func(i, j int) bool { return r.Limits[i].Step < r.Limits[j].Step })
+	if r.Reads == nil {
+		r.Reads = []Read{}
+	}
+	if r.Sends == nil {
+		r.Sends = []Send{}
+	}
+	if r.Secrets == nil {
+		r.Secrets = []SecretUse{}
+	}
+	if r.Limits == nil {
+		r.Limits = []LimitUse{}
+	}
+	if r.Output == nil {
+		r.Output = TNull
+	}
+	return r
+}
+
+// mergeData は同じ出どころの組み合わせのデータを 1 つにまとめる。
+func mergeData(vs []Value) []Value {
+	m := map[string]Value{}
+	for _, v := range vs {
+		k := strings.Join(v.Sources, "\x00")
+		if w, ok := m[k]; ok {
+			m[k] = joinValues(w, v)
+		} else {
+			m[k] = v
+		}
+	}
+	out := make([]Value, 0, len(m))
+	for _, k := range sortedKeys(m) {
+		out = append(out, m[k])
+	}
+	return out
+}
+
+// PoolFile は作業フォルダのファイルに書き込まれたデータの出どころを集める Pool の名前。
+const PoolFile = "file"
+
+// LimitWindows は limit.per の値と、その長さ(秒)。
+var LimitWindows = map[string]int64{"hour": 3600, "day": 86400, "week": 7 * 86400}
+
+// MatchDest は送り先 dest が、許された送り先 pattern に当てはまるかを返す。* はオリジンの一部に当てはまる。
+func MatchDest(pattern, dest string) bool {
+	ok, err := path.Match(pattern, dest)
+	return err == nil && ok
 }

@@ -1,169 +1,256 @@
-// Package scenario は、LLM が書き実行器が解釈するシナリオの JSON を定義し、読み込みと検証を受け持つ。
+// Package scenario はシナリオの書式・型・静的チェックを扱う。
 //
-// 誤りは、LLM が直せるように、JSON Pointer の位置付きの文で返す。
+// シナリオは JSON で書く。式は jq で書き、変数は $名前 で参照する。
+// 手順(step)は次のどれか 1 つの形をとり、すべての手順に一意な id を付ける。
+//
+//	{"id": "a", "set": {"count": "$count + 1"}}
+//	{"id": "b", "if": "$count > 3", "then": [...], "else": [...]}
+//	{"id": "c", "for": "item", "in": "$items", "do": [...]}
+//	{"id": "d", "while": "$count < 10", "do": [...]}
+//	{"id": "e", "break": true}
+//	{"id": "f", "call": "関数名", "with": {"引数": "式"}, "as": "変数"}
+//	{"id": "g", "op": "操作名", "args": {"固定の引数": 値}, "with": {"式で渡す引数": "式"}, "as": "変数", "limit": {"max": 10, "per": "day"}}
+//	{"id": "h", "return": "式"}
+//	{"id": "i", "fail": "式"}
 package scenario
 
 import (
-	"maps"
-	"slices"
-
-	"github.com/macrat/agentic-andy/internal/expr"
-	"github.com/macrat/agentic-andy/internal/op"
-	"github.com/macrat/agentic-andy/internal/schema"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"regexp"
 )
 
-// Scenario は読み込み済みのシナリオ。
 type Scenario struct {
-	// Origins はブラウザで開けるオリジン。
-	Origins []string
-	Procedure
-	Functions map[string]*Procedure
+	// MCP はシナリオから呼ぶ MCP サーバー。キーは op の args.server で指す名前。
+	MCP       map[string]*MCPServer `json:"mcp,omitempty"`
+	Functions map[string]*Function  `json:"functions,omitempty"`
+	Steps     []*Step               `json:"steps"`
+	// Output はシナリオの出力を作る式。省略すると null。
+	Output string `json:"output,omitempty"`
 }
 
-// Procedure はシナリオと関数に共通する形。名前が見えるのは、引数と、同じか外側のブロックで前にある
-// ステップの出力と、囲んでいる foreach・while の as。
-type Procedure struct {
-	// Path はシナリオの中の位置。シナリオなら空、関数なら /functions/名前。
-	Path string
-	// Params は引数の名前と JSON Schema。
-	Params  map[string]any
-	schemas map[string]*schema.Schema
-	Block
+type Function struct {
+	Params []string `json:"params,omitempty"`
+	Steps  []*Step  `json:"steps"`
 }
 
-// Step はシナリオの 1 ステップ。
-type Step interface {
-	base() *Base
+// MCPServer は Command(標準入出力で話すローカルのプログラム)か URL(Streamable HTTP)のどちらか。
+type MCPServer struct {
+	Command []string `json:"command,omitempty"`
+	URL     string   `json:"url,omitempty"`
+	// Secret は URL のオリジンに結び付いた秘密情報の名前。Authorization: Bearer で送る。
+	Secret string `json:"secret,omitempty"`
 }
 
-// Base はすべてのステップが持つもの。
-type Base struct {
-	ID string
-	// Path はシナリオの中の位置。
-	Path string
+type Step struct {
+	ID   string `json:"id"`
+	Note string `json:"note,omitempty"`
+
+	Set map[string]string `json:"set,omitempty"`
+
+	If   *string `json:"if,omitempty"`
+	Then []*Step `json:"then,omitempty"`
+	Else []*Step `json:"else,omitempty"`
+
+	For   string  `json:"for,omitempty"`
+	In    string  `json:"in,omitempty"`
+	While *string `json:"while,omitempty"`
+	Do    []*Step `json:"do,omitempty"`
+
+	Break bool `json:"break,omitempty"`
+
+	Call string `json:"call,omitempty"`
+
+	Op    string            `json:"op,omitempty"`
+	Args  map[string]any    `json:"args,omitempty"`
+	With  map[string]string `json:"with,omitempty"`
+	As    string            `json:"as,omitempty"`
+	Limit *Limit            `json:"limit,omitempty"`
+
+	Return *string `json:"return,omitempty"`
+	Fail   *string `json:"fail,omitempty"`
 }
 
-func (b *Base) base() *Base { return b }
-
-// Info はステップの ID と位置を返す。
-func Info(s Step) Base { return *s.base() }
-
-// Block は、ステップの並びと、その最後に評価する値。Output が nil なら null。
-// ブロックの中のステップの名前は、ブロックの中と Output からだけ見える。
-type Block struct {
-	Steps  []Step
-	Output expr.Expr
+// Limit は op の手順を実行できる回数の上限。同じタスクのすべての実行で数える。
+type Limit struct {
+	Max int    `json:"max"`
+	Per string `json:"per"` // hour, day, week
 }
 
-// OpStep は操作を呼ぶ。出力は操作の出力。
-type OpStep struct {
-	Base
-	Op   string
-	Spec *op.Spec
-	// Args は引数。Literal の引数は expr.Literal、Fill の引数は値が式か expr.SecretRef の expr.Object。
-	Args expr.Object
-	// Written は書いたままの引数。承認画面の送り先に使う。
-	Written map[string]any
-}
+// StepKind は手順の形。
+type StepKind string
 
-// IfStep は条件で枝を選ぶ。出力は動いた枝の output。else がなく条件が false なら null。
-type IfStep struct {
-	Base
-	If   expr.Expr
-	Then Block
-	Else *Block
-}
+const (
+	KindSet    StepKind = "set"
+	KindIf     StepKind = "if"
+	KindFor    StepKind = "for"
+	KindWhile  StepKind = "while"
+	KindBreak  StepKind = "break"
+	KindCall   StepKind = "call"
+	KindOp     StepKind = "op"
+	KindReturn StepKind = "return"
+	KindFail   StepKind = "fail"
+)
 
-// ForeachStep は配列の各要素について steps を動かす。出力は各回の output の配列。
-type ForeachStep struct {
-	Base
-	Foreach     expr.Expr
-	As          string
-	Concurrency int
-	Block
-}
-
-// WhileStep は条件が true の間 steps を繰り返す。出力は最後の状態。
-type WhileStep struct {
-	Base
-	While expr.Expr
-	State expr.Expr
-	As    string
-	Steps []Step
-	Next  expr.Expr
-}
-
-// WaitStep は決まった時間待つ。出力はない。
-type WaitStep struct {
-	Base
-	Wait Duration
-}
-
-// CallStep は関数を呼ぶ。出力は関数の output。
-type CallStep struct {
-	Base
-	Function string
-	Args     expr.Object
-}
-
-// TryStep はブロックの失敗を値として受け止める。シナリオでは steps を try に書く。
-// 出力は成功なら {ok: true, value: output の値}、失敗なら {ok: false, error: メッセージ}。
-type TryStep struct {
-	Base
-	Block
-}
-
-// FailStep は実行をエラーで止める。出力はない。
-type FailStep struct {
-	Base
-	Fail expr.Expr
-}
-
-// HasOutput は、ステップが後のステップから参照できる出力を持つか。
-func HasOutput(s Step) bool {
-	switch s.(type) {
-	case *WaitStep, *FailStep:
-		return false
+// Kind は手順の形を返す。形が 1 つに決まらなければ空文字列。
+func (s *Step) Kind() StepKind {
+	var kinds []StepKind
+	if s.Set != nil {
+		kinds = append(kinds, KindSet)
 	}
-	return true
+	if s.If != nil {
+		kinds = append(kinds, KindIf)
+	}
+	if s.For != "" {
+		kinds = append(kinds, KindFor)
+	}
+	if s.While != nil {
+		kinds = append(kinds, KindWhile)
+	}
+	if s.Break {
+		kinds = append(kinds, KindBreak)
+	}
+	if s.Call != "" {
+		kinds = append(kinds, KindCall)
+	}
+	if s.Op != "" {
+		kinds = append(kinds, KindOp)
+	}
+	if s.Return != nil {
+		kinds = append(kinds, KindReturn)
+	}
+	if s.Fail != nil {
+		kinds = append(kinds, KindFail)
+	}
+	if len(kinds) != 1 {
+		return ""
+	}
+	return kinds[0]
 }
 
-// Blocks はステップの中のステップの並び。
-func Blocks(s Step) [][]Step {
-	switch s := s.(type) {
-	case *IfStep:
-		if s.Else != nil {
-			return [][]Step{s.Then.Steps, s.Else.Steps}
-		}
-		return [][]Step{s.Then.Steps}
-	case *ForeachStep:
-		return [][]Step{s.Steps}
-	case *WhileStep:
-		return [][]Step{s.Steps}
-	case *TryStep:
-		return [][]Step{s.Steps}
+// Blocks は手順が持つ入れ子の手順の列を、名前つきで返す。
+func (s *Step) Blocks() []Block {
+	switch s.Kind() {
+	case KindIf:
+		return []Block{{Owner: s.ID, Name: "then", Steps: s.Then}, {Owner: s.ID, Name: "else", Steps: s.Else}}
+	case KindFor, KindWhile:
+		return []Block{{Owner: s.ID, Name: "do", Steps: s.Do}}
 	}
 	return nil
 }
 
-// Walk はブロックの中も含めたすべてのステップを順に f に渡す。
-func Walk(steps []Step, f func(Step)) {
-	for _, s := range steps {
-		f(s)
-		for _, b := range Blocks(s) {
-			Walk(b, f)
+// Block は手順の列。Ref で一意に指せる。
+type Block struct {
+	Owner string // 持ち主の手順の id。本体なら空、関数なら "fn:名前"
+	Name  string
+	Steps []*Step
+}
+
+func (b Block) Ref() string {
+	if b.Name == "" {
+		return b.Owner
+	}
+	return b.Owner + "/" + b.Name
+}
+
+// MainRef は本体の手順の列を指す。
+const MainRef = "main"
+
+// FuncRef は関数の手順の列を指す。
+func FuncRef(name string) string { return "fn:" + name }
+
+// Parse は JSON をシナリオとして読む。知らないキーは誤りにする。
+func Parse(data []byte) (*Scenario, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	dec.UseNumber()
+	var s Scenario
+	if err := dec.Decode(&s); err != nil {
+		return nil, fmt.Errorf("シナリオの JSON を読めません: %w", err)
+	}
+	if dec.More() {
+		return nil, fmt.Errorf("シナリオの JSON の後ろに余計なものがあります")
+	}
+	normalizeNumbers(&s)
+	return &s, nil
+}
+
+// normalizeNumbers は args の json.Number を float64 にそろえる。
+func normalizeNumbers(s *Scenario) {
+	s.Walk(func(st *Step, _ Block) {
+		for k, v := range st.Args {
+			st.Args[k] = normalizeValue(v)
+		}
+	})
+}
+
+func normalizeValue(v any) any {
+	switch v := v.(type) {
+	case json.Number:
+		f, _ := v.Float64()
+		return f
+	case []any:
+		for i := range v {
+			v[i] = normalizeValue(v[i])
+		}
+	case map[string]any:
+		for k := range v {
+			v[k] = normalizeValue(v[k])
 		}
 	}
+	return v
 }
 
-// Procedures はシナリオ本体と関数を返す。関数は名前の順。
-func (s *Scenario) Procedures() []*Procedure {
-	out := []*Procedure{&s.Procedure}
-	for _, name := range slices.Sorted(maps.Keys(s.Functions)) {
-		out = append(out, s.Functions[name])
+// Walk はすべての手順を、それを含む手順の列とともに深さ優先でたどる。
+func (s *Scenario) Walk(fn func(*Step, Block)) {
+	var walk func(Block)
+	walk = func(b Block) {
+		for _, st := range b.Steps {
+			fn(st, b)
+			for _, inner := range st.Blocks() {
+				walk(inner)
+			}
+		}
 	}
-	return out
+	walk(Block{Owner: MainRef, Steps: s.Steps})
+	for _, name := range sortedKeys(s.Functions) {
+		walk(Block{Owner: FuncRef(name), Steps: s.Functions[name].Steps})
+	}
 }
 
-// ParamSchema は引数の JSON Schema のコンパイル済みのもの。
-func (p *Procedure) ParamSchema(name string) *schema.Schema { return p.schemas[name] }
+// Blocks は、すべての手順の列を Ref で引ける形にする。
+func (s *Scenario) Blocks() map[string]Block {
+	m := map[string]Block{MainRef: {Owner: MainRef, Steps: s.Steps}}
+	for name, f := range s.Functions {
+		m[FuncRef(name)] = Block{Owner: FuncRef(name), Steps: f.Steps}
+	}
+	s.Walk(func(st *Step, _ Block) {
+		for _, b := range st.Blocks() {
+			m[b.Ref()] = b
+		}
+	})
+	return m
+}
+
+// StepByID は id で手順を引く。
+func (s *Scenario) StepByID(id string) *Step {
+	var found *Step
+	s.Walk(func(st *Step, _ Block) {
+		if st.ID == id {
+			found = st
+		}
+	})
+	return found
+}
+
+var identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// ValidIdent は変数名・関数名・手順の id に使える名前かを返す。
+func ValidIdent(s string) bool { return identRe.MatchString(s) }
+
+// JSON はシナリオを整形した JSON にする。
+func (s *Scenario) JSON() []byte {
+	b, _ := json.MarshalIndent(s, "", "  ")
+	return b
+}
