@@ -76,21 +76,20 @@ export function installMock(initial: { setupNeeded?: boolean } = {}) {
     DeleteSecret: (origin: string, name: string) => { s.secrets = s.secrets.filter((x: Any) => !(x.origin === origin && x.name === name)); emit("settings"); },
     Tasks: () => s.tasks,
     Task: (id: string) => { const t = s.tasks.find((x: Any) => x.id === id); if (!t) throw new Error("見つかりません"); return t; },
-    Check: (sc: string) => {
-      const v = JSON.parse(sc);
+    Check: (v: Any) => {
       const errors: Any[] = [];
       const walk = (steps: Any[]) => steps?.forEach((st) => { if (st.op === "nope") errors.push({ step: st.id, message: "操作 nope はありません" }); walk(st.then); walk(st.else); walk(st.do); });
       walk(v.steps);
       return { ...report(), errors };
     },
-    SaveTask: (id: string, title: string, description: string, sc: string, triggers: Any[], browserVisible: boolean) => {
-      s.calls.push(["SaveTask", id, title, sc]);
-      const chk = andy.Check(sc) as Any;
+    SaveTask: (id: string, { title, description, scenario, triggers, browserVisible }: Any) => {
+      s.calls.push(["SaveTask", id, title, JSON.stringify(scenario)]);
+      const chk = andy.Check(scenario) as Any;
       if (chk.errors.length) return { problems: chk };
       let t = s.tasks.find((x: Any) => x.id === id);
       if (!t) { t = { id: "t" + (s.tasks.length + 1), enabled: true, running: 0, waiting: [], activeVersion: 0, createdAt: now() }; s.tasks.push(t); }
       Object.assign(t, { title, description, browserVisible, activeVersion: t.activeVersion + 1,
-        active: { version: t.activeVersion + 1, scenario: JSON.parse(sc), triggers, report: report(), author: "human", status: "active" } });
+        active: { version: t.activeVersion + 1, scenario, triggers, report: report(), author: "human", status: "active" } });
       emit("tasks");
       return { task: t };
     },

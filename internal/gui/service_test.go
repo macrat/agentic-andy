@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,11 +29,11 @@ func TestService(t *testing.T) {
 	if !st.SetupNeeded {
 		t.Fatal("LLM を選ぶ前は初回セットアップを出す")
 	}
-	res, err := s.SaveTask("", "x", "", `{"steps": [{"id": "a", "op": "nope"}]}`, nil, false)
+	res, err := s.SaveTask("", app.TaskSpec{Title: "x", Scenario: json.RawMessage(`{"steps": [{"id": "a", "op": "nope"}]}`)})
 	if err != nil || res.Problems == nil || !strings.Contains(res.Problems.Errors[0].Message, "nope") {
 		t.Fatalf("誤りを返さない: %+v %v", res, err)
 	}
-	res, err = s.SaveTask("", "x", "", `{"steps": []}`, nil, false)
+	res, err = s.SaveTask("", app.TaskSpec{Title: "x", Scenario: json.RawMessage(`{"steps": []}`)})
 	if err != nil || res.Task.ActiveVersion != 1 {
 		t.Fatalf("人が作ったタスクがすぐ有効にならない: %+v %v", res, err)
 	}

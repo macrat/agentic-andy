@@ -1,6 +1,6 @@
 // タスクの一覧と詳細。詳細ではシナリオをフローで示し、その場で編集できる。
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { api, errorText, useLive, type Report, type Scenario, type TaskView, type Trigger } from "./api";
+import { api, errorText, useLive, type Report, type Scenario, type TaskSpec, type TaskView, type Trigger } from "./api";
 import { DataFlow } from "./DataFlow";
 import { errorMarks, Flow } from "./Flow";
 import { authorLabel, StatusIcon, statusLabel, timeText, triggerKind, triggerText } from "./labels";
@@ -66,7 +66,7 @@ export function TaskDetail({ id }: { id: string }) {
   // 編集中は、保存する前に誤りを示す。
   useEffect(() => {
     if (!draft) return;
-    const t = setTimeout(() => api.check(JSON.stringify(draft.scenario), draft.triggers).then(setProblems, () => {}), 300);
+    const t = setTimeout(() => api.check(draft.scenario, draft.triggers).then(setProblems, () => {}), 300);
     return () => clearTimeout(t);
   }, [draft?.scenario, draft?.triggers]);
 
@@ -80,7 +80,7 @@ export function TaskDetail({ id }: { id: string }) {
   const save = async () => {
     setError(undefined);
     try {
-      const res = await api.saveTask(isNew ? "" : id, shown.title, shown.description, JSON.stringify(shown.scenario), shown.triggers, shown.browserVisible);
+      const res = await api.saveTask(isNew ? "" : id, shown);
       if (res.problems) { setProblems(res.problems); setError("シナリオに誤りがあるので保存できません。"); return; }
       setDraft(undefined);
       if (isNew && res.task) navigate(`/tasks/${res.task.id}`);
@@ -159,7 +159,7 @@ export function TaskDetail({ id }: { id: string }) {
   );
 }
 
-type Draft = { title: string; description: string; scenario: Scenario; triggers: Trigger[]; browserVisible: boolean };
+type Draft = TaskSpec;
 
 function newDraft(): Draft {
   return { title: "", description: "", scenario: emptyScenario, triggers: [], browserVisible: false };

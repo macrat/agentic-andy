@@ -12,6 +12,7 @@ export type Report = {
   limits: { step: string; op: string; max: number; per: string }[] | null;
   output: string | null;
 };
+export type TaskSpec = { title: string; description: string; scenario: Scenario; triggers: Trigger[]; browserVisible: boolean };
 export type Trigger = { type: "schedule" | "folder"; cron?: string; folder?: string };
 export type Task = {
   id: string; title: string; description: string; enabled: boolean; browserVisible: boolean;
@@ -86,9 +87,8 @@ export const api = {
   deleteSecret: (origin: string, name: string) => call<void>("DeleteSecret", origin, name),
   tasks: () => call<TaskView[]>("Tasks"),
   task: (id: string) => call<TaskView>("Task", id),
-  check: (scenario: string, triggers: Trigger[]) => call<Report>("Check", scenario, triggers),
-  saveTask: (id: string, title: string, description: string, scenario: string, triggers: Trigger[], browserVisible: boolean) =>
-    call<SaveTaskResult>("SaveTask", id, title, description, scenario, triggers, browserVisible),
+  check: (scenario: Scenario, triggers: Trigger[]) => call<Report>("Check", scenario, triggers),
+  saveTask: (id: string, spec: TaskSpec) => call<SaveTaskResult>("SaveTask", id, spec),
   setEnabled: (id: string, enabled: boolean) => call<void>("SetEnabled", id, enabled),
   deleteTask: (id: string) => call<void>("DeleteTask", id),
   runTask: (id: string) => call<Run>("RunTask", id),

@@ -23,21 +23,13 @@ var (
 			"type":   map[string]any{"type": "string", "enum": []any{TriggerSchedule, TriggerFolder}},
 			"cron":   map[string]any{"type": "string", "description": "schedule の時刻(分 時 日 月 曜日、ローカル時刻)"},
 			"folder": map[string]any{"type": "string", "description": "folder の監視するフォルダの絶対パス"}}}},
-		"browser_visible": map[string]any{"type": "boolean", "description": "ブラウザの画面を出すか(既定は出さない)"},
+		"browserVisible": map[string]any{"type": "boolean", "description": "ブラウザの画面を出すか(既定は出さない)"},
 	}
 )
 
 type taskArgs struct {
-	ID             string          `json:"id"`
-	Title          string          `json:"title"`
-	Description    string          `json:"description"`
-	Scenario       json.RawMessage `json:"scenario"`
-	Triggers       []Trigger       `json:"triggers"`
-	BrowserVisible bool            `json:"browser_visible"`
-}
-
-func (t taskArgs) spec() TaskSpec {
-	return TaskSpec{Title: t.Title, Description: t.Description, Scenario: t.Scenario, Triggers: t.Triggers, BrowserVisible: t.BrowserVisible}
+	ID string `json:"id"`
+	TaskSpec
 }
 
 func withID(props map[string]any) map[string]any {
@@ -110,7 +102,7 @@ func (a *App) tools(r role) []*agent.Tool {
 				if err != nil {
 					return "", err
 				}
-				res, err := a.SaveTask(AuthorAI, "", args.spec())
+				res, err := a.SaveTask(AuthorAI, "", args.TaskSpec)
 				if err != nil {
 					return "", err
 				}
@@ -123,7 +115,7 @@ func (a *App) tools(r role) []*agent.Tool {
 				if err != nil {
 					return "", err
 				}
-				res, err := a.SaveTask(AuthorAI, args.ID, args.spec())
+				res, err := a.SaveTask(AuthorAI, args.ID, args.TaskSpec)
 				if err != nil {
 					return "", err
 				}

@@ -85,8 +85,8 @@ func (s *Service) Tasks() ([]*app.TaskView, error)       { return s.a.TaskViews(
 func (s *Service) Task(id string) (*app.TaskView, error) { return s.a.TaskView(id) }
 
 // Check はシナリオを確かめる(編集中に誤りを示すため)。
-func (s *Service) Check(scenarioJSON string, triggers []app.Trigger) *scenario.Report {
-	_, r := s.a.Check(json.RawMessage(scenarioJSON), triggers)
+func (s *Service) Check(scen json.RawMessage, triggers []app.Trigger) *scenario.Report {
+	_, r := s.a.Check(scen, triggers)
 	return r
 }
 
@@ -97,9 +97,8 @@ type SaveTaskResult struct {
 }
 
 // SaveTask は人が編集したタスクを保存する(id が空なら作る)。人の編集は承認を待たない。
-func (s *Service) SaveTask(id string, title, description, scenarioJSON string, triggers []app.Trigger, browserVisible bool) (*SaveTaskResult, error) {
-	res, err := s.a.SaveTask(app.AuthorHuman, id, app.TaskSpec{Title: title, Description: description,
-		Scenario: json.RawMessage(scenarioJSON), Triggers: triggers, BrowserVisible: browserVisible})
+func (s *Service) SaveTask(id string, spec app.TaskSpec) (*SaveTaskResult, error) {
+	res, err := s.a.SaveTask(app.AuthorHuman, id, spec)
 	var pe *app.ProblemsError
 	if errors.As(err, &pe) {
 		return &SaveTaskResult{Problems: pe.Report}, nil
