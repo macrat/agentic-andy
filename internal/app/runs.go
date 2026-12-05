@@ -374,12 +374,21 @@ func (a *App) DecideFailure(runID, decision string) error {
 	}
 	switch decision {
 	case FailureFix:
+		t, err := a.db.Task(run.TaskID)
+		if err != nil {
+			return err
+		}
 		run.Decision = FailureFix
 		if err := a.db.UpdateRun(run); err != nil {
 			return err
 		}
 		a.bus.Publish(TopicChat, nil)
 		a.bus.Publish(TopicRuns, runID)
+		// 失敗のあとにタスクがもう直っていれば(調査セッションや人が直したとき)、そのバージョンですぐ続ける。
+		if t.ActiveVersion != run.Version {
+			a.coord.note(fmt.Sprintf("利用者が実行 %s の失敗に「修正」を選び、タスク「%s」はすでに直っていたので、バージョン %d で続けました。", runID, t.Title, t.ActiveVersion))
+			return a.Resume(runID)
+		}
 		a.coord.wake(fixRequest(run))
 		return nil
 	case FailureSkip:

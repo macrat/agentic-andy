@@ -536,3 +536,30 @@ func TestOneShotApprovalWithEditedScenario(t *testing.T) {
 		t.Fatalf("常に承認した相手: %v", always)
 	}
 }
+
+// 「修正」を選んだときにタスクがもう直っていれば、そのバージョンですぐ続ける。
+func TestFixResumesAtOnceIfAlreadyFixed(t *testing.T) {
+	a, e := openApp(t)
+	e.llm.Push(fakeai.Reply{Text: "調べました"})
+	e.llm.Push(fakeai.Reply{Text: `{"cause": "式の誤り", "confidence": "高", "fix": "fail を消す"}`})
+	e.llm.Push(fakeai.Reply{Text: "直しますか?"})
+	res, err := a.SaveTask(AuthorHuman, "", spec(`[{"id": "b", "fail": "\"だめ\""}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, _ := a.StartTask(res.Task.ID, RunTrigger{Type: TriggerManual}, "")
+	waitRun(t, a, run.ID, store.RunFailed)
+	if _, err := a.SaveTask(AuthorAI, res.Task.ID, spec(`[{"id": "b", "set": {"x": "1"}}]`)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "失敗カードが出ない", func() bool {
+		msgs, _ := a.db.Chat(0, 10)
+		return len(msgs) > 0 && msgs[len(msgs)-1].CardKind == "failure"
+	})
+	if err := a.DecideFailure(run.ID, FailureFix); err != nil {
+		t.Fatal(err)
+	}
+	if r := waitRun(t, a, run.ID, store.RunSucceeded); r.Version != 2 {
+		t.Fatalf("直したバージョンで続いていない: %d", r.Version)
+	}
+}
