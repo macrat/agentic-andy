@@ -78,7 +78,7 @@ var chat = &engine.Op{
 			if s, ok := c.Lit("schema").(map[string]any); ok {
 				out = FromSchema(s)
 			}
-			allow, ok := stringList(c.Lit("tools"))
+			allow, ok := engine.StringList(c.Lit("tools"))
 			if c.IsLit("tools") && !ok {
 				c.Errorf("tools は送り先の文字列の配列にしてください")
 			}
@@ -105,22 +105,6 @@ var chat = &engine.Op{
 	Run:   runChat,
 }
 
-func stringList(v any) ([]string, bool) {
-	list, ok := v.([]any)
-	if !ok {
-		return nil, v == nil
-	}
-	out := make([]string, 0, len(list))
-	for _, x := range list {
-		s, ok := x.(string)
-		if !ok {
-			return nil, false
-		}
-		out = append(out, s)
-	}
-	return out, true
-}
-
 func runChat(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
 	ref, _ := engine.ArgString(args, "model")
 	conn, model, err := SplitModel(ref)
@@ -139,13 +123,13 @@ func runChat(ctx context.Context, c *engine.Call, args map[string]any) (any, err
 	if err != nil {
 		return nil, err
 	}
-	paths, _ := stringList(args["images"])
+	paths, _ := engine.StringList(args["images"])
 	images, err := readImages(c, paths)
 	if err != nil {
 		return nil, err
 	}
 	schema, _ := args["schema"].(map[string]any)
-	allow, _ := stringList(args["tools"])
+	allow, _ := engine.StringList(args["tools"])
 	history := []llm.Message{{Role: "user", Text: prompt, Images: images}}
 	c.Sent(DestLLM(conn), "LLM("+model+")に問い合わせました")
 
@@ -345,7 +329,7 @@ func runJev(ctx context.Context, c *engine.Call, args map[string]any) (any, erro
 		model = "jev-latest"
 	}
 	body := map[string]any{"model": model, "state": args["state"], "questions": args["questions"]}
-	paths, _ := stringList(args["images"])
+	paths, _ := engine.StringList(args["images"])
 	images, err := readImages(c, paths)
 	if err != nil {
 		return nil, err

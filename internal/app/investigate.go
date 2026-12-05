@@ -41,10 +41,7 @@ func (a *App) investigate(ctx context.Context, runID string) {
 	if err := a.DB.SetInvestigation(runID, res); err != nil {
 		a.log.Error("調査の結果を保存できません", "run", runID, "err", err)
 	}
-	title := run.TaskID
-	if t, err := a.DB.Task(run.TaskID); err == nil {
-		title = t.Title
-	}
+	title := a.taskTitle(run.TaskID)
 	if err := a.postCard(fmt.Sprintf("タスク「%s」の実行が失敗しました。", title), "failure", runID); err != nil {
 		a.log.Error("失敗カードを出せません", "run", runID, "err", err)
 	}

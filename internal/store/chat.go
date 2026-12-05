@@ -61,17 +61,14 @@ func (d *DB) DecideApproval(id, status string) (bool, error) {
 }
 
 // SupersedeApprovals は、タスクの同じ種類の承認待ちを取り下げる(新しいものに置き換わるとき)。
-func (d *DB) SupersedeApprovals(taskID, kind string) ([]string, error) {
-	ids, err := queryStrings(d.db, `SELECT id FROM approvals WHERE task_id = ? AND kind = ? AND status = ?`, taskID, kind, ApprovalPending)
+// 取り下げた数を返す。
+func (d *DB) SupersedeApprovals(taskID, kind string) (int64, error) {
+	res, err := d.db.Exec(`UPDATE approvals SET status = ?, decided_at = ? WHERE task_id = ? AND kind = ? AND status = ?`,
+		ApprovalRejected, now(), taskID, kind, ApprovalPending)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	for _, id := range ids {
-		if _, err := d.DecideApproval(id, ApprovalRejected); err != nil {
-			return nil, err
-		}
-	}
-	return ids, nil
+	return res.RowsAffected()
 }
 
 // ChatMessage はチャットの 1 つの発言かカード。

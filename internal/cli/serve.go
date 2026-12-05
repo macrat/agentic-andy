@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	goio "io"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -18,26 +19,17 @@ func serve(ctx context.Context, a *app.App, io IO) error {
 		return err
 	}
 	s := NewMCPServer(a)
-	err := s.Run(ctx, &mcp.IOTransport{Reader: nopCloser{io.In}, Writer: nopWriteCloser{io.Out}})
+	err := s.Run(ctx, &mcp.IOTransport{Reader: goio.NopCloser(io.In), Writer: nopWriteCloser{io.Out}})
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}
 	return err
 }
 
-type nopCloser struct {
-	r interface{ Read([]byte) (int, error) }
-}
+// nopWriteCloser は、MCP の接続が閉じても標準出力を閉じない。
+type nopWriteCloser struct{ goio.Writer }
 
-func (n nopCloser) Read(b []byte) (int, error) { return n.r.Read(b) }
-func (nopCloser) Close() error                 { return nil }
-
-type nopWriteCloser struct {
-	w interface{ Write([]byte) (int, error) }
-}
-
-func (n nopWriteCloser) Write(b []byte) (int, error) { return n.w.Write(b) }
-func (nopWriteCloser) Close() error                  { return nil }
+func (nopWriteCloser) Close() error { return nil }
 
 type idArg struct {
 	ID string `json:"id" jsonschema:"タスクの ID"`

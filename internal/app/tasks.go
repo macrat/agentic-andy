@@ -386,3 +386,11 @@ func (a *App) ImportFile(path string) (*SaveResult, error) {
 	}
 	return a.Import(b)
 }
+
+// taskTitle はタスクのタイトル。読めなければ ID。
+func (a *App) taskTitle(id string) string {
+	if t, err := a.DB.Task(id); err == nil {
+		return t.Title
+	}
+	return id
+}

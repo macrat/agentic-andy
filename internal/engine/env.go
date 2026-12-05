@@ -205,3 +205,20 @@ func ArgNumber(args map[string]any, name string, def float64) (float64, error) {
 	}
 	return f, nil
 }
+
+// StringList は文字列の配列を読む。nil なら空で ok。
+func StringList(v any) ([]string, bool) {
+	list, ok := v.([]any)
+	if !ok {
+		return nil, v == nil
+	}
+	out := make([]string, 0, len(list))
+	for _, x := range list {
+		s, ok := x.(string)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, s)
+	}
+	return out, true
+}

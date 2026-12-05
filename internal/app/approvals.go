@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/macrat/agentic-andy/internal/scenario"
@@ -30,10 +31,7 @@ func (a *App) requestApproval(kind, taskID string, version int, payload any) (st
 	if err := a.DB.CreateApproval(ap); err != nil {
 		return "", err
 	}
-	title := ""
-	if t, err := a.DB.Task(taskID); err == nil {
-		title = t.Title
-	}
+	title := a.taskTitle(taskID)
 	var text string
 	switch kind {
 	case store.ApprovalTask:
@@ -53,8 +51,8 @@ func (a *App) requestApproval(kind, taskID string, version int, payload any) (st
 
 // supersede は、新しいバージョンで意味を失った承認待ちを取り下げる。
 func (a *App) supersede(taskID, kind string) error {
-	ids, err := a.DB.SupersedeApprovals(taskID, kind)
-	for range ids {
+	n, err := a.DB.SupersedeApprovals(taskID, kind)
+	if n > 0 {
 		a.Bus.Publish(TopicChat, nil)
 	}
 	return err
@@ -132,10 +130,7 @@ func (a *App) Decide(id, decision string) error {
 		return errors.New("この承認はすでに決まっているか、取り下げられています")
 	}
 	defer a.Bus.Publish(TopicChat, nil)
-	title := ap.TaskID
-	if t, err := a.DB.Task(ap.TaskID); err == nil {
-		title = t.Title
-	}
+	title := a.taskTitle(ap.TaskID)
 	if !approved {
 		if ap.Kind == store.ApprovalTask {
 			if err := a.DB.Reject(ap.TaskID, ap.Version); err != nil {
@@ -203,10 +198,5 @@ func endpoints(r *scenario.Report) []string {
 	for _, s := range r.Secrets {
 		set[s.Origin] = true
 	}
-	out := make([]string, 0, len(set))
-	for k := range set {
-		out = append(out, k)
-	}
-	slices.Sort(out)
-	return out
+	return slices.Sorted(maps.Keys(set))
 }

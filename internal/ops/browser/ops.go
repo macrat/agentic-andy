@@ -70,7 +70,7 @@ var open = &engine.Op{
 		Args: []ArgSpec{{Name: "url", Type: TString, Required: true},
 			{Name: "origins", Type: TArray(TString), Literal: true}},
 		Analyze: func(c *OpCheck) *Type {
-			origins, ok := originsArg(c.Lit("origins"))
+			origins, ok := engine.StringList(c.Lit("origins"))
 			if c.IsLit("origins") && !ok {
 				c.Errorf("origins はオリジンの文字列の配列にしてください")
 				return pageInfo
@@ -112,7 +112,7 @@ var open = &engine.Op{
 		if err != nil {
 			return nil, err
 		}
-		origins, _ := originsArg(args["origins"])
+		origins, _ := engine.StringList(args["origins"])
 		if origins == nil {
 			origins = []string{o}
 		}
@@ -141,22 +141,6 @@ func info(ctx context.Context, s *session) (any, error) {
 		return nil, err
 	}
 	return map[string]any{"url": loc, "title": title}, nil
-}
-
-func originsArg(v any) ([]string, bool) {
-	list, ok := v.([]any)
-	if !ok {
-		return nil, v == nil
-	}
-	out := make([]string, 0, len(list))
-	for _, x := range list {
-		s, ok := x.(string)
-		if !ok {
-			return nil, false
-		}
-		out = append(out, s)
-	}
-	return out, true
 }
 
 var click = &engine.Op{
