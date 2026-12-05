@@ -1,355 +1,223 @@
-import { VscodeButton, VscodeTextarea } from "@vscode-elements/react-elements";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { memo, useEffect, useRef, useState } from "react";
-import Markdown from "react-markdown";
-import { Link } from "wouter";
-import {
-  api,
-  artifactUrl,
-  base64,
-  type ChatMessage,
-  pretty,
-  type Ref,
-  type Secret,
-} from "./api.ts";
-import { Artifacts } from "./Artifacts.tsx";
-import { Approval } from "./Review.tsx";
-import { SecretForm } from "./Settings.tsx";
-import {
-  runIcon,
-  runLabel,
-  useRun,
-  useSecrets,
-  useSetEnabled,
-  useSkip,
-  useTask,
-  when,
-} from "./queries.ts";
-import { EnabledToggle, Failure, Icon, RunLink } from "./ui.tsx";
+// コーディネーターとのチャット。依頼・承認・秘密情報の入力・失敗の報告が流れる。カードは表示するたびに最新の状態を出す。
+import { marked } from "marked";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { api, errorText, useAction, useLive, useRun, type Attachment, type ChatMessage } from "./api";
+import { DataFlow } from "./DataFlow";
+import { Flow } from "./Flow";
+import { Investigation, sentEvents, timeText, statusLabel } from "./labels";
+import { navigate } from "./route";
 
-/** コーディネーターに話す。返ってきた会話で ["chat"] を置き換え、作ったり変えたりしたタスクを読み直す。 */
-function useSend() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: async (
-      { files = [], ...message }: { text: string; refs?: Ref[]; files?: File[] },
-    ) =>
-      api<ChatMessage[]>("/chat", "POST", {
-        ...message,
-        files: await Promise.all(
-          files.map(async (f) => ({ name: f.name, content: await base64(f) })),
-        ),
-      }),
-    onSuccess: (messages) => {
-      client.setQueryData(["chat"], messages);
-      // コーディネーターがタスクを作ったり変えたりしたかもしれない
-      client.invalidateQueries({ queryKey: ["tasks"] });
-    },
-  });
+// 発言の Markdown を HTML にする。HTML は書かれていても文字として出す。
+const md = new marked.Renderer();
+md.html = ({ text }) => text.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]!);
+md.link = ({ href, text }) => `<span class="link-text" title="${href.replace(/"/g, "&quot;")}">${text}</span>`;
+function markdown(text: string) {
+  return { __html: marked.parse(text, { renderer: md, async: false }) as string };
 }
 
-/** タスク。承認を待つ下書きがあれば、その場で承認できる。 */
-function TaskCard({ name }: { name: string }) {
-  const { data: task, error } = useTask(name);
-  if (error) return <Failure error={error} />;
-  if (!task) return null;
-  if (task.draft) return <Approval task={{ ...task, draft: task.draft }} />;
+export function Chat({ msgs, thinking, compact }: { msgs?: ChatMessage[]; thinking: boolean; compact?: boolean }) {
+  const end = useRef<HTMLDivElement>(null);
+  useEffect(() => end.current?.scrollIntoView({ block: "end" }), [msgs?.length, thinking]);
   return (
-    <div className="card-row">
-      <Icon name="checklist" />
-      <Link href={`/tasks/${name}`}>{name}</Link>
-      {task.next && <span className="detail">次回 {when(task.next)}</span>}
-      {task.last && <RunLink run={task.last} />}
-      <EnabledToggle task={task} />
-    </div>
-  );
-}
-
-/** 実行の結果。失敗なら、直してもらうか、今回は見送るか、タスクを止めるかを選べる。 */
-function RunCard({ id }: { id: string }) {
-  const { data: run, error } = useRun(id);
-  const send = useSend();
-  const skip = useSkip(id);
-  const stop = useSetEnabled(run?.task ?? "");
-  if (error) return <Failure error={error} />;
-  if (!run) return null;
-  return (
-    <>
-      <div className="card-row">
-        <Icon name={runIcon(run)} />
-        <strong>{run.task}</strong>
-        <span className="detail">
-          {runLabel(run)} · {when(run.createdAt)}
-        </span>
-        <Link href={`/runs/${id}`}>詳しく見る</Link>
-      </div>
-      {run.state === "done" && <pre className="output">{pretty(run.output)}</pre>}
-      {run.artifacts.length > 0 && <Artifacts artifacts={run.artifacts} />}
-      {run.error && <p className="error">{run.error.message}</p>}
-      {run.state === "failed" && (
-        <>
-          <div className="buttons">
-            <VscodeButton
-              disabled={send.isPending}
-              onClick={() =>
-                send.mutate({
-                  text: "この失敗を直してください。",
-                  refs: [{ kind: "run", id }],
-                })}
-            >
-              直してもらう
-            </VscodeButton>
-            <VscodeButton secondary disabled={skip.isPending} onClick={() => skip.mutate()}>
-              今回は見送る
-            </VscodeButton>
-            <VscodeButton secondary disabled={stop.isPending} onClick={() => stop.mutate(false)}>
-              タスクを止める
-            </VscodeButton>
+    <div class={`chat${compact ? " compact" : ""}`}>
+      <div class="chat-log">
+        {msgs?.length === 0 && (
+          <div class="chat-empty">
+            <i class="codicon codicon-hubot" />
+            <p>やりたいことを書いてください。シナリオを作ってタスクとして登録します。</p>
           </div>
-          <Failure error={send.error ?? skip.error ?? stop.error} />
-        </>
-      )}
-    </>
+        )}
+        {msgs?.map((m) => <Message key={m.id} m={m} />)}
+        {thinking && <div class="msg coordinator thinking"><i class="codicon codicon-loading codicon-modifier-spin" /> 考えています…</div>}
+        <div ref={end} />
+      </div>
+      <Composer />
+    </div>
   );
 }
 
-/** コーディネーターが頼んだ、タスクを消すかの確認。消すのは人だけで、消すと自動の起動も止まる。 */
-function DeletionCard({ name }: { name: string }) {
-  const client = useQueryClient();
-  const { data: task, error } = useTask(name);
-  const [declined, setDeclined] = useState(false);
-  const remove = useMutation({
-    mutationFn: () => api(`/tasks/${name}`, "DELETE"),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["tasks"] }),
-  });
-  if (remove.isSuccess || (error && !task)) {
-    return (
-      <div className="card-row">
-        <Icon name="trash" />
-        タスク {name} はありません(消しました)。
-      </div>
-    );
-  }
-  if (!task) return null;
-  if (declined) {
-    return (
-      <div className="card-row">
-        <Icon name="circle-slash" />
-        タスク {name} は消さずに残しました。
-      </div>
-    );
-  }
+function Message({ m }: { m: ChatMessage }) {
   return (
-    <section className="approval" aria-label={`${name} を消すかの確認`}>
-      <h2>
-        <Icon name="trash" />
-        タスク {name} を消しますか
-      </h2>
-      <p className="description">
-        自動の起動も止まります。動いている実行と、これまでの実行の記録は残ります。
-      </p>
-      <div className="buttons">
-        <VscodeButton disabled={remove.isPending} onClick={() => remove.mutate()}>
-          消す
-        </VscodeButton>
-        <VscodeButton secondary disabled={remove.isPending} onClick={() => setDeclined(true)}>
-          やめる
-        </VscodeButton>
-      </div>
-      <Failure error={remove.error} />
-    </section>
+    <div class={`msg ${m.role}`}>
+      {m.cardKind ? <Card m={m} /> : <div class="msg-text" dangerouslySetInnerHTML={markdown(m.text)} />}
+      {m.attachments?.map((a) => (
+        <button class="attachment" title="保存" onClick={() => api.saveArtifact(a)}>
+          <i class="codicon codicon-file" /> {a.split("/").pop()}
+        </button>
+      ))}
+      <div class="msg-time">{timeText(m.at)}</div>
+    </div>
   );
 }
 
-/** サーバーが秘密情報を置くときと同じ形のオリジン(ホストは小文字、パスなし)。 */
-function originOf(raw: string) {
-  try {
-    return new URL(raw).origin;
-  } catch {
-    return raw;
+function Card({ m }: { m: ChatMessage }) {
+  switch (m.cardKind) {
+    case "approval": return <ApprovalCard id={m.cardRef!} text={m.text} />;
+    case "secret": return <SecretCard id={m.cardRef!} text={m.text} />;
+    case "failure": return <FailureCard runId={m.cardRef!} text={m.text} />;
   }
+  return null;
 }
 
-/** コーディネーターが頼んだ秘密情報の入力。値はキーチェーンへ直接置き、会話には残らない。 */
-function SecretCard(secret: Secret) {
-  const { data: secrets } = useSecrets();
-  const registered = secrets?.some((s) =>
-    s.origin === originOf(secret.origin) && s.name === secret.name
-  );
-  if (registered) {
-    return (
-      <div className="card-row">
-        <Icon name="pass" />
-        {secret.origin} の {secret.name} は登録済みです。
-      </div>
-    );
-  }
-  return <SecretForm fixed={secret} />;
-}
+const decided: Record<string, string> = { approved: "承認しました", rejected: "キャンセルしました" };
 
-/** 発言が指すもの。写しではなく、開くたびに今の状態を読む。 */
-function Card({ target }: { target: Ref }) {
+function ApprovalCard({ id, text }: { id: string; text: string }) {
+  const [live, setLive] = useState(true);
+  // 決まった承認はもう変わらないので、読み直さない。
+  const [ap] = useLive(() => api.approval(id), live ? ["chat", "tasks"] : [], [id]);
+  useEffect(() => { if (ap && ap.status !== "pending") setLive(false); }, [ap?.status]);
+  const [error, busy, act] = useAction();
+  const [showFlow, setShowFlow] = useState(false);
+  if (!ap) return <div class="card">{text}</div>;
+  const pending = ap.status === "pending";
+  const decide = (d: string) => act(() => api.decide(id, d));
+  const report = ap.oneShot?.report ?? ap.version?.report;
+  const scenario = ap.oneShot?.scenario ?? ap.version?.scenario;
   return (
-    <div className="card">
-      {target.kind === "task" && <TaskCard name={target.id} />}
-      {target.kind === "run" && <RunCard id={target.id} />}
-      {target.kind === "deletion" && <DeletionCard name={target.id} />}
-      {target.kind === "secret" && (
-        <SecretCard origin={target.origin} name={target.name} />
+    <div class={`card approval${pending ? "" : " done"}`}>
+      <div class="card-title"><i class="codicon codicon-shield" /> {text}</div>
+      {ap.task && (
+        <div class="card-task">
+          <a onClick={() => navigate(`/tasks/${ap.task!.id}`)}>{ap.task.title}</a>
+          {ap.task.description && <div class="muted">{ap.task.description}</div>}
+        </div>
       )}
+      {ap.oneShot?.purpose && <div class="card-task">目的: {ap.oneShot.purpose}</div>}
+      {ap.previous && ap.kind === "task" && <div class="muted">前のバージョンから変わったところを強調しています。</div>}
+      {report && (ap.kind === "task" || ap.kind === "oneshot") && (
+        <DataFlow report={report} previous={ap.kind === "task" ? ap.previous?.report : undefined} triggers={ap.version?.triggers} />
+      )}
+      {scenario && (
+        <div>
+          <button class="link" onClick={() => setShowFlow(!showFlow)}>
+            <i class={`codicon codicon-chevron-${showFlow ? "down" : "right"}`} /> シナリオのフロー
+          </button>
+          {showFlow && <Flow scenario={scenario} />}
+        </div>
+      )}
+      {pending ? (
+        <div class="row">
+          {ap.kind === "oneshot" ? (
+            <>
+              <button class="primary" disabled={busy} onClick={() => decide("once")}>一度だけ承認</button>
+              <button disabled={busy} onClick={() => decide("always")}>常に承認</button>
+              <button disabled={busy} onClick={() => decide("reject")}>拒否</button>
+            </>
+          ) : (
+            <>
+              <button class="primary" disabled={busy} onClick={() => decide("approve")}>承認</button>
+              <button disabled={busy} onClick={() => decide("cancel")}>キャンセル</button>
+            </>
+          )}
+          <span class="muted">直してほしいことは、下の欄に書いて送れます。</span>
+        </div>
+      ) : (
+        <div class="card-status">{decided[ap.status]}</div>
+      )}
+      {error && <div class="error-text">{error}</div>}
     </div>
   );
 }
 
-const speakers = {
-  user: { icon: "account", label: "あなた" },
-  assistant: { icon: "hubot", label: "コーディネーター" },
-};
-
-/** 打鍵のたびに会話全体の Markdown を描き直さないよう、発言ごとに覚えておく。 */
-const Message = memo((
-  { role, text, refs, files, focused }: ChatMessage & { focused?: boolean },
-) => (
-  <div className={`message ${role}${focused ? " focused" : ""}`}>
-    <div className="who">
-      <Icon name={speakers[role].icon} />
-      {speakers[role].label}
+function SecretCard({ id, text }: { id: string; text: string }) {
+  const [req] = useLive(() => api.secretRequest(id), ["settings"], [id]);
+  const [value, setValue] = useState("");
+  const [error, busy, act] = useAction();
+  return (
+    <div class={`card secret${req?.done ? " done" : ""}`}>
+      <div class="card-title"><i class="codicon codicon-key" /> {text}</div>
+      {req && <div class="muted">{req.reason}</div>}
+      {req && !req.done ? (
+        <form class="row" onSubmit={(e) => { e.preventDefault(); act(() => api.submitSecret(id, value).then(() => setValue(""))); }}>
+          <input type="password" autocomplete="off" value={value} placeholder={req.name}
+            onInput={(e) => setValue((e.target as HTMLInputElement).value)} />
+          <button class="primary" disabled={busy || !value}>保存</button>
+        </form>
+      ) : req && <div class="card-status">保存しました(値は表示しません)</div>}
+      {error && <div class="error-text">{error}</div>}
     </div>
-    <div className="text">
-      <Markdown>{text}</Markdown>
-      {files && files.length > 0 && (
-        <ul className="attachments" aria-label="添えたファイル">
-          {files.map((f) => (
-            <li key={f.run + f.name}>
-              <Icon name="file" />
-              <a href={artifactUrl(f.run, f.name)} target="_blank" rel="noreferrer">
-                {f.name}
-              </a>
-            </li>
-          ))}
-        </ul>
+  );
+}
+
+function FailureCard({ runId, text }: { runId: string; text: string }) {
+  const [run] = useRun(runId);
+  const [error, busy, act] = useAction();
+  if (!run) return <div class="card">{text}</div>;
+  const sent = sentEvents(run);
+  const open = run.awaitingDecision;
+  const inv = run.investigation;
+  const decision: Record<string, string> = { fix: "修正を頼みました", skip: "スキップしました", disable: "タスクを無効にしました" };
+  return (
+    <div class={`card failure${open ? "" : " done"}`}>
+      <div class="card-title"><i class="codicon codicon-error" /> {text}</div>
+      <div><a onClick={() => navigate(`/runs/${run.id}`)}>手順 {run.errorStep}</a> で止まりました: {run.error}</div>
+      {inv && <Investigation inv={inv} />}
+      {!inv && open && <div class="muted"><i class="codicon codicon-loading codicon-modifier-spin" /> 原因を調べています…</div>}
+      <div>
+        <b>すでに外へ送ったもの</b>
+        {sent.length === 0 ? <span class="muted"> なし</span> : (
+          <ul>{sent.map((e) => <li>{e.step}: {e.message}</li>)}</ul>
+        )}
+      </div>
+      {open ? (
+        <div class="row">
+          <button class="primary" disabled={busy} onClick={() => act(() => api.decideFailure(runId, "fix"))}>修正</button>
+          <button disabled={busy} onClick={() => act(() => api.decideFailure(runId, "skip"))}>スキップ</button>
+          <button disabled={busy} onClick={() => act(() => api.decideFailure(runId, "disable"))}>タスクを無効化</button>
+        </div>
+      ) : (
+        <div class="card-status">{decision[run.decision ?? ""] ?? statusLabel[run.status]}{run.status === "running" ? "(続きを実行しています)" : ""}</div>
       )}
+      {error && <div class="error-text">{error}</div>}
     </div>
-    {refs?.map((target, i) => <Card key={i} target={target} />)}
-  </div>
-));
+  );
+}
 
-/** 送る文を書く欄。ファイルを添えられる。 */
-function Compose() {
+function Composer() {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<File[]>([]);
-  const input = useRef<HTMLInputElement>(null);
-  const send = useSend();
-  const submit = () =>
-    (text.trim() || files.length) && !send.isPending &&
-    send.mutate({ text, files }, {
-      onSuccess: () => {
-        setText("");
-        setFiles([]);
-      },
+  const [error, busy, act] = useAction();
+  const fileInput = useRef<HTMLInputElement>(null);
+  const send = () => {
+    if (!text.trim() && files.length === 0) return;
+    act(async () => {
+      const atts: Attachment[] = await Promise.all(files.map(async (f) => ({ name: f.name, data: await base64(f) })));
+      await api.sendChat(text, atts);
+      setText("");
+      setFiles([]);
     });
+  };
   return (
-    <div className="compose">
-      <Failure error={send.error} />
+    <div class="composer">
       {files.length > 0 && (
-        <ul className="attachments" aria-label="添えるファイル">
+        <div class="composer-files">
           {files.map((f, i) => (
-            <li key={i}>
-              <Icon name="file" />
-              {f.name}
-              <button
-                type="button"
-                className="link"
-                aria-label={`${f.name} を外す`}
-                onClick={() => setFiles(files.filter((_, j) => j !== i))}
-              >
-                <Icon name="close" />
-              </button>
-            </li>
+            <span class="attachment">
+              <i class="codicon codicon-file" /> {f.name}
+              <i class="codicon codicon-close" onClick={() => setFiles(files.filter((_, j) => j !== i))} />
+            </span>
           ))}
-        </ul>
+        </div>
       )}
-      <VscodeTextarea
-        rows={3}
-        placeholder="やりたいことを書いてください(Enter で送信、Shift+Enter で改行)"
-        value={text}
-        onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            submit();
-          }
-        }}
-      />
-      <input
-        ref={input}
-        type="file"
-        multiple
-        hidden
-        aria-label="添えるファイルを選ぶ"
-        onChange={(e) => {
-          setFiles([...files, ...(e.target.files ?? [])]);
-          e.target.value = "";
-        }}
-      />
-      <div className="buttons">
-        <VscodeButton
-          secondary
-          title="ファイルを添える(PDF・画像・テキストなど)"
-          disabled={send.isPending}
-          onClick={() => input.current?.click()}
-        >
-          <Icon name="attach" slot="content-before" /> 添える
-        </VscodeButton>
-        <VscodeButton disabled={send.isPending} onClick={submit}>
-          <Icon name="send" slot="content-before" /> 送る
-        </VscodeButton>
+      <div class="composer-row">
+        <button title="ファイルを添付" onClick={() => fileInput.current?.click()}><i class="codicon codicon-attach" /></button>
+        <input ref={fileInput} type="file" multiple hidden
+          onChange={(e) => { const t = e.target as HTMLInputElement; setFiles([...files, ...Array.from(t.files ?? [])]); t.value = ""; }} />
+        <textarea value={text} rows={Math.min(8, text.split("\n").length)} placeholder="依頼を書く(Enter で送信、Shift+Enter で改行)"
+          onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } }} />
+        <button class="primary" title="送信" disabled={busy} onClick={send}><i class="codicon codicon-send" /></button>
       </div>
+      {error && <div class="error-text">{error}</div>}
     </div>
   );
 }
 
-/**
- * コーディネーターとの、ただ 1 本の会話。頼む・承認する・結果を受け取るはここで済む。
- * run を渡すと、その実行を指すいちばん新しい発言(OS の通知で知らせた失敗のカードなど)まで送って印を付ける。
- */
-export function Chat(
-  { side = false, run }: { side?: boolean; run?: string },
-) {
-  const { data: messages = [], error } = useQuery({
-    queryKey: ["chat"],
-    queryFn: () => api<ChatMessage[]>("/chat"),
+function base64(f: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ""));
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(f);
   });
-  const list = useRef<HTMLDivElement>(null);
-  const target = run
-    ? messages.findLastIndex((m) =>
-      m.refs?.some((r) => r.kind === "run" && r.id === run)
-    )
-    : -1;
-  useEffect(() => {
-    const messages = list.current;
-    (messages?.querySelector(".focused") ?? messages?.lastElementChild)
-      ?.scrollIntoView();
-  }, [messages.length, target]);
-  return (
-    <section
-      className={side ? "chat side" : "chat"}
-      aria-label="コーディネーター"
-    >
-      <h2>コーディネーター</h2>
-      <div className="messages" ref={list}>
-        {messages.map((m, i) => (
-          <Message key={i} {...m} focused={i === target} />
-        ))}
-        <Failure error={error} />
-        {messages.length === 0 && !error && (
-          <p className="empty">
-            やりたいことを書いてください。コーディネーターがタスクにして、承認を頼みます。
-          </p>
-        )}
-        <div />
-      </div>
-      <Compose />
-    </section>
-  );
 }

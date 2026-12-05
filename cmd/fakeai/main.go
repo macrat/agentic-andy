@@ -1,9 +1,9 @@
-// fakeai は、結合テスト用のダミー LLM・Jev サーバーを立てる。
-// OpenAI 互換と TypeSafe AI のクライアントのベース URL に http://<addr>/v1 を設定して使う。
+// fakeai は、手で試すためにダミーの OpenAI 互換サーバーと Jev サーバーを立てる。
 package main
 
 import (
 	"flag"
+	"fmt"
 	"log"
 	"net/http"
 
@@ -11,8 +11,14 @@ import (
 )
 
 func main() {
-	addr := flag.String("addr", "127.0.0.1:8710", "待ち受けるアドレス")
+	addr := flag.String("addr", "127.0.0.1:8089", "待ち受けるアドレス")
 	flag.Parse()
-	log.Printf("http://%s/v1", *addr)
-	log.Fatal(http.ListenAndServe(*addr, fakeai.AI{}.Handler()))
+
+	mux := http.NewServeMux()
+	mux.Handle("/openai/", http.StripPrefix("/openai", fakeai.NewOpenAI()))
+	mux.Handle("/jev/", http.StripPrefix("/jev", fakeai.NewJev()))
+
+	fmt.Printf("OpenAI 互換: http://%s/openai/v1\n", *addr)
+	fmt.Printf("Jev:         http://%s/jev/v1\n", *addr)
+	log.Fatal(http.ListenAndServe(*addr, mux))
 }

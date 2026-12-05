@@ -1,0 +1,234 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"sync"
+	"time"
+
+	"github.com/macrat/agentic-andy/internal/scenario"
+)
+
+// Op は操作。静的チェックでの振る舞い(OpSpec)と実行(Run)を 1 か所に書く。
+type Op struct {
+	*scenario.OpSpec
+	// Sends は外へ送る操作か。送信の途中で止まったときは、再開しても二重に送らない。
+	Sends bool
+	Run   func(ctx context.Context, c *Call, args map[string]any) (any, error)
+}
+
+// Catalog は名前で引ける操作の集まり。
+type Catalog map[string]*Op
+
+func (c Catalog) Op(name string) *scenario.OpSpec {
+	if o, ok := c[name]; ok {
+		return o.OpSpec
+	}
+	return nil
+}
+
+// Without は names の操作を除いた Catalog。
+func (c Catalog) Without(names ...string) Catalog {
+	n := maps.Clone(c)
+	for _, name := range names {
+		delete(n, name)
+	}
+	return n
+}
+
+// Add は操作を加える。
+func (c Catalog) Add(ops ...*Op) Catalog {
+	for _, o := range ops {
+		c[o.Name] = o
+	}
+	return c
+}
+
+// Env は 1 つの実行の環境。操作はここから外の世界に触れる。
+type Env struct {
+	RunID          string
+	TaskID         string
+	WorkDir        string
+	BrowserVisible bool
+	Services       Services
+
+	mu        sync.Mutex
+	resources map[string]io.Closer
+	order     []string
+}
+
+// Services は操作が使う、実行をまたいで続くもの。
+type Services interface {
+	// Secret は秘密情報の値。オリジンと名前で引く。
+	Secret(origin, name string) (string, error)
+	StoreGet(key string) (any, bool, error)
+	StoreSet(key string, value any) error
+	StoreDelete(key string) error
+	StoreList(prefix string) ([]string, error)
+	ArtifactSave(name string, data []byte, taskID string) error
+	ArtifactRead(name string) ([]byte, error)
+	ArtifactList(prefix string) ([]ArtifactInfo, error)
+	// Connection は設定にある接続先(LLM や Jev)。
+	Connection(name string) (*Connection, error)
+}
+
+type ArtifactInfo struct {
+	Name    string    `json:"name"`
+	Size    int64     `json:"size"`
+	SavedAt time.Time `json:"savedAt"`
+}
+
+// Connection は LLM や Jev の接続先。APIKey は OS のキーチェーンから読んだ値。
+type Connection struct {
+	Name     string `json:"name"`
+	Provider string `json:"provider"` // openai, anthropic, google, openai-compatible, typesafe
+	BaseURL  string `json:"baseUrl,omitempty"`
+	APIKey   string `json:"-"`
+}
+
+// Resource は実行の間だけ使うもの(ブラウザ、MCP の接続など)を、key ごとに 1 つ開いて使い回す。
+func (e *Env) Resource(key string, open func() (io.Closer, error)) (io.Closer, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if r, ok := e.resources[key]; ok {
+		return r, nil
+	}
+	r, err := open()
+	if err != nil {
+		return nil, err
+	}
+	if e.resources == nil {
+		e.resources = map[string]io.Closer{}
+	}
+	e.resources[key] = r
+	e.order = append(e.order, key)
+	return r, nil
+}
+
+// DropResource は壊れたものを閉じて、次に使うときに開き直させる。
+func (e *Env) DropResource(key string) {
+	e.mu.Lock()
+	r, ok := e.resources[key]
+	delete(e.resources, key)
+	e.mu.Unlock()
+	if ok {
+		_ = r.Close()
+	}
+}
+
+// Close は開いたものをすべて、開いた順と逆に閉じる。
+func (e *Env) Close() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var errs []error
+	for i := len(e.order) - 1; i >= 0; i-- {
+		if r, ok := e.resources[e.order[i]]; ok {
+			errs = append(errs, r.Close())
+		}
+	}
+	e.resources, e.order = nil, nil
+	return errors.Join(errs...)
+}
+
+// Call は 1 回の操作の呼び出し。
+type Call struct {
+	Env      *Env
+	Step     string
+	Scenario *scenario.Scenario
+	machine  *Machine
+}
+
+// Sent は外へ送ったものを記録する。実行の詳細と失敗カードの「すでに外へ送ったもの」になる。
+func (c *Call) Sent(dest, what string) {
+	c.machine.log(Event{Step: c.Step, Kind: "sent", Message: what, Data: map[string]string{"dest": dest}})
+}
+
+// Log は手順の記録を残す。
+func (c *Call) Log(msg string, data any) {
+	c.machine.log(Event{Step: c.Step, Kind: "log", Message: msg, Data: data})
+}
+
+// Ops は実行中の操作の一覧(LLM のツールで、操作を調べるときに使う)。
+func (c *Call) Ops() Catalog { return c.machine.Ops }
+
+// RunScenario は、この実行の環境で別のシナリオを最後まで実行する(LLM のツールで使う)。
+// 記録はこの手順の記録として残す。状態は保存しないので、待つ手順はこの呼び出しの中で待ってから続ける。
+func (c *Call) RunScenario(ctx context.Context, s *scenario.Scenario, ops Catalog) Outcome {
+	sub := &Machine{Scenario: s, Ops: ops, State: NewState(s, nil), Env: c.Env,
+		Journal: &subJournal{parent: c.machine.Journal, prefix: c.Step + ">"}}
+	for {
+		out := sub.Run(ctx)
+		if out.Status != Waiting {
+			return out
+		}
+		t := time.NewTimer(time.Until(out.WaitUntil))
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return Outcome{Status: Canceled, Step: out.Step, Error: ctx.Err().Error()}
+		case <-t.C:
+		}
+	}
+}
+
+type subJournal struct {
+	parent Journal
+	prefix string
+}
+
+func (j *subJournal) Save(*State) error { return nil }
+
+func (j *subJournal) Log(e Event) error {
+	e.Step = j.prefix + e.Step
+	return j.parent.Log(e)
+}
+
+func (j *subJournal) CountSince(step string, since time.Time) (int, error) {
+	return j.parent.CountSince(j.prefix+step, since)
+}
+
+// ArgString は引数を文字列として読む。
+func ArgString(args map[string]any, name string) (string, error) {
+	v, ok := args[name]
+	if !ok || v == nil {
+		return "", nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "", fmt.Errorf("引数 %s は文字列でなければなりません(%s)", name, scenario.TypeOf(v))
+	}
+	return s, nil
+}
+
+// ArgNumber は引数を数として読む。なければ def。
+func ArgNumber(args map[string]any, name string, def float64) (float64, error) {
+	v, ok := args[name]
+	if !ok || v == nil {
+		return def, nil
+	}
+	f, ok := v.(float64)
+	if !ok {
+		return 0, fmt.Errorf("引数 %s は数でなければなりません(%s)", name, scenario.TypeOf(v))
+	}
+	return f, nil
+}
+
+// StringList は文字列の配列を読む。nil なら空で ok。
+func StringList(v any) ([]string, bool) {
+	list, ok := v.([]any)
+	if !ok {
+		return nil, v == nil
+	}
+	out := make([]string, 0, len(list))
+	for _, x := range list {
+		s, ok := x.(string)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, s)
+	}
+	return out, true
+}

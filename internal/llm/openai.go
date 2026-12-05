@@ -1,0 +1,137 @@
+package llm
+
+import (
+	"context"
+	"encoding/base64"
+	"fmt"
+	"net/http"
+
+	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v3/shared"
+)
+
+// openAIClient は Chat Completions API を呼ぶ。OpenAI 互換のサーバー (ローカル LLM など) にも使う。
+type openAIClient struct {
+	client openai.Client
+	// compatible は OpenAI 互換サーバーかどうか。
+	// 互換サーバーは新しい max_completion_tokens を知らないことが多いので、max_tokens を送る。
+	compatible bool
+}
+
+func newOpenAI(baseURL, apiKey string, httpClient *http.Client, compatible bool) *openAIClient {
+	if baseURL == "" {
+		baseURL = "https://api.openai.com/v1/"
+	}
+	opts := []option.RequestOption{
+		option.WithBaseURL(baseURL),
+		option.WithAPIKey(apiKey),
+		option.WithMaxRetries(maxRetries),
+	}
+	if compatible {
+		// 環境変数の OpenAI の組織やプロジェクトを、別のサーバーに送らない。
+		opts = append(opts, option.WithHeaderDel("OpenAI-Organization"), option.WithHeaderDel("OpenAI-Project"))
+	}
+	if httpClient != nil {
+		opts = append(opts, option.WithHTTPClient(httpClient))
+	}
+	return &openAIClient{client: openai.NewClient(opts...), compatible: compatible}
+}
+
+func (c *openAIClient) Chat(ctx context.Context, req Request) (*Response, error) {
+	if err := checkMessages(req.Messages); err != nil {
+		return nil, err
+	}
+	params := openai.ChatCompletionNewParams{Model: req.Model}
+	if req.System != "" {
+		params.Messages = append(params.Messages, openai.SystemMessage(req.System))
+	}
+	for _, m := range req.Messages {
+		params.Messages = append(params.Messages, openAIMessage(m))
+	}
+	for _, t := range req.Tools {
+		def := shared.FunctionDefinitionParam{Name: t.Name, Parameters: toolSchema(t)}
+		if t.Description != "" {
+			def.Description = openai.String(t.Description)
+		}
+		params.Tools = append(params.Tools, openai.ChatCompletionFunctionTool(def))
+	}
+	if req.JSONSchema != nil {
+		params.ResponseFormat.OfJSONSchema = &shared.ResponseFormatJSONSchemaParam{
+			JSONSchema: shared.ResponseFormatJSONSchemaJSONSchemaParam{
+				Name:   "output",
+				Schema: req.JSONSchema,
+				Strict: openai.Bool(false),
+			},
+		}
+	}
+	if req.MaxTokens > 0 {
+		if c.compatible {
+			params.MaxTokens = openai.Int(int64(req.MaxTokens))
+		} else {
+			params.MaxCompletionTokens = openai.Int(int64(req.MaxTokens))
+		}
+	}
+
+	res, err := c.client.Chat.Completions.New(ctx, params)
+	if err != nil {
+		return nil, err
+	}
+	if len(res.Choices) == 0 {
+		return nil, fmt.Errorf("LLM の答えに choices がありません")
+	}
+	msg := res.Choices[0].Message
+	if msg.Content == "" && msg.Refusal != "" && len(msg.ToolCalls) == 0 {
+		return nil, fmt.Errorf("LLM が答えるのを断りました: %s", msg.Refusal)
+	}
+	out := &Response{Text: msg.Content}
+	for _, tc := range msg.ToolCalls {
+		if tc.Type != "" && tc.Type != "function" {
+			continue
+		}
+		out.ToolCalls = append(out.ToolCalls, ToolCall{
+			ID:   tc.ID,
+			Name: tc.Function.Name,
+			Args: parseArgs(tc.Function.Arguments),
+		})
+	}
+	return out, nil
+}
+
+func openAIMessage(m Message) openai.ChatCompletionMessageParamUnion {
+	switch m.Role {
+	case "assistant":
+		var a openai.ChatCompletionAssistantMessageParam
+		if m.Text != "" || len(m.ToolCalls) == 0 {
+			a.Content.OfString = openai.String(m.Text)
+		}
+		for _, tc := range m.ToolCalls {
+			a.ToolCalls = append(a.ToolCalls, openai.ChatCompletionMessageToolCallUnionParam{
+				OfFunction: &openai.ChatCompletionMessageFunctionToolCallParam{
+					ID: tc.ID,
+					Function: openai.ChatCompletionMessageFunctionToolCallFunctionParam{
+						Name:      tc.Name,
+						Arguments: string(argsJSON(tc.Args)),
+					},
+				},
+			})
+		}
+		return openai.ChatCompletionMessageParamUnion{OfAssistant: &a}
+	case "tool":
+		return openai.ToolMessage(m.Text, m.ToolCallID)
+	default:
+		if len(m.Images) == 0 {
+			return openai.UserMessage(m.Text)
+		}
+		var parts []openai.ChatCompletionContentPartUnionParam
+		if m.Text != "" {
+			parts = append(parts, openai.TextContentPart(m.Text))
+		}
+		for _, img := range m.Images {
+			parts = append(parts, openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{
+				URL: "data:" + img.MIME + ";base64," + base64.StdEncoding.EncodeToString(img.Data),
+			}))
+		}
+		return openai.UserMessage(parts)
+	}
+}

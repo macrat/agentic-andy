@@ -1,191 +1,223 @@
-import { VscodeBadge, VscodeButton } from "@vscode-elements/react-elements";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useRef } from "react";
-import { Link, useLocation } from "wouter";
-import { api, pretty, type Revision, type TaskDocument } from "./api.ts";
-import { Artifacts } from "./Artifacts.tsx";
-import { Approval, Facts } from "./Review.tsx";
-import {
-  useTask,
-  useTaskArtifacts,
-  useTaskRuns,
-  useTasks,
-  when,
-} from "./queries.ts";
-import {
-  EnabledToggle,
-  Failure,
-  Header,
-  Icon,
-  PauseToggle,
-  RunLink,
-  RunResult,
-  TriggerLabel,
-} from "./ui.tsx";
+// タスクの一覧と詳細。詳細ではシナリオをフローで示し、その場で編集できる。
+import { useEffect, useMemo, useState } from "preact/hooks";
+import { api, errorText, useAction, useLive, type Report, type Scenario, type TaskRow, type TaskSpec, type TaskView, type Trigger } from "./api";
+import { DataFlow } from "./DataFlow";
+import { errorMarks, Flow } from "./Flow";
+import { authorLabel, StatusIcon, statusLabel, timeText, triggerKind, triggerText } from "./labels";
+import { navigate } from "./route";
 
-/**
- * タスクを JSON のファイルから読み込む。ファイル名がタスクの名前になり、下書きとして置くので、
- * 登録と同じく承認するまで動かない。秘密情報はファイルに入らないので、足りなければ設定で登録する。
- */
-function Import() {
-  const [, navigate] = useLocation();
-  const client = useQueryClient();
-  const input = useRef<HTMLInputElement>(null);
-  const load = useMutation({
-    mutationFn: async (file: File) => {
-      const name = file.name.replace(/\.json$/i, "");
-      let task: TaskDocument;
-      try {
-        task = JSON.parse(await file.text());
-      } catch {
-        throw new Error(`${file.name} は JSON ではありません`);
-      }
-      await api(`/tasks/${encodeURIComponent(name)}/draft`, "PUT", task);
-      return name;
-    },
-    onSuccess: (name) => {
-      client.invalidateQueries({ queryKey: ["tasks"] });
-      navigate(`/tasks/${name}`);
-    },
+export function TaskList({ selected }: { selected?: string }) {
+  const [tasks, error] = useLive(() => api.tasks(), ["tasks", "runs"]);
+  const [importError, setImportError] = useState<string>();
+  const importTask = () => api.importTask().then((r) => { setImportError(undefined); if (r?.task) navigate(`/tasks/${r.task.id}`); }, (e) => setImportError(errorText(e)));
+  return (
+    <div class="sidebar">
+      <div class="sidebar-head">
+        <span>タスク</span>
+        <span class="sidebar-tools">
+          <button title="新しいタスク" onClick={() => navigate("/tasks/new")}><i class="codicon codicon-add" /></button>
+          <button title="インポート" onClick={importTask}><i class="codicon codicon-cloud-download" /></button>
+        </span>
+      </div>
+      {(error || importError) && <div class="error-text">{error ?? importError}</div>}
+      {tasks?.length === 0 && <div class="muted pad">タスクはまだありません。チャットで頼むか、+ で作ってください。</div>}
+      <div class="task-list">
+        {tasks?.map((t) => <Row key={t.id} t={t} selected={t.id === selected} />)}
+      </div>
+    </div>
+  );
+}
+
+function Row({ t, selected }: { t: TaskRow; selected: boolean }) {
+  return (
+    <div class={`task-row${selected ? " selected" : ""}${t.enabled ? "" : " disabled"}`} onClick={() => navigate(`/tasks/${t.id}`)}>
+      <div class="task-row-title">
+        {t.running > 0 ? <i class="codicon codicon-sync codicon-modifier-spin" title="実行中" />
+          : t.lastStatus ? <StatusIcon status={t.lastStatus} title={`前回: ${statusLabel[t.lastStatus]}`} />
+          : <i class="codicon codicon-circle-large-outline" />}
+        <span>{t.title}</span>
+        {t.pending && <span class="badge warn">承認待ち</span>}
+        {!t.enabled && <span class="badge">無効</span>}
+      </div>
+      <div class="task-row-sub">
+        {t.triggers.map(triggerText).join("、") || "手動"}
+        {t.nextRun && ` ・ 次回 ${timeText(t.nextRun)}`}
+        {t.waiting.length > 0 && ` ・ 待機中(${t.waiting.map(timeText).join("、")} に再開)`}
+      </div>
+    </div>
+  );
+}
+
+const emptyScenario: Scenario = { steps: [] };
+
+export function TaskDetail({ id }: { id: string }) {
+  const isNew = id === "new";
+  const [task, loadError] = useLive(() => (isNew ? Promise.resolve(undefined) : api.task(id)), ["tasks", "runs"], [id]);
+  const [runs] = useLive(() => (isNew ? Promise.resolve([]) : api.runs(id, 20)), ["runs"], [id]);
+  const [draft, setDraft] = useState<TaskSpec>();
+  const [problems, setProblems] = useState<Report>();
+  const [error, busy, act] = useAction();
+  const [showFlow, setShowFlow] = useState(true);
+  const [showJson, setShowJson] = useState(false);
+
+  const reset = (d?: TaskSpec) => { setDraft(d); setProblems(undefined); };
+  useEffect(() => reset(isNew ? newDraft() : undefined), [id]);
+
+  // 編集中は、保存する前に誤りを示す。
+  useEffect(() => {
+    if (!draft) return;
+    const t = setTimeout(() => api.check(draft.scenario, draft.triggers).then(setProblems, () => {}), 300);
+    return () => clearTimeout(t);
+  }, [draft?.scenario, draft?.triggers]);
+
+  if (loadError) return <div class="page"><div class="error-text">{loadError}</div></div>;
+  if (!isNew && !task) return <div class="page" />;
+  const shown = draft ?? fromTask(task!);
+  const report = draft ? problems : task?.active?.report;
+  const marks = errorMarks(draft ? problems?.errors : undefined);
+  const lastFailed = runs?.find((r) => r.status === "failed" && !r.endedAt);
+  const edit = (patch: Partial<TaskSpec>) => setDraft({ ...shown, ...patch });
+  const save = () => act(async () => {
+    const res = await api.saveTask(isNew ? "" : id, shown);
+    if (res.problems) { setProblems(res.problems); throw new Error("シナリオに誤りがあるので保存できません。"); }
+    setDraft(undefined);
+    if (isNew && res.task) navigate(`/tasks/${res.task.id}`);
   });
-  return (
-    <>
-      <input
-        ref={input}
-        type="file"
-        accept=".json,application/json"
-        hidden
-        aria-label="読み込むタスクのファイル"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) load.mutate(file);
-          e.target.value = "";
-        }}
-      />
-      <VscodeButton
-        secondary
-        disabled={load.isPending}
-        onClick={() => input.current?.click()}
-      >
-        <Icon name="cloud-upload" slot="content-before" /> 読み込む
-      </VscodeButton>
-      <Failure error={load.error} />
-    </>
-  );
-}
 
-/** タスクの承認済みの版を、読み込める形の JSON ファイルにして保存させる。秘密情報は名前だけで、値は入らない。 */
-function exportTask(name: string, { trigger, scenario }: Revision) {
-  const body: TaskDocument = trigger ? { trigger, scenario } : { scenario };
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(
-    new Blob([pretty(body)], { type: "application/json" }),
-  );
-  a.download = `${name}.json`;
-  a.click();
-  URL.revokeObjectURL(a.href);
-}
-
-/** すべてのタスクの、有効か、いつ動くか、前回どうだったか。 */
-export function TaskList() {
-  const { data: tasks, error } = useTasks();
   return (
-    <>
-      <Header icon="checklist" title="タスク">
-        <PauseToggle />
-        <Import />
-      </Header>
-      <div className="scroll">
-        <Failure error={error} />
-        {tasks?.length === 0 && (
-          <p className="empty">
-            まだタスクはありません。チャットでやりたいことを頼むと、コーディネーターがタスクを作ります。
-          </p>
+    <div class="page task-detail">
+      <div class="page-head">
+        <input class="title-input" value={shown.title} placeholder="タイトル" onInput={(e) => edit({ title: (e.target as HTMLInputElement).value })} />
+        {!isNew && task && (
+          <div class="page-tools">
+            <label class="switch" title="有効・無効">
+              <input type="checkbox" checked={task.enabled} onChange={(e) => act(() => api.setEnabled(id, (e.target as HTMLInputElement).checked))} />
+              {task.enabled ? "有効" : "無効"}
+            </label>
+            <button disabled={busy || !task.activeVersion} onClick={() => act(() => api.runTask(id))}><i class="codicon codicon-play" /> 今すぐ実行</button>
+            <button title="エクスポート" disabled={!task.activeVersion} onClick={() => act(() => api.exportTask(id))}><i class="codicon codicon-cloud-upload" /></button>
+            <DeleteButton onDelete={() => act(() => api.deleteTask(id).then(() => navigate("/tasks")))} />
+          </div>
         )}
-        {!!tasks?.length && (
-          <table className="grid tasks">
-            <thead>
-              <tr>
-                <th>タスク</th>
-                <th>起動</th>
-                <th>次回</th>
-                <th>前回</th>
-                <th>有効</th>
-              </tr>
-            </thead>
+      </div>
+      <textarea class="desc-input" value={shown.description} placeholder="説明文" rows={2} onInput={(e) => edit({ description: (e.target as HTMLTextAreaElement).value })} />
+      {task?.pending && (
+        <div class="notice warn">
+          <i class="codicon codicon-shield" /> バージョン {task.pending.version}({authorLabel[task.pending.author]}による変更)が承認を待っています。承認はチャットのカードで行います。承認されるまでは{task.activeVersion ? `バージョン ${task.activeVersion} が動きます` : "動きません"}。
+        </div>
+      )}
+      {draft && (
+        <div class="notice">
+          <i class="codicon codicon-edit" /> 編集中です。
+          <button class="primary" disabled={busy} onClick={save}>保存</button>
+          {!isNew && <button onClick={() => reset()}>キャンセル</button>}
+        </div>
+      )}
+      {error && <div class="error-text">{error}</div>}
+      {marks.general.map((m) => <div class="error-text">{m}</div>)}
+
+      <h3>起動のきっかけ</h3>
+      <TriggersEditor triggers={shown.triggers} onChange={(triggers) => edit({ triggers })} />
+      <label class="check"><input type="checkbox" checked={shown.browserVisible} onChange={(e) => edit({ browserVisible: (e.target as HTMLInputElement).checked })} /> 実行中のブラウザの画面を表示する</label>
+
+      <h3>
+        <button class="link" onClick={() => setShowFlow(!showFlow)}><i class={`codicon codicon-chevron-${showFlow ? "down" : "right"}`} /> シナリオ</button>
+        <button class="link small" onClick={() => setShowJson(!showJson)}>{showJson ? "フローで見る" : "JSON で見る"}</button>
+      </h3>
+      {showFlow && (showJson
+        ? <JsonEditor value={shown.scenario} onChange={(scenario) => edit({ scenario })} />
+        : <Flow scenario={shown.scenario} onChange={(scenario) => edit({ scenario })}
+            marks={{ errors: marks.byStep, stopped: draft ? undefined : lastFailed?.errorStep, stoppedReason: lastFailed?.error }} />)}
+
+      {report && <><h3>読むもの・送るもの</h3><DataFlow report={report} /></>}
+
+      {!isNew && (
+        <>
+          <h3>最近の実行</h3>
+          {runs?.length === 0 && <div class="muted">まだ実行していません。</div>}
+          <table class="runs">
             <tbody>
-              {tasks.map((t) => (
-                <tr key={t.name}>
-                  <td>
-                    <Link href={`/tasks/${t.name}`}>{t.name}</Link>
-                    {t.pending && <VscodeBadge>承認待ち</VscodeBadge>}
-                  </td>
-                  <td>
-                    <TriggerLabel trigger={t.trigger} />
-                  </td>
-                  <td>{when(t.next)}</td>
-                  <td>{t.last && <RunLink run={t.last} />}</td>
-                  <td>
-                    <EnabledToggle task={t} />
-                  </td>
+              {runs?.map((r) => (
+                <tr onClick={() => navigate(`/runs/${r.id}`)}>
+                  <td><StatusIcon status={r.status} /> {statusLabel[r.status]}</td>
+                  <td>{timeText(r.startedAt)}</td>
+                  <td class="muted">{triggerKind(r.trigger)}</td>
+                  <td class="muted ellipsis">{r.status === "waiting" ? `${timeText(r.waitUntil)} に再開` : r.error ?? ""}</td>
                 </tr>
               ))}
             </tbody>
           </table>
-        )}
-      </div>
-    </>
+        </>
+      )}
+    </div>
   );
 }
 
-/** タスクの中身と承認、最近の実行。変更や削除はチャットで頼む。 */
-export function TaskDetail({ name }: { name: string }) {
-  const { data: task, error } = useTask(name);
-  const runs = useTaskRuns(name).data?.slice(0, 10);
-  const artifacts = useTaskArtifacts(name).data;
-  if (error) return <Failure error={error} />;
-  if (!task) return null;
-  const { current, draft } = task;
+function newDraft(): TaskSpec {
+  return { title: "", description: "", scenario: emptyScenario, triggers: [], browserVisible: false };
+}
+
+function fromTask(t: TaskView): TaskSpec {
+  const v = t.active ?? t.pending;
+  return { title: t.title, description: t.description, scenario: v?.scenario ?? emptyScenario, triggers: v?.triggers ?? [], browserVisible: t.browserVisible };
+}
+
+function DeleteButton({ onDelete }: { onDelete: () => void }) {
+  const [confirm, setConfirm] = useState(false);
+  if (confirm) {
+    return (
+      <span class="confirm">
+        削除しますか?
+        <button class="danger" onClick={onDelete}>削除</button>
+        <button onClick={() => setConfirm(false)}>キャンセル</button>
+      </span>
+    );
+  }
+  return <button title="削除" onClick={() => setConfirm(true)}><i class="codicon codicon-trash" /></button>;
+}
+
+function TriggersEditor({ triggers, onChange }: { triggers: Trigger[]; onChange: (t: Trigger[]) => void }) {
+  const set = (i: number, t: Trigger) => onChange(triggers.map((x, j) => (j === i ? t : x)));
   return (
-    <>
-      <Header icon="checklist" title={name}>
-        <EnabledToggle task={task} />
-        {current && (
-          <VscodeButton secondary onClick={() => exportTask(name, current)}>
-            <Icon name="cloud-download" slot="content-before" /> 書き出す
-          </VscodeButton>
-        )}
-      </Header>
-      <div className="scroll">
-        {draft && <Approval task={{ ...task, draft }} />}
-        {current && (
-          <section className="section">
-            <h2>{draft ? "今の版" : "内容"}</h2>
-            <Facts revision={current} next={task.next} />
-          </section>
-        )}
-        <section className="section">
-          <h2>最近の実行</h2>
-          {runs?.length
-            ? (
-              <ul className="runs">
-                {runs.map((r) => (
-                  <li key={r.id}>
-                    <RunResult run={r} />
-                  </li>
-                ))}
-              </ul>
-            )
-            : <p className="empty">まだ動いていません。</p>}
-        </section>
-        <section className="section">
-          <h2>アーティファクト</h2>
-          <p className="description">
-            タスクが残したファイルと、チャットでタスクに渡したファイルです。
-          </p>
-          <Artifacts artifacts={artifacts ?? []} />
-        </section>
-      </div>
-    </>
+    <div class="triggers">
+      {triggers.length === 0 && <div class="muted">なし(手動でだけ実行)</div>}
+      {triggers.map((t, i) => (
+        <div class="row">
+          <select value={t.type} onChange={(e) => set(i, (e.target as HTMLSelectElement).value === "schedule" ? { type: "schedule", cron: "0 9 * * *" } : { type: "folder", folder: "" })}>
+            <option value="schedule">スケジュール</option>
+            <option value="folder">監視フォルダ</option>
+          </select>
+          {t.type === "schedule"
+            ? <input value={t.cron} placeholder="分 時 日 月 曜日(例: 0 9 * * 1-5)" onInput={(e) => set(i, { ...t, cron: (e.target as HTMLInputElement).value })} />
+            : <input value={t.folder} placeholder="フォルダの絶対パス" onInput={(e) => set(i, { ...t, folder: (e.target as HTMLInputElement).value })} />}
+          <span class="muted">{t.type === "schedule" ? triggerText(t) : ""}</span>
+          <button title="削除" onClick={() => onChange(triggers.filter((_, j) => j !== i))}><i class="codicon codicon-close" /></button>
+        </div>
+      ))}
+      <button class="link" onClick={() => onChange([...triggers, { type: "schedule", cron: "0 9 * * *" }])}><i class="codicon codicon-add" /> きっかけを足す</button>
+    </div>
+  );
+}
+
+function JsonEditor({ value, onChange }: { value: Scenario; onChange: (s: Scenario) => void }) {
+  const initial = useMemo(() => JSON.stringify(value, null, 2), [value]);
+  const [text, setText] = useState(initial);
+  const [error, setError] = useState<string>();
+  useEffect(() => setText(initial), [initial]);
+  return (
+    <div class="json-editor">
+      <textarea spellcheck={false} value={text} rows={Math.min(40, text.split("\n").length + 1)}
+        onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
+        onBlur={() => {
+          try {
+            const v = JSON.parse(text);
+            setError(undefined);
+            if (JSON.stringify(v) !== JSON.stringify(value)) onChange(v);
+          } catch (e) {
+            setError(errorText(e));
+          }
+        }} />
+      {error && <div class="error-text">{error}</div>}
+    </div>
   );
 }

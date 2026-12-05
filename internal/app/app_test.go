@@ -1,0 +1,399 @@
+package app
+
+import (
+	"encoding/json"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/macrat/agentic-andy/internal/engine"
+	"github.com/macrat/agentic-andy/internal/fakeai"
+	"github.com/macrat/agentic-andy/internal/llm"
+	"github.com/macrat/agentic-andy/internal/secret"
+	"github.com/macrat/agentic-andy/internal/store"
+)
+
+type env struct {
+	t    *testing.T
+	dir  string
+	keys *secret.Memory
+	llm  *fakeai.OpenAI
+	url  string
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	ai := fakeai.NewOpenAI()
+	srv := httptest.NewServer(ai)
+	t.Cleanup(srv.Close)
+	return &env{t: t, dir: t.TempDir(), keys: &secret.Memory{}, llm: ai, url: srv.URL + "/v1"}
+}
+
+func (e *env) open() *App {
+	e.t.Helper()
+	a, err := Open(Options{DataDir: e.dir, Secrets: e.keys})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	s, _ := a.Settings()
+	if len(s.Connections) == 0 {
+		s.Connections = []engine.Connection{{Name: "fake", Provider: "openai-compatible", BaseURL: e.url}}
+		s.Coordinator = "fake/fake-model"
+		if err := a.SaveSettings(s); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+	if err := a.Start(); err != nil {
+		e.t.Fatal(err)
+	}
+	return a
+}
+
+func openApp(t *testing.T) (*App, *env) {
+	e := newEnv(t)
+	a := e.open()
+	t.Cleanup(func() { a.Close() })
+	return a, e
+}
+
+func spec(steps string) TaskSpec {
+	return TaskSpec{Title: "テスト", Description: "説明", Scenario: json.RawMessage(`{"steps": ` + steps + `}`), Triggers: []Trigger{}}
+}
+
+func waitRun(t *testing.T, a *App, id string, statuses ...string) *store.Run {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		r, err := a.DB.Run(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range statuses {
+			if r.Status == s && !(a.activeFor(id, false) != nil && a.activeFor(id, false).running()) {
+				return r
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	r, _ := a.DB.Run(id)
+	t.Fatalf("実行が %v になりません: %+v", statuses, r)
+	return nil
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal(what)
+}
+
+const storeSteps = `[{"id": "s", "op": "store.set", "args": {"key": "k"}, "with": {"value": "1"}}]`
+const artifactSteps = `[{"id": "s", "op": "store.set", "args": {"key": "k"}, "with": {"value": "1"}},
+	{"id": "a", "op": "artifact.save", "args": {"name": "x.txt"}, "with": {"content": "\"hi\""}}]`
+
+func TestApprovalOfAIChanges(t *testing.T) {
+	a, _ := openApp(t)
+	res, err := a.SaveTask(AuthorAI, "", spec(storeSteps))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Approval == "" || res.Task.ActiveVersion != 0 {
+		t.Fatal("AI が登録したタスクは承認を待つ")
+	}
+	if _, err := a.StartTask(res.Task.ID, RunTrigger{}, ""); err == nil {
+		t.Fatal("承認前のタスクを実行できてしまう")
+	}
+	if err := a.Decide(res.Approval, DecisionApprove); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Decide(res.Approval, DecisionApprove); err == nil {
+		t.Fatal("同じ承認を二度決められる")
+	}
+	// 読むもの・送るものが変わらない変更はそのまま有効になる。
+	same := spec(`[{"id": "s2", "op": "store.set", "args": {"key": "k2"}, "with": {"value": "2"}}]`)
+	res2, err := a.SaveTask(AuthorAI, res.Task.ID, same)
+	if err != nil || res2.Approval != "" || res2.Task.ActiveVersion != 2 {
+		t.Fatalf("送るものが同じ変更が承認を待つ: %+v %v", res2, err)
+	}
+	// 送り先が増える変更は承認を待ち、それまでは前のバージョンが動く。
+	res3, err := a.SaveTask(AuthorAI, res.Task.ID, spec(artifactSteps))
+	if err != nil || res3.Approval == "" || res3.Task.ActiveVersion != 2 {
+		t.Fatalf("送り先が増える変更が承認なしで有効になる: %+v %v", res3, err)
+	}
+	view, _ := a.ApprovalView(res3.Approval)
+	if view.Previous == nil || view.Version == nil || view.Version.Version.Version != 3 {
+		t.Fatalf("承認カードに前のバージョンとの違いが出せない: %+v", view)
+	}
+	// 人が直したものは承認を待たず、承認待ちは取り下げる。
+	res4, err := a.SaveTask(AuthorHuman, res.Task.ID, spec(artifactSteps))
+	if err != nil || res4.Approval != "" || res4.Task.ActiveVersion != 4 {
+		t.Fatalf("人の変更が承認を待つ: %+v %v", res4, err)
+	}
+	if err := a.Decide(res3.Approval, DecisionApprove); err == nil {
+		t.Fatal("取り下げた承認を決められる")
+	}
+	// AI の削除と無効化は承認を待つ。
+	ap, err := a.DeleteTask(AuthorAI, res.Task.ID)
+	if err != nil || ap == "" {
+		t.Fatal("AI の削除が承認を待たない", err)
+	}
+	if ap2, _ := a.SetEnabled(AuthorAI, res.Task.ID, false); ap2 == "" {
+		t.Fatal("AI の無効化が承認を待たない")
+	}
+	if err := a.Decide(ap, DecisionApprove); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DB.Task(res.Task.ID); err != store.ErrNotFound {
+		t.Fatal("承認しても消えない")
+	}
+}
+
+func TestRunTaskAndCleanup(t *testing.T) {
+	a, _ := openApp(t)
+	res, err := a.SaveTask(AuthorHuman, "", spec(artifactSteps))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := a.StartTask(res.Task.ID, RunTrigger{Type: TriggerManual}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := waitRun(t, a, run.ID, store.RunSucceeded)
+	if _, err := os.Stat(r.WorkDir); !os.IsNotExist(err) {
+		t.Fatal("作業フォルダが残っている")
+	}
+	if b, err := a.DB.ArtifactRead("x.txt"); err != nil || string(b) != "hi" {
+		t.Fatal(string(b), err)
+	}
+	v, _ := a.TaskView(res.Task.ID)
+	if v.LastRun == nil || v.LastRun.Status != store.RunSucceeded {
+		t.Fatal(v.LastRun)
+	}
+}
+
+func TestFailureInvestigationFixAndResume(t *testing.T) {
+	a, e := openApp(t)
+	e.llm.Push(fakeai.Reply{Text: "調べました"})
+	e.llm.Push(fakeai.Reply{Text: `{"cause": "式の誤り", "confidence": "高", "fix": "fail を消す"}`})
+	steps := `[{"id": "a", "op": "store.set", "args": {"key": "a"}, "with": {"value": "1"}},
+		{"id": "b", "fail": "\"だめ\""},
+		{"id": "c", "op": "store.set", "args": {"key": "c"}, "with": {"value": "1"}}]`
+	res, err := a.SaveTask(AuthorHuman, "", spec(steps))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, _ := a.StartTask(res.Task.ID, RunTrigger{Type: TriggerManual}, "")
+	waitRun(t, a, run.ID, store.RunFailed)
+	waitFor(t, "失敗カードが出ない", func() bool {
+		msgs, _ := a.DB.Chat(0, 10)
+		return len(msgs) > 0 && msgs[len(msgs)-1].CardKind == "failure"
+	})
+	r, _ := a.DB.Run(run.ID)
+	var inv Investigation
+	json.Unmarshal(r.Investigation, &inv)
+	if inv.Cause != "式の誤り" || inv.Confidence != "高" {
+		t.Fatalf("調査の結果: %s", r.Investigation)
+	}
+	// 「修正」はコーディネーターに直させる。ここでは AI の代わりに直す。
+	e.llm.Push(fakeai.Reply{Text: ""})
+	if err := a.DecideFailure(run.ID, FailureFix); err != nil {
+		t.Fatal(err)
+	}
+	fixed := strings.Replace(steps, `{"id": "b", "fail": "\"だめ\""}`, `{"id": "b", "set": {"x": "1"}}`, 1)
+	if _, err := a.SaveTask(AuthorAI, res.Task.ID, spec(fixed)); err != nil {
+		t.Fatal(err)
+	}
+	r = waitRun(t, a, run.ID, store.RunSucceeded)
+	if r.Version != 2 {
+		t.Fatalf("直したバージョンで続いていない: %d", r.Version)
+	}
+	ev, _ := a.DB.Events(run.ID, 0)
+	n := 0
+	for _, x := range ev {
+		if x.Kind == "op" && x.Step == "a" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("止まる前の手順をやり直している: %d 回", n)
+	}
+}
+
+func TestCoordinatorAddsTaskWithApproval(t *testing.T) {
+	a, e := openApp(t)
+	e.llm.Push(fakeai.Reply{ToolCalls: []llm.ToolCall{{ID: "1", Name: "load_tools", Args: json.RawMessage(`{"names": ["add_task"]}`)}}})
+	args, _ := json.Marshal(map[string]any{"title": "毎朝", "description": "d", "scenario": json.RawMessage(`{"steps": ` + storeSteps + `}`),
+		"triggers": []Trigger{{Type: TriggerSchedule, Cron: "0 9 * * *"}}})
+	e.llm.Push(fakeai.Reply{ToolCalls: []llm.ToolCall{{ID: "2", Name: "add_task", Args: args}}})
+	e.llm.Push(fakeai.Reply{Text: "登録しました。承認をお願いします。"})
+	if err := a.Chat("毎朝 9 時に記録して", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "コーディネーターが答えない", func() bool {
+		msgs, _ := a.DB.Chat(0, 10)
+		return len(msgs) == 3
+	})
+	msgs, _ := a.DB.Chat(0, 10)
+	if msgs[1].CardKind != "approval" || msgs[2].Text != "登録しました。承認をお願いします。" {
+		t.Fatalf("%+v %+v", msgs[1], msgs[2])
+	}
+	tasks, _ := a.TaskRows()
+	if len(tasks) != 1 || !tasks[0].Pending || tasks[0].NextRun != nil {
+		t.Fatal("承認待ちのタスクに次の実行がある", tasks)
+	}
+	if h, _ := a.DB.History(); len(h) != 6 {
+		t.Fatalf("会話の記録 %d", len(h))
+	}
+}
+
+func TestOneShotApproval(t *testing.T) {
+	a, e := openApp(t)
+	e.llm.Push(fakeai.Reply{Text: ""})
+	raw := json.RawMessage(`{"steps": ` + storeSteps + `, "output": "1"}`)
+	msg, err := a.requestOneShot(raw, "試す", false)
+	if err != nil || !strings.Contains(msg, "承認カード") {
+		t.Fatal(msg, err)
+	}
+	if _, err := a.requestOneShot(raw, "試す", true); err == nil {
+		t.Fatal("調査セッションが承認の要る単発実行をできる")
+	}
+	msgs, _ := a.DB.Chat(0, 10)
+	if err := a.Decide(msgs[len(msgs)-1].CardRef, DecisionAlways); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "単発実行が終わらない", func() bool { v, _, _ := a.DB.StoreGet("k"); return v != nil })
+	// 「常に承認」したオリジンだけなら、次からは承認なしで動く。
+	if msg, err := a.requestOneShot(raw, "試す", false); err != nil || !strings.Contains(msg, "始めました") {
+		t.Fatal(msg, err)
+	}
+	// 外とつながらないものは承認なしで動く。
+	if msg, err := a.requestOneShot(json.RawMessage(`{"steps": [], "output": "1"}`), "試す", true); err != nil || !strings.Contains(msg, "始めました") {
+		t.Fatal(msg, err)
+	}
+}
+
+func TestWaitSurvivesRestart(t *testing.T) {
+	e := newEnv(t)
+	a := e.open()
+	res, err := a.SaveTask(AuthorHuman, "", spec(`[{"id": "w", "op": "time.sleep", "args": {"seconds": 1}},
+		{"id": "s", "op": "store.set", "args": {"key": "k"}, "with": {"value": "1"}}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, _ := a.StartTask(res.Task.ID, RunTrigger{Type: TriggerManual}, "")
+	waitRun(t, a, run.ID, store.RunWaiting)
+	a.Close()
+	a = e.open()
+	defer a.Close()
+	waitRun(t, a, run.ID, store.RunSucceeded)
+}
+
+func TestFolderTrigger(t *testing.T) {
+	a, _ := openApp(t)
+	folder := t.TempDir()
+	sp := spec(`[{"id": "r", "op": "file.read", "with": {"path": "$trigger.file // \"\""}, "as": "x"},
+		{"id": "s", "op": "store.set", "args": {"key": "got"}, "with": {"value": "$x"}}]`)
+	sp.Triggers = []Trigger{{Type: TriggerFolder, Folder: folder}}
+	res, err := a.SaveTask(AuthorHuman, "", sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep struct{ Reads []struct{ Source string } }
+	json.Unmarshal(mustTaskReport(t, a, res.Task.ID), &rep)
+	found := false
+	for _, r := range rep.Reads {
+		found = found || r.Source == SrcFolder(folder)
+	}
+	if !found {
+		t.Fatal("監視フォルダを読むことが承認の情報に出ない", rep)
+	}
+	p := filepath.Join(folder, "a.txt")
+	os.WriteFile(p, []byte("hello"), 0o600)
+	old := time.Now().Add(-time.Minute)
+	os.Chtimes(p, old, old)
+	sizes := folderFiles{}
+	scan := func() {
+		next := folderFiles{}
+		a.tick(time.Now(), time.Now(), sizes, next)
+		sizes = next
+	}
+	scan() // 1 回目は大きさを覚えるだけ
+	scan()
+	scan() // 同じファイルは二度渡さない
+	waitFor(t, "監視フォルダのファイルが渡らない", func() bool { v, _, _ := a.DB.StoreGet("got"); return v == "hello" })
+	runs, _ := a.DB.Runs(res.Task.ID, 10)
+	if len(runs) != 1 {
+		t.Fatalf("実行の数 %d", len(runs))
+	}
+}
+
+func mustTaskReport(t *testing.T, a *App, id string) json.RawMessage {
+	v, err := a.TaskView(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v.Active.Version.Report
+}
+
+func TestExportImport(t *testing.T) {
+	a, _ := openApp(t)
+	res, _ := a.SaveTask(AuthorHuman, "", spec(storeSteps))
+	b, err := a.Export(res.Task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imp, err := a.Import(b)
+	if err != nil || imp.Approval == "" {
+		t.Fatal("インポートしたタスクが承認を待たない", err)
+	}
+	if _, err := a.Import([]byte(`{"title": "x"}`)); err == nil {
+		t.Fatal("知らない形式を取り込める")
+	}
+}
+
+func TestSecretsAreNotReadable(t *testing.T) {
+	a, e := openApp(t)
+	if err := a.SetSecret("https://example.com", "password", "s3cret"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetSecret("https://example.com/path", "x", "v"); err == nil {
+		t.Fatal("オリジンでないものを受け付ける")
+	}
+	list, _ := a.DB.Secrets()
+	b, _ := json.Marshal(list)
+	if strings.Contains(string(b), "s3cret") {
+		t.Fatal("一覧に値が出る")
+	}
+	if v, _ := e.keys.Get(secret.Account("https://example.com", "password")); v != "s3cret" {
+		t.Fatal("キーチェーンに入っていない")
+	}
+	if err := a.DeleteSecret("https://example.com", "password"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.keys.Get(secret.Account("https://example.com", "password")); err == nil {
+		t.Fatal("キーチェーンに残っている")
+	}
+}
+
+func TestSaveSettingsKeepsPause(t *testing.T) {
+	a, _ := openApp(t)
+	s, _ := a.Settings()
+	if err := a.SetPaused(true); err != nil {
+		t.Fatal(err)
+	}
+	// 一時停止する前に開いた設定を保存しても、一時停止は戻らない。
+	if err := a.SaveSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	if s2, _ := a.Settings(); !s2.Paused {
+		t.Fatal("設定の保存で一時停止が外れる")
+	}
+}

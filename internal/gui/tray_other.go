@@ -1,6 +1,6 @@
-//go:build windows || darwin
+//go:build !linux
 
 package gui
 
-// trayShown は、トレイのアイコンが出ているかどうか。Windows と macOS では OS がいつも出す。
-func trayShown() bool { return true }
+// trayAvailable は、Windows のシステムトレイと macOS のメニューバーでは常に真。
+func trayAvailable() bool { return true }

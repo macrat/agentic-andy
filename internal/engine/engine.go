@@ -1,0 +1,524 @@
+// Package engine はシナリオを実行する。
+//
+// 実行の状態(State)は手順の区切りごとに保存し、止まった所から再開できる。
+// 手順の位置は手順の id で持つので、直したシナリオに切り替えても同じ id の手順から続けられる。
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/macrat/agentic-andy/internal/scenario"
+)
+
+// State は再開に必要な実行の状態。JSON で保存する。
+type State struct {
+	Frames []*Frame `json:"frames"`
+	// Pending は、送信している途中の手順の id。送信の途中で止まると残る。
+	Pending string `json:"pending,omitempty"`
+}
+
+type Frame struct {
+	Func    string         `json:"func,omitempty"`
+	Vars    map[string]any `json:"vars"`
+	As      string         `json:"as,omitempty"`
+	Cursors []*Cursor      `json:"cursors"`
+}
+
+// Cursor は手順の列の中の位置。Next は次に実行する手順の id で、空なら列の終わり。
+type Cursor struct {
+	Block string `json:"block"`
+	Next  string `json:"next"`
+	Loop  *Loop  `json:"loop,omitempty"`
+}
+
+type Loop struct {
+	Step  string `json:"step"`
+	Items []any  `json:"items,omitempty"`
+	Pos   int    `json:"pos,omitempty"`
+}
+
+// NewState はシナリオの最初から始める状態を作る。
+func NewState(s *scenario.Scenario, vars map[string]any) *State {
+	v := map[string]any{}
+	for k, x := range vars {
+		v[k] = x
+	}
+	return &State{Frames: []*Frame{{Vars: v, Cursors: []*Cursor{{Block: scenario.MainRef, Next: firstID(s.Steps)}}}}}
+}
+
+// Position は次に実行する手順の id。終わっていれば空。
+func (st *State) Position() string {
+	if len(st.Frames) == 0 {
+		return ""
+	}
+	fr := st.Frames[len(st.Frames)-1]
+	if len(fr.Cursors) == 0 {
+		return ""
+	}
+	return fr.Cursors[len(fr.Cursors)-1].Next
+}
+
+func firstID(steps []*scenario.Step) string {
+	if len(steps) == 0 {
+		return ""
+	}
+	return steps[0].ID
+}
+
+// Status は実行の結果の種類。
+type Status string
+
+const (
+	Succeeded Status = "succeeded"
+	Failed    Status = "failed"
+	Waiting   Status = "waiting"
+	Canceled  Status = "canceled"
+)
+
+// Outcome は Run の結果。
+type Outcome struct {
+	Status    Status
+	Output    any
+	Step      string // 失敗した手順の id
+	Error     string
+	WaitUntil time.Time
+}
+
+// Journal は実行の記録の書き込み先。
+type Journal interface {
+	// Save は手順を実行する前の状態を保存する。
+	Save(st *State) error
+	// Log は手順ごとの記録を残す。
+	Log(e Event) error
+	// CountSince は、同じタスクで手順 step の操作を since 以降に実行した回数を返す。
+	CountSince(step string, since time.Time) (int, error)
+}
+
+// Event は手順ごとの記録。
+type Event struct {
+	Step    string `json:"step,omitempty"`
+	Kind    string `json:"kind"` // op, sent, uncertain, error, wait, log
+	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
+}
+
+// Machine は 1 つの実行を進める。
+type Machine struct {
+	Scenario *scenario.Scenario
+	Ops      Catalog
+	State    *State
+	Journal  Journal
+	Env      *Env
+
+	index  map[string]loc
+	blocks map[string]scenario.Block
+	exprs  map[string]*scenario.Expr
+	main   []string
+}
+
+type loc struct {
+	block string
+	idx   int
+	step  *scenario.Step
+}
+
+// ErrWait は操作が実行を待たせるときに返す。
+type ErrWait struct{ Until time.Time }
+
+func (e *ErrWait) Error() string { return "待機: " + e.Until.Format(time.RFC3339) }
+
+// StepError は手順で起きた誤り。
+type StepError struct {
+	Step string
+	Err  error
+}
+
+func (e *StepError) Error() string { return fmt.Sprintf("手順 %s: %v", e.Step, e.Err) }
+func (e *StepError) Unwrap() error { return e.Err }
+
+func (m *Machine) prepare() error {
+	m.index = map[string]loc{}
+	m.exprs = map[string]*scenario.Expr{}
+	m.blocks = m.Scenario.Blocks()
+	for ref, b := range m.blocks {
+		for i, st := range b.Steps {
+			m.index[st.ID] = loc{block: ref, idx: i, step: st}
+		}
+	}
+	var extra []string
+	if len(m.State.Frames) > 0 {
+		for k := range m.State.Frames[0].Vars {
+			extra = append(extra, k)
+		}
+	}
+	m.main = scenario.MainScope(m.Scenario, extra)
+	// 直したシナリオに切り替えたときに、止まった位置がそのまま使えるかを確かめる。
+	for _, fr := range m.State.Frames {
+		if fr.Func != "" {
+			if _, ok := m.Scenario.Functions[fr.Func]; !ok {
+				return fmt.Errorf("止まった位置の関数 %s がシナリオにありません", fr.Func)
+			}
+		}
+		for _, c := range fr.Cursors {
+			if c.Next != "" {
+				l, ok := m.index[c.Next]
+				if !ok || l.block != c.Block {
+					return fmt.Errorf("止まった位置の手順 %s が、シナリオの同じ場所にありません", c.Next)
+				}
+			}
+			if c.Loop != nil {
+				if l, ok := m.index[c.Loop.Step]; !ok || (l.step.Kind() != scenario.KindFor && l.step.Kind() != scenario.KindWhile) {
+					return fmt.Errorf("止まった位置の繰り返し %s がシナリオにありません", c.Loop.Step)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (m *Machine) scope(fr *Frame) []string {
+	if fr.Func == "" {
+		return m.main
+	}
+	return scenario.FuncScope(m.Scenario.Functions[fr.Func])
+}
+
+func (m *Machine) eval(ctx context.Context, fr *Frame, src string) (any, error) {
+	key := fr.Func + "\x00" + src
+	e, ok := m.exprs[key]
+	if !ok {
+		var err error
+		e, err = scenario.CompileExpr(src, m.scope(fr))
+		if err != nil {
+			return nil, err
+		}
+		m.exprs[key] = e
+	}
+	return e.Eval(ctx, fr.Vars)
+}
+
+func truthy(v any) bool { return v != nil && v != false }
+
+// Run は実行を進め、終わるか止まるまで戻らない。
+func (m *Machine) Run(ctx context.Context) Outcome {
+	if err := m.prepare(); err != nil {
+		return Outcome{Status: Failed, Step: m.State.Position(), Error: err.Error()}
+	}
+	if p := m.State.Pending; p != "" {
+		// 送信の途中で止まった手順は、二重に送らないように送信済みとみなして先へ進む。
+		m.log(Event{Step: p, Kind: "uncertain", Message: "送信の途中で止まったため、送信済みとみなして次の手順から続けます"})
+		m.State.Pending = ""
+		if l, ok := m.index[p]; ok {
+			fr := m.top()
+			if l.step.As != "" {
+				fr.Vars[l.step.As] = nil
+			}
+			fr.Cursors[len(fr.Cursors)-1].Next = m.nextID(l)
+		}
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			_ = m.Journal.Save(m.State)
+			return Outcome{Status: Canceled, Step: m.State.Position(), Error: "中止しました"}
+		}
+		done, out, err := m.step(ctx)
+		if err != nil {
+			var wait *ErrWait
+			if errors.As(err, &wait) {
+				if serr := m.Journal.Save(m.State); serr != nil {
+					return Outcome{Status: Failed, Error: serr.Error()}
+				}
+				return Outcome{Status: Waiting, WaitUntil: wait.Until}
+			}
+			if ctx.Err() != nil {
+				return Outcome{Status: Canceled, Step: m.State.Position(), Error: "中止しました"}
+			}
+			var se *StepError
+			step := m.State.Position()
+			if errors.As(err, &se) {
+				step = se.Step
+				err = se.Err
+			}
+			m.log(Event{Step: step, Kind: "error", Message: err.Error()})
+			return Outcome{Status: Failed, Step: step, Error: err.Error()}
+		}
+		if done {
+			if err := m.Journal.Save(m.State); err != nil {
+				return Outcome{Status: Failed, Error: err.Error()}
+			}
+			return Outcome{Status: Succeeded, Output: out}
+		}
+	}
+}
+
+func (m *Machine) top() *Frame { return m.State.Frames[len(m.State.Frames)-1] }
+
+func (m *Machine) nextID(l loc) string {
+	b := m.blockSteps(l.block)
+	if l.idx+1 < len(b) {
+		return b[l.idx+1].ID
+	}
+	return ""
+}
+
+func (m *Machine) blockSteps(ref string) []*scenario.Step {
+	return m.blocks[ref].Steps
+}
+
+func (m *Machine) log(e Event) { _ = m.Journal.Log(e) }
+
+// step は 1 歩進める。シナリオが終われば done と出力を返す。
+func (m *Machine) step(ctx context.Context) (bool, any, error) {
+	fr := m.top()
+	if len(fr.Cursors) == 0 {
+		return m.finishFrame(ctx, nil, false)
+	}
+	cur := fr.Cursors[len(fr.Cursors)-1]
+	if cur.Next == "" {
+		return false, nil, m.endOfBlock(ctx, fr, cur)
+	}
+	l := m.index[cur.Next]
+	s := l.step
+	if err := m.Journal.Save(m.State); err != nil {
+		return false, nil, err
+	}
+	wrap := func(err error) error {
+		if err == nil {
+			return nil
+		}
+		var wait *ErrWait
+		if errors.As(err, &wait) {
+			return err
+		}
+		return &StepError{Step: s.ID, Err: err}
+	}
+	next := m.nextID(l)
+	switch s.Kind() {
+	case scenario.KindSet:
+		vals := map[string]any{}
+		for k, src := range s.Set {
+			v, err := m.eval(ctx, fr, src)
+			if err != nil {
+				return false, nil, wrap(err)
+			}
+			vals[k] = v
+		}
+		for k, v := range vals {
+			fr.Vars[k] = v
+		}
+		cur.Next = next
+	case scenario.KindIf:
+		c, err := m.eval(ctx, fr, *s.If)
+		if err != nil {
+			return false, nil, wrap(err)
+		}
+		cur.Next = next
+		body, name := s.Else, "else"
+		if truthy(c) {
+			body, name = s.Then, "then"
+		}
+		if len(body) > 0 {
+			fr.Cursors = append(fr.Cursors, &Cursor{Block: s.ID + "/" + name, Next: body[0].ID})
+		}
+	case scenario.KindFor:
+		v, err := m.eval(ctx, fr, s.In)
+		if err != nil {
+			return false, nil, wrap(err)
+		}
+		var items []any
+		switch v := v.(type) {
+		case nil:
+		case []any:
+			items = v
+		default:
+			return false, nil, wrap(fmt.Errorf("for の in が配列ではありません(%s)", scenario.TypeOf(v)))
+		}
+		cur.Next = next
+		if len(items) > 0 && len(s.Do) > 0 {
+			fr.Vars[s.For] = items[0]
+			fr.Cursors = append(fr.Cursors, &Cursor{Block: s.ID + "/do", Next: s.Do[0].ID, Loop: &Loop{Step: s.ID, Items: items}})
+		}
+	case scenario.KindWhile:
+		c, err := m.eval(ctx, fr, *s.While)
+		if err != nil {
+			return false, nil, wrap(err)
+		}
+		cur.Next = next
+		if truthy(c) && len(s.Do) > 0 {
+			fr.Cursors = append(fr.Cursors, &Cursor{Block: s.ID + "/do", Next: s.Do[0].ID, Loop: &Loop{Step: s.ID}})
+		}
+	case scenario.KindBreak:
+		for len(fr.Cursors) > 0 {
+			c := fr.Cursors[len(fr.Cursors)-1]
+			fr.Cursors = fr.Cursors[:len(fr.Cursors)-1]
+			if c.Loop != nil {
+				break
+			}
+		}
+	case scenario.KindCall:
+		f := m.Scenario.Functions[s.Call]
+		vars := map[string]any{}
+		for _, p := range f.Params {
+			vars[p] = nil
+		}
+		for k, src := range s.With {
+			v, err := m.eval(ctx, fr, src)
+			if err != nil {
+				return false, nil, wrap(err)
+			}
+			vars[k] = v
+		}
+		cur.Next = next
+		if len(m.State.Frames) >= maxCallDepth {
+			return false, nil, wrap(fmt.Errorf("関数の呼び出しが %d 段を超えました", maxCallDepth))
+		}
+		m.State.Frames = append(m.State.Frames, &Frame{Func: s.Call, Vars: vars, As: s.As,
+			Cursors: []*Cursor{{Block: scenario.FuncRef(s.Call), Next: firstID(f.Steps)}}})
+	case scenario.KindReturn:
+		v, err := m.eval(ctx, fr, *s.Return)
+		if err != nil {
+			return false, nil, wrap(err)
+		}
+		return m.finishFrame(ctx, v, true)
+	case scenario.KindFail:
+		v, err := m.eval(ctx, fr, *s.Fail)
+		if err != nil {
+			return false, nil, wrap(err)
+		}
+		msg, ok := v.(string)
+		if !ok {
+			b, _ := json.Marshal(v)
+			msg = string(b)
+		}
+		return false, nil, wrap(errors.New(msg))
+	case scenario.KindOp:
+		v, err := m.op(ctx, fr, s)
+		var wait *ErrWait
+		if errors.As(err, &wait) {
+			// 待ち終わったら次の手順から続ける。
+			cur.Next = next
+			m.log(Event{Step: s.ID, Kind: "wait", Message: "再開の予定: " + wait.Until.Format(time.RFC3339)})
+			return false, nil, err
+		}
+		if err != nil {
+			return false, nil, wrap(err)
+		}
+		if s.As != "" {
+			fr.Vars[s.As] = v
+		}
+		cur.Next = next
+	}
+	return false, nil, nil
+}
+
+const maxCallDepth = 200
+
+// endOfBlock は手順の列の終わりに来たときの処理。繰り返しなら次の回へ進む。
+func (m *Machine) endOfBlock(ctx context.Context, fr *Frame, cur *Cursor) error {
+	if lp := cur.Loop; lp != nil {
+		s := m.index[lp.Step].step
+		switch s.Kind() {
+		case scenario.KindFor:
+			lp.Pos++
+			if lp.Pos < len(lp.Items) {
+				fr.Vars[s.For] = lp.Items[lp.Pos]
+				cur.Next = s.Do[0].ID
+				return nil
+			}
+		case scenario.KindWhile:
+			if err := m.Journal.Save(m.State); err != nil {
+				return err
+			}
+			c, err := m.eval(ctx, fr, *s.While)
+			if err != nil {
+				return &StepError{Step: s.ID, Err: err}
+			}
+			if truthy(c) {
+				cur.Next = s.Do[0].ID
+				return nil
+			}
+		}
+	}
+	fr.Cursors = fr.Cursors[:len(fr.Cursors)-1]
+	return nil
+}
+
+// finishFrame は関数かシナリオ本体を終える。
+func (m *Machine) finishFrame(ctx context.Context, v any, returned bool) (bool, any, error) {
+	fr := m.top()
+	m.State.Frames = m.State.Frames[:len(m.State.Frames)-1]
+	if len(m.State.Frames) == 0 {
+		if !returned && m.Scenario.Output != "" {
+			out, err := m.eval(ctx, fr, m.Scenario.Output)
+			if err != nil {
+				return false, nil, &StepError{Err: fmt.Errorf("output: %w", err)}
+			}
+			v = out
+		}
+		m.State.Frames = []*Frame{{Vars: fr.Vars}}
+		return true, v, nil
+	}
+	if fr.As != "" {
+		m.top().Vars[fr.As] = v
+	}
+	return false, nil, nil
+}
+
+func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, error) {
+	op := m.Ops[s.Op]
+	if op == nil {
+		return nil, fmt.Errorf("操作 %s はありません", s.Op)
+	}
+	if l := s.Limit; l != nil {
+		since := time.Now().Add(-time.Duration(scenario.LimitWindows[l.Per]) * time.Second)
+		n, err := m.Journal.CountSince(s.ID, since)
+		if err != nil {
+			return nil, err
+		}
+		if n >= l.Max {
+			return nil, fmt.Errorf("上限(%s あたり %d 回)に達したため実行しませんでした", scenario.LimitLabels[l.Per], l.Max)
+		}
+	}
+	args := map[string]any{}
+	for k, v := range s.Args {
+		args[k] = v
+	}
+	for k, src := range s.With {
+		v, err := m.eval(ctx, fr, src)
+		if err != nil {
+			return nil, err
+		}
+		args[k] = v
+	}
+	x := &Call{Env: m.Env, Step: s.ID, Scenario: m.Scenario, machine: m}
+	if op.Sends {
+		m.State.Pending = s.ID
+		if err := m.Journal.Save(m.State); err != nil {
+			return nil, err
+		}
+	}
+	v, err := op.Run(ctx, x, args)
+	m.State.Pending = ""
+	if err != nil {
+		return nil, err
+	}
+	m.log(Event{Step: s.ID, Kind: "op", Message: s.Op, Data: summarize(v)})
+	return v, nil
+}
+
+// summarize は記録に残す値を、大きすぎない形にする。
+func summarize(v any) any {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	const max = 2000
+	if len(b) <= max {
+		return v
+	}
+	return string(b[:max]) + "…"
+}

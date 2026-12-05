@@ -1,43 +1,194 @@
-package llm
+package llm_test
 
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
+	"sync"
 	"testing"
 
-	"github.com/macrat/agentic-andy/internal/expr"
-	"github.com/macrat/agentic-andy/internal/fakeai"
-	"github.com/macrat/agentic-andy/internal/op"
-	"github.com/macrat/agentic-andy/internal/secrets"
+	"github.com/macrat/agentic-andy/internal/llm"
 )
 
-func serve(t *testing.T, ai fakeai.AI) *httptest.Server {
-	s := httptest.NewServer(ai.Handler())
-	t.Cleanup(s.Close)
-	return s
+// recorder は受け取った要求を記録し、決まった答えを返すテスト用サーバー。
+type recorder struct {
+	mu      sync.Mutex
+	path    string
+	header  http.Header
+	body    map[string]any
+	calls   int
+	status  []int // 呼ばれた回ごとの状態コード。足りなければ 200。
+	respond string
 }
 
-// providers は fakeai に向けた API の種類ごとの接続先。API キーは保管庫の api-key。
-func providers(s *httptest.Server) map[string]Provider {
-	key := op.Value{V: expr.Secret{Name: "api-key"}}
-	return map[string]Provider{
-		"anthropic": {Type: "anthropic", BaseURL: s.URL, APIKey: key},
-		"openai":    {Type: "openai", BaseURL: s.URL + "/v1", APIKey: key},
-		"google":    {Type: "google", BaseURL: s.URL, APIKey: key},
+func newRecorder(t *testing.T, respond string) (*recorder, string) {
+	t.Helper()
+	rec := &recorder{respond: respond}
+	return rec, newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		rec.calls++
+		rec.path = r.URL.Path
+		rec.header = r.Header.Clone()
+		rec.body = nil
+		if err := json.Unmarshal(raw, &rec.body); err != nil {
+			t.Errorf("要求の本文が JSON ではありません: %v: %s", err, raw)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if rec.calls <= len(rec.status) && rec.status[rec.calls-1] != http.StatusOK {
+			w.WriteHeader(rec.status[rec.calls-1])
+			io.WriteString(w, `{"error":{"message":"だめです","type":"server_error"}}`)
+			return
+		}
+		io.WriteString(w, rec.respond)
+	}))
+}
+
+// last は最後に受け取った要求を返す。
+func (r *recorder) last() (path string, header http.Header, body map[string]any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.path, r.header, r.body
+}
+
+// reset は呼ばれた回数を 0 に戻し、回ごとの状態コードを決め直す。
+func (r *recorder) reset(status ...int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = 0
+	r.status = status
+}
+
+func (r *recorder) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls
+}
+
+func newServer(t *testing.T, h http.Handler) string {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// at は JSON を読んだ値から、"messages.0.content" のような道筋の値を取り出す。
+func at(t *testing.T, v any, path string) any {
+	t.Helper()
+	for _, key := range strings.Split(path, ".") {
+		switch x := v.(type) {
+		case map[string]any:
+			v = x[key]
+		case []any:
+			var i int
+			if err := json.Unmarshal([]byte(key), &i); err != nil || i >= len(x) {
+				t.Fatalf("%s: %s 番目がありません", path, key)
+			}
+			v = x[i]
+		default:
+			t.Fatalf("%s: %s の手前が object でも配列でもありません: %#v", path, key, v)
+		}
+	}
+	return v
+}
+
+func expect(t *testing.T, v any, path string, want any) {
+	t.Helper()
+	got := at(t, v, path)
+	// 数値などの型をそろえるため、want も JSON を通す。
+	b, _ := json.Marshal(want)
+	var w any
+	json.Unmarshal(b, &w)
+	if !reflect.DeepEqual(got, w) {
+		t.Errorf("%s = %#v, want %#v", path, got, w)
 	}
 }
 
-// agent は、既定のモデルを p で動かすエージェント。keys はオリジンごとの API キー。
-func agent(t *testing.T, p Provider, keys map[string]string) Agent {
-	t.Helper()
-	raw, err := json.Marshal(Settings{Model: "x/m", Providers: map[string]Provider{"x": p}})
+// conversation は、画像、ツールの呼び出しとその答えを含む会話。どのプロバイダーのテストでも使う。
+func conversation() llm.Request {
+	return llm.Request{
+		Model:  "test-model",
+		System: "あなたは助手です",
+		Messages: []llm.Message{
+			{Role: "user", Text: "この画像は?", Images: []llm.Image{{MIME: "image/png", Data: []byte("PNG")}}},
+			{Role: "assistant", Text: "調べます", ToolCalls: []llm.ToolCall{
+				{ID: "call_1", Name: "lookup", Args: json.RawMessage(`{"q":"a"}`)},
+				{ID: "call_2", Name: "lookup", Args: json.RawMessage(`{"q":"b"}`)},
+			}},
+			{Role: "tool", ToolCallID: "call_1", ToolName: "lookup", Text: "答えA"},
+			{Role: "tool", ToolCallID: "call_2", ToolName: "lookup", Text: "答えB"},
+		},
+		Tools: []llm.Tool{{
+			Name:        "lookup",
+			Description: "調べる",
+			Schema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"q": map[string]any{"type": "string"}},
+				"required":   []any{"q"},
+			},
+		}},
+	}
+}
+
+var answerSchema = map[string]any{
+	"type":       "object",
+	"properties": map[string]any{"answer": map[string]any{"type": "string"}},
+	"required":   []any{"answer"},
+}
+
+func TestNew(t *testing.T) {
+	for _, p := range llm.Providers {
+		baseURL := ""
+		if p == "openai-compatible" {
+			baseURL = "http://127.0.0.1:1/v1"
+		}
+		if _, err := llm.New(p, baseURL, "key", nil); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	if _, err := llm.New("openai-compatible", "", "key", nil); err == nil {
+		t.Error("openai-compatible にベース URL が無くても作れてしまいました")
+	}
+	if _, err := llm.New("unknown", "", "key", nil); err == nil {
+		t.Error("知らないプロバイダーで作れてしまいました")
+	}
+}
+
+func TestBadMessages(t *testing.T) {
+	c, err := llm.New("openai-compatible", "http://127.0.0.1:1/v1", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := &secrets.Memory{}
-	for origin, key := range keys {
-		store.Set(context.Background(), origin, "api-key", key)
+	for _, msgs := range [][]llm.Message{
+		{{Role: "system", Text: "x"}},
+		{{Role: "tool", Text: "x"}},
+		{{Role: "assistant", Images: []llm.Image{{MIME: "image/png"}}}},
+	} {
+		if _, err := c.Chat(context.Background(), llm.Request{Model: "m", Messages: msgs}); err == nil {
+			t.Errorf("%+v が通ってしまいました", msgs)
+		}
 	}
-	return Agent{Settings: map[string]json.RawMessage{Section: raw}, Secrets: store}
+}
+
+// 誤りの文に API キーが入らないこと。
+func TestErrorHidesKey(t *testing.T) {
+	for _, p := range llm.Providers {
+		rec, url := newRecorder(t, `{}`)
+		rec.reset(401)
+		c, err := llm.New(p, url+"/v1", "very-secret-key", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.Chat(context.Background(), llm.Request{Model: "m", Messages: []llm.Message{{Role: "user", Text: "hi"}}})
+		if err == nil {
+			t.Errorf("%s: 401 なのに成功しました", p)
+		} else if strings.Contains(err.Error(), "very-secret-key") {
+			t.Errorf("%s: 誤りの文に API キーが入っています: %v", p, err)
+		}
+	}
 }

@@ -1,0 +1,119 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// scanInterval は監視フォルダを見る間隔。
+const scanInterval = 5 * time.Second
+
+// schedule はスケジュールと監視フォルダでタスクを起動する。一時停止中は起動しない。
+func (a *App) schedule(ctx context.Context) {
+	last := time.Now()
+	sizes := folderFiles{}
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	nextScan := time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-tick.C:
+			s, err := a.Settings()
+			if err != nil || s.Paused {
+				last = now
+				continue
+			}
+			var next folderFiles // 今回見たファイルだけを覚え直す
+			if !now.Before(nextScan) {
+				nextScan, next = now.Add(scanInterval), folderFiles{}
+			}
+			a.tick(last, now, sizes, next)
+			if next != nil {
+				sizes = next
+			}
+			last = now
+		}
+	}
+}
+
+// tick は last より後で now までに来たスケジュールのタスクを起動する。next があれば監視フォルダも見て、見たファイルの大きさを next に入れる。
+func (a *App) tick(last, now time.Time, sizes, next folderFiles) {
+	active, err := a.DB.ActiveTriggers()
+	if err != nil {
+		a.log.Error("タスクを読めません", "err", err)
+		return
+	}
+	for taskID, raw := range active {
+		var triggers []Trigger
+		_ = json.Unmarshal(raw, &triggers)
+		for _, tr := range triggers {
+			switch tr.Type {
+			case TriggerSchedule:
+				if at, ok := tr.Next(last); ok && !at.After(now) {
+					a.startLogged(taskID, RunTrigger{Type: TriggerSchedule, Time: at.Format(time.RFC3339)}, "")
+				}
+			case TriggerFolder:
+				if next != nil {
+					a.scanFolder(taskID, tr.Folder, sizes, next)
+				}
+			}
+		}
+	}
+}
+
+func (a *App) startLogged(taskID string, trigger RunTrigger, file string) {
+	if _, err := a.StartTask(taskID, trigger, file); err != nil {
+		a.log.Error("タスクを起動できません", "task", taskID, "err", err)
+	}
+}
+
+// scanFolder は監視フォルダの、まだ渡していないファイルを 1 つずつ渡して起動する。
+// folderFiles は監視フォルダで前回見たファイル(タスクとパスごと)。
+// 書き込み中のファイルを渡さないように、大きさが変わらなくなってから渡す。渡したものは andy.db に問い合わせ直さない。
+type folderFiles map[string]folderFile
+
+type folderFile struct {
+	size, mtime int64
+	handled     bool
+}
+
+func (a *App) scanFolder(taskID, folder string, sizes, next folderFiles) {
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		path := filepath.Join(folder, e.Name())
+		key := taskID + "\x00" + path
+		cur := folderFile{size: info.Size(), mtime: info.ModTime().UnixMilli()}
+		prev, ok := sizes[key]
+		if ok && prev.size == cur.size && prev.mtime == cur.mtime {
+			cur.handled = prev.handled
+		}
+		next[key] = cur
+		if cur.handled || !ok || prev.size != cur.size || time.Since(info.ModTime()) < scanInterval {
+			continue
+		}
+		seen, err := a.DB.FolderSeen(taskID, path, cur.size, cur.mtime)
+		if err != nil {
+			continue
+		}
+		cur.handled = true
+		next[key] = cur
+		if !seen {
+			a.startLogged(taskID, RunTrigger{Type: TriggerFolder}, path)
+		}
+	}
+}

@@ -1,176 +1,138 @@
-// Package llm は、設定 llm の接続先の LLM に問い合わせる。シナリオの操作 llm と、
-// ツールを使って会話に答えるエージェント(コーディネーターと調査係)が使う。
-//
-// API キーは設定した接続先のオリジンで保管庫から引き、その接続先にだけ送る。SDK が環境変数から読むものは使わない。
+// Package llm は、OpenAI・Anthropic・Google・OpenAI 互換サーバーの LLM を同じ形で呼ぶ。
 package llm
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"fmt"
-	"maps"
-	"path/filepath"
-	"slices"
+	"net/http"
 	"strings"
-
-	"github.com/macrat/agentic-andy/internal/op"
-	"github.com/macrat/agentic-andy/internal/schema"
 )
 
-// Section は設定の節の名前。
-const Section = "llm"
-
-// Settings は設定の節 llm のうち、LLM の接続先。
-type Settings struct {
-	// Model は、モデルを省いたときに使う `プロバイダ/モデル名`。
-	Model string `json:"model"`
-	// Providers は `プロバイダ/モデル名` のプロバイダ。
-	Providers map[string]Provider `json:"providers"`
+// Image は会話に添える画像。MIME は image/png か image/jpeg。
+type Image struct {
+	MIME string
+	Data []byte
 }
 
-// Provider は LLM の接続先。
-type Provider struct {
-	// Type は API の種類。openai は Chat Completions で、OpenAI 互換のサーバー(Ollama など)にも使う。
-	Type string `json:"type"`
-	// BaseURL は SDK のベース URL。省くと種類ごとの公式の接続先。
-	BaseURL string `json:"baseURL"`
-	// MaxTokens は出力の上限。省くと Anthropic は 16384、ほかは API の既定値。
-	MaxTokens int64 `json:"maxTokens"`
-	// APIKey は API キーの秘密情報。BaseURL のオリジンで引く。省くと送らない。
-	APIKey op.Value `json:"apiKey,omitzero"`
-}
-
-// ModelID は `プロバイダ/モデル名` の JSON Schema。
-var ModelID = map[string]any{"type": "string", "pattern": "^[a-z0-9-]+/.+$"}
-
-// BaseURL は接続先の URL の JSON Schema。
-var BaseURL = map[string]any{"type": "string", "pattern": "^https?://"}
-
-// SettingsProperties は設定の節 llm のうち、Settings のプロパティの JSON Schema。
-var SettingsProperties = map[string]any{
-	"model": ModelID,
-	"providers": map[string]any{
-		"type":          "object",
-		"propertyNames": map[string]any{"pattern": "^[a-z0-9-]+$"},
-		"additionalProperties": map[string]any{
-			"type": "object", "additionalProperties": false, "required": []any{"type"},
-			"properties": map[string]any{
-				"type":      map[string]any{"enum": slices.Sorted(maps.Keys(apis))},
-				"baseURL":   BaseURL,
-				"maxTokens": map[string]any{"type": "integer", "minimum": 1},
-				"apiKey":    op.SecretSchema,
-			},
-		},
-	},
-}
-
-// Role は会話の発言者。
-type Role string
-
-const (
-	User      Role = "user"
-	Assistant Role = "assistant"
-)
-
-// Turn は会話の 1 つの発言。Files は user の発言に添えるファイル。
-type Turn struct {
-	Role  Role
-	Text  string
-	Files []File
-}
-
-// File は LLM に直接見せるファイル(PDF か画像)。
-type File struct {
+// ToolCall はモデルが求めたツールの呼び出し。Args は引数の JSON。
+type ToolCall struct {
+	ID   string
 	Name string
-	// MediaType は application/pdf・image/png・image/jpeg・image/gif・image/webp のどれか。
-	MediaType string
-	Data      []byte
+	Args json.RawMessage
 }
 
-// MaxFileSize は LLM に直接見せる 1 つのファイルの大きさの上限。どの API も受け付ける大きさにとどめる。
-const MaxFileSize = 20 << 20
-
-// mediaTypes は LLM に直接見せられるファイルの拡張子ごとの種類。
-var mediaTypes = map[string]string{
-	".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-	".gif": "image/gif", ".webp": "image/webp",
+// Message は会話の 1 つの発言。
+type Message struct {
+	Role       string // "user" | "assistant" | "tool"
+	Text       string
+	Images     []Image    // user のときだけ使う
+	ToolCalls  []ToolCall // assistant のときに使う
+	ToolCallID string     // tool のとき、どの呼び出しへの答えか
+	ToolName   string     // tool のとき、ツールの名前 (Google が必要とする)
 }
 
-// NewFile は、名前の拡張子で種類を決めて LLM に見せるファイルを作る。PDF と画像だけを受け付ける。
-func NewFile(name string, data []byte) (File, error) {
-	mt, ok := mediaTypes[strings.ToLower(filepath.Ext(name))]
-	if !ok {
-		return File{}, fmt.Errorf("%s: LLM に直接見せられるのは PDF と画像(PNG・JPEG・GIF・WebP)だけです", name)
-	}
-	if len(data) > MaxFileSize {
-		return File{}, fmt.Errorf("%s: LLM に直接見せられるファイルは %d MB まで", name, MaxFileSize>>20)
-	}
-	return File{Name: name, MediaType: mt, Data: data}, nil
+// Tool はモデルに使わせるツール。Schema は引数 (object) の JSON Schema。
+type Tool struct {
+	Name, Description string
+	Schema            map[string]any
 }
 
-// Request は LLM への問い合わせ。
 type Request struct {
-	System string
-	// Turns は会話。同じ発言者が続く発言はつなぎ、assistant から始まるなら前に user の発言を足す。
-	Turns []Turn
-	// Tools があれば、LLM が呼んだツールを動かして結果を返すことを、LLM がツールを呼ばずに答えるまで繰り返す。
-	Tools []Tool
-	// Schema があれば、それに合う JSON を出させる。確かめるのは呼んだ側。
-	Schema map[string]any
+	Model    string
+	System   string
+	Messages []Message
+	Tools    []Tool
+	// JSONSchema があるときは、この形の JSON で答えさせる。答えの JSON は Response.Text に入る。
+	JSONSchema map[string]any
+	// MaxTokens は答えの長さの上限。0 ならプロバイダーの既定値 (Anthropic は必須なので 8192)。
+	MaxTokens int
 }
 
-// Generate は、env の設定 llm のモデル id(`プロバイダ/モデル名`。空なら既定のモデル)に問い合わせ、答えの文を返す。
-// API キーは env で引くので、エラーから伏せるのは env.Redact で行う。
-func Generate(ctx context.Context, env *op.Env, id string, req Request) (string, error) {
-	settings, err := op.Settings[Settings](env, Section)
-	if err != nil {
-		return "", err
-	}
-	if id == "" {
-		id = settings.Model
-	}
-	name, model, ok := strings.Cut(id, "/")
-	if !ok {
-		return "", errors.New("model を書くか、設定 llm の model に既定のモデルを書いてください")
-	}
-	p, ok := settings.Providers[name]
-	if !ok {
-		return "", fmt.Errorf("設定 llm の providers にプロバイダ %s がありません", name)
-	}
-	a := apis[p.Type]
-	r := request{baseURL: p.BaseURL, model: model, maxTokens: p.MaxTokens, system: req.System, turns: normalize(req.Turns), schema: req.Schema}
-	if r.baseURL == "" {
-		r.baseURL = a.baseURL
-	}
-	if r.apiKey, err = p.APIKey.Reveal(ctx, env, r.baseURL); err != nil {
-		return "", err
-	}
-	for _, t := range req.Tools {
-		compiled, err := schema.Compile(t.Schema)
-		if err != nil {
-			return "", fmt.Errorf("ツール %s の入力の JSON Schema が読めません: %w", t.Name, err)
-		}
-		r.tools = append(r.tools, tool{t, compiled})
-	}
-	return a.generate(ctx, r)
+type Response struct {
+	Text      string
+	ToolCalls []ToolCall
 }
 
-// normalize は、会話を user から始まり user と assistant が交互に並ぶ形にする。どの API もこの形なら受け付ける。
-func normalize(turns []Turn) []Turn {
-	var out []Turn
-	for _, t := range turns {
-		if t.Role != Assistant {
-			t.Role = User
+type Client interface {
+	Chat(ctx context.Context, req Request) (*Response, error)
+}
+
+// Providers は New に渡せるプロバイダーの名前。
+var Providers = []string{"openai", "anthropic", "google", "openai-compatible"}
+
+// maxRetries は、混んでいる(429)ときやサーバーの誤り(5xx)のときにやり直す回数。
+const maxRetries = 2
+
+// New はプロバイダーのクライアントを作る。
+// baseURL は openai-compatible では必須、ほかは空なら公式の URL を使う。httpClient が nil なら既定のものを使う。
+func New(provider, baseURL, apiKey string, httpClient *http.Client) (Client, error) {
+	switch provider {
+	case "openai":
+		return newOpenAI(baseURL, apiKey, httpClient, false), nil
+	case "openai-compatible":
+		if baseURL == "" {
+			return nil, fmt.Errorf("openai-compatible にはベース URL が必要です")
 		}
-		if len(out) == 0 && t.Role == Assistant {
-			out = append(out, Turn{Role: User, Text: "(会話の始まり)"})
-		}
-		if n := len(out); n > 0 && out[n-1].Role == t.Role {
-			out[n-1].Text += "\n\n" + t.Text
-			out[n-1].Files = append(out[n-1].Files, t.Files...)
-			continue
-		}
-		out = append(out, t)
+		return newOpenAI(baseURL, apiKey, httpClient, true), nil
+	case "anthropic":
+		return newAnthropic(baseURL, apiKey, httpClient), nil
+	case "google":
+		return newGoogle(baseURL, apiKey, httpClient)
+	default:
+		return nil, fmt.Errorf("知らないプロバイダーです: %q (使えるもの: %s)", provider, strings.Join(Providers, ", "))
 	}
-	return out
+}
+
+// checkMessages は、どのプロバイダーでも送れない会話をはじく。
+func checkMessages(msgs []Message) error {
+	for i, m := range msgs {
+		switch m.Role {
+		case "user":
+		case "assistant":
+			if len(m.Images) > 0 {
+				return fmt.Errorf("%d 番目の発言: 画像は user の発言にだけ付けられます", i)
+			}
+		case "tool":
+			if m.ToolCallID == "" {
+				return fmt.Errorf("%d 番目の発言: tool の発言に ToolCallID がありません", i)
+			}
+			if len(m.Images) > 0 {
+				return fmt.Errorf("%d 番目の発言: 画像は user の発言にだけ付けられます", i)
+			}
+		default:
+			return fmt.Errorf("%d 番目の発言: 知らない役割です: %q", i, m.Role)
+		}
+	}
+	return nil
+}
+
+// argsJSON は送るためのツール引数。空なら {} にする。
+func argsJSON(args json.RawMessage) json.RawMessage {
+	if len(args) == 0 {
+		return json.RawMessage("{}")
+	}
+	return args
+}
+
+// parseArgs はモデルが返した引数の文字列を JSON にする。
+// JSON として読めないときは、その文字列を JSON の文字列にして返す。
+// こうすると呼ぶ側の引数の検査で誤りになり、モデルに直させられる。
+func parseArgs(s string) json.RawMessage {
+	if strings.TrimSpace(s) == "" {
+		return json.RawMessage("{}")
+	}
+	if json.Valid([]byte(s)) {
+		return json.RawMessage(s)
+	}
+	b, _ := json.Marshal(s)
+	return b
+}
+
+// toolSchema はツールの引数の JSON Schema。無ければ引数なしの object にする。
+func toolSchema(t Tool) map[string]any {
+	if t.Schema == nil {
+		return map[string]any{"type": "object", "properties": map[string]any{}}
+	}
+	return t.Schema
 }

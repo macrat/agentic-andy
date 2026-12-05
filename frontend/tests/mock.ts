@@ -1,212 +1,122 @@
-import type { Page, Route } from "@playwright/test";
-import type {
-  Artifact,
-  ChatMessage,
-  Ref,
-  Revision,
-  Run,
-  RunSummary,
-  Secret,
-  Settings,
-  Task,
-} from "../src/api.ts";
-
-const scenario = {
-  origins: ["https://example.com"],
-  params: { keyword: { type: "string" } },
-  steps: [
-    { id: "open", op: "browser.open", args: { url: "https://example.com/login" } },
-    {
-      id: "post",
-      op: "browser.click",
-      args: { selector: "#q", fill: { "#q": { $ref: "keyword" } } },
-    },
-  ],
-};
-export const revision = (version: string, extra: Partial<Revision> = {}): Revision => ({
-  version,
-  scenario,
-  trigger: { schedule: "0 9 * * 1-5", args: { keyword: "請求書" } },
-  flows: [{
-    step: "post",
-    path: "/steps/1",
-    to: "browser.click:https://example.com",
-    from: ["param:keyword"],
-    trial: false,
-  }],
-  ...extra,
-});
-
-/** 画面のテスト用に、常駐サーバーの API を手元の値で真似る。chat は POST /chat への返事を決める。 */
-export async function mockApi(
-  page: Page,
-  { settings = { llm: { model: "anthropic/claude-sonnet-5-5" } } as Settings, reply = (_text: string): Ref[] => [] } = {},
-) {
-  const state = {
-    tasks: {
-      "daily-report": {
-        name: "daily-report",
-        approved: true,
-        enabled: true,
-        pending: false,
-        current: revision("v1"),
-        next: "2026-12-07T00:00:00Z",
-      },
-    } as Record<string, Task>,
-    runs: [{
-      id: "run-1",
-      task: "daily-report",
-      version: "v1",
-      kind: "manual",
-      state: "failed",
-      error: { path: "/steps/1", message: "セレクタ #q が見つかりません", key: "post" },
-      createdAt: "2026-12-04T00:00:00Z",
-      updatedAt: "2026-12-04T00:01:00Z",
-    }] as RunSummary[],
-    artifacts: [{
-      run: "run-1",
-      task: "daily-report",
-      name: "請求書 1.pdf",
-      size: 2048,
-      createdAt: "2026-12-04T00:00:40Z",
-      expiresAt: "2027-12-04T00:00:40Z",
-    }] as Artifact[],
-    calls: [] as string[],
-    chat: [] as ChatMessage[],
-    secrets: [] as (Secret & { value?: string })[],
-    settings,
-    paused: false,
-  };
-  const summary = (t: Task) => {
-    const { current, draft, ...rest } = t;
-    return { ...rest, trigger: current?.trigger, pending: !!draft, last: state.runs.find((r) => r.task === t.name) };
-  };
-
-  await page.route("**/api/**", async (route: Route) => {
-    const request = route.request();
-    const path = new URL(request.url()).pathname.replace(/^\/api/, "");
-    const body = request.postDataJSON();
-    const key = `${request.method()} ${path}`;
-    state.calls.push(key);
-    const json = (value: unknown, status = 200) =>
-      route.fulfill({ status, json: value });
-    const none = () => route.fulfill({ status: 204 });
-    const errors = (path: string, message: string, status = 400) =>
-      json({ errors: [{ path, message }] }, status);
-    let m;
-
-    if (key === "GET /tasks") return json(Object.values(state.tasks).map(summary));
-    if ((m = key.match(/^GET \/tasks\/([^/]+)$/))) {
-      const t = state.tasks[m[1]];
-      if (!t) return errors("", "ありません", 404);
-      const trial = (r?: Revision) =>
-        r && { ...r, trial: state.runs.find((x) => x.task === t.name && x.kind === "trial" && x.version === r.version) };
-      return json({ ...t, ...summary(t), current: trial(t.current), draft: trial(t.draft) });
-    }
-    if ((m = key.match(/^DELETE \/tasks\/([^/]+)$/))) {
-      delete state.tasks[m[1]];
-      return none();
-    }
-    if ((m = key.match(/^PUT \/tasks\/([^/]+)\/draft$/))) {
-      if (!body.scenario) return errors("/scenario", "シナリオが要る");
-      const t = state.tasks[m[1]] ??= { name: m[1], approved: false, enabled: false, pending: true };
-      t.draft = revision("v2", { trigger: body.trigger, scenario: body.scenario });
-      return json(t.draft);
-    }
-    if ((m = key.match(/^DELETE \/tasks\/([^/]+)\/draft$/))) {
-      delete state.tasks[m[1]].draft;
-      return none();
-    }
-    if ((m = key.match(/^POST \/tasks\/([^/]+)\/approve$/))) {
-      const t = state.tasks[m[1]];
-      if (t.draft?.version !== body.version) return errors("/version", "版が違います");
-      if (!t.approved) t.enabled = true;
-      Object.assign(t, { current: t.draft, approved: true, draft: undefined });
-      return none();
-    }
-    if ((m = key.match(/^PUT \/tasks\/([^/]+)\/enabled$/))) {
-      state.tasks[m[1]].enabled = body.enabled;
-      return none();
-    }
-    if ((m = key.match(/^POST \/tasks\/([^/]+)\/runs$/))) {
-      const t = state.tasks[m[1]];
-      const run: RunSummary = {
-        id: `run-${state.runs.length + 1}`,
-        task: m[1],
-        version: ((body?.trial && t.draft) || t.current)!.version,
-        kind: body?.trial ? "trial" : "manual",
-        state: "done",
-        createdAt: "2026-12-05T00:00:00Z",
-        updatedAt: "2026-12-05T00:00:10Z",
-      };
-      state.runs.unshift(run);
-      return json({ id: run.id });
-    }
-    if (key === "GET /scheduler") return json({ paused: state.paused });
-    if (key === "PUT /scheduler") {
-      state.paused = body.paused;
-      return none();
-    }
-    if (key === "GET /runs") {
-      const task = new URL(request.url()).searchParams.get("task");
-      return json(state.runs.filter((r) => !task || r.task === task));
-    }
-    if ((m = key.match(/^GET \/runs\/([^/]+)$/))) {
-      const r = state.runs.find((r) => r.id === m![1])!;
-      const artifacts = state.artifacts.filter((a) => a.run === r.id);
-      return json({ ...r, scenario, artifacts } satisfies Run);
-    }
-    if ((m = key.match(/^POST \/runs\/([^/]+)\/(resume|cancel|effects|skip)$/))) {
-      const r = state.runs.find((r) => r.id === m![1])!;
-      if (m[2] === "resume") Object.assign(r, { state: "running", error: undefined });
-      if (m[2] === "skip") r.state = "skipped";
-      return none();
-    }
-    if (key.endsWith("/events")) {
-      return route.fulfill({
-        headers: { "content-type": "text/event-stream" },
-        body: path === "/events" ? "" : `data: ${
-          JSON.stringify({ time: "2026-12-04T00:00:30Z", type: "error", key: "post", path: "/steps/1", error: "セレクタ #q が見つかりません" })
-        }\n\n`,
-      });
-    }
-    if (key === "GET /artifacts") {
-      const task = new URL(request.url()).searchParams.get("task");
-      return json(state.artifacts.filter((a) => a.task === task));
-    }
-    if (key === "GET /settings/schema") {
-      const days = (d: number) => ({ properties: { retentionDays: { type: "integer", default: d } } });
-      return json({ properties: { artifacts: days(365), runs: days(30) } });
-    }
-    if (key === "GET /chat") return json(state.chat);
-    if (key === "POST /chat") {
-      const files = (body.files ?? []).map((f: { name: string; content: string }, i: number) => ({
-        run: `chat-${state.chat.length}-${i}`,
-        name: f.name,
-        size: atob(f.content).length,
-      }));
-      state.chat.push(
-        { role: "user", text: body.text, refs: body.refs, ...(files.length ? { files } : {}) },
-        { role: "assistant", text: `**${body.text}** を受けました。`, refs: reply(body.text) },
-      );
-      return json(state.chat);
-    }
-    if (key === "GET /secrets") return json(state.secrets.map(({ origin, name }) => ({ origin, name })));
-    if (key === "PUT /secrets") {
-      if (!body.value) return errors("/value", "値が要る");
-      state.secrets = [...state.secrets.filter((s) => s.origin !== body.origin || s.name !== body.name), body];
-      return none();
-    }
-    if (key === "DELETE /secrets") {
-      state.secrets = state.secrets.filter((s) => s.origin !== body.origin || s.name !== body.name);
-      return none();
-    }
-    if (key === "GET /settings") return json(state.settings);
-    if (key === "PUT /settings") {
-      state.settings = body;
-      return none();
-    }
-    return errors("", `未対応: ${key}`, 404);
+// 画面のテストで Go(internal/gui.Service)の代わりをする。ブラウザの中で動く。
+export function installMock(initial: { setupNeeded?: boolean } = {}) {
+  type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+  const emit = (topic: string, data?: unknown) => setTimeout(() => (window as Any).__andyEmit?.(topic, data), 0);
+  const now = () => new Date().toISOString();
+  const report = (extraDest?: string) => ({
+    reads: [{ source: "https://example.com", type: "string" }],
+    sends: [{ dest: "https://example.com", data: [{ Type: "string", Sources: ["secret:https://example.com password"] }] },
+      ...(extraDest ? [{ dest: extraDest, data: [{ Type: "string", Sources: ["https://example.com"] }] }] : [])],
+    secrets: [{ origin: "https://example.com", name: "password" }],
+    limits: [{ step: "send", op: "browser.click", max: 10, per: "day" }],
+    output: "null",
   });
-  return state;
+  const scenario = {
+    steps: [
+      { id: "open", op: "browser.open", args: { url: "https://example.com/login" } },
+      { id: "check", if: "$x > 1", then: [{ id: "send", op: "browser.click", args: { selector: "#send" }, limit: { max: 10, per: "day" } }], else: [] },
+    ],
+  };
+  const s: Any = {
+    settings: { connections: [{ name: "openai", provider: "openai" }], coordinator: initial.setupNeeded ? "" : "openai/model", investigator: "", artifactDays: 365, runDays: 30, paused: false },
+    keys: { openai: true } as Record<string, boolean>,
+    secrets: [{ origin: "https://example.com", name: "password" }],
+    secretValues: {} as Record<string, string>,
+    tasks: [{
+      id: "t1", title: "応募の送信", description: "毎朝送る", enabled: true, browserVisible: false, activeVersion: 1, createdAt: now(), updatedAt: now(),
+      active: { taskId: "t1", version: 1, scenario, triggers: [{ type: "schedule", cron: "0 9 * * *" }], report: report(), author: "human", status: "active" },
+      running: 0, waiting: [], nextRun: now(),
+    }],
+    runs: [{ id: "r1", taskId: "t1", version: 1, trigger: { type: "schedule" }, status: "failed", errorStep: "send", error: "要素がありません", startedAt: now(),
+      investigation: { cause: "ボタンの id が変わった", confidence: "高", fix: "selector を #submit にする" }, scenario,
+      events: [{ seq: 1, at: now(), step: "open", kind: "op", message: "browser.open" }, { seq: 2, at: now(), step: "open", kind: "sent", message: "ページを開きました" }] }],
+    approvals: {
+      a1: { id: "a1", kind: "task", taskId: "t1", status: "pending", createdAt: now(), task: null,
+        version: { taskId: "t1", version: 2, scenario, triggers: [{ type: "schedule", cron: "0 9 * * *" }], report: report("llm:openai"), author: "ai", status: "pending" } },
+      a2: { id: "a2", kind: "oneshot", status: "pending", createdAt: now(), oneShot: { scenario, report: report(), purpose: "ページの見出しを読む" } },
+    } as Record<string, Any>,
+    secretRequests: { s1: { id: "s1", origin: "https://example.com", name: "token", reason: "ログインに使う", done: false } } as Record<string, Any>,
+    chat: [] as Any[],
+    calls: [] as Any[],
+    thinking: false,
+  };
+  s.approvals.a1.task = s.tasks[0];
+  s.approvals.a1.previous = s.tasks[0].active;
+  let nextId = 1;
+  const post = (m: Any) => { s.chat.push({ id: nextId++, at: now(), ...m }); emit("chat"); };
+  post({ role: "user", text: "毎朝送って" });
+  post({ role: "coordinator", text: "タスクを**変更**しました。承認をお願いします。" });
+  post({ role: "coordinator", text: "タスク「応募の送信」の承認をお願いします。", cardKind: "approval", cardRef: "a1" });
+  post({ role: "coordinator", text: "シナリオを 1 回だけ実行する承認をお願いします。", cardKind: "approval", cardRef: "a2" });
+  post({ role: "coordinator", text: "https://example.com で使う「token」を入力してください。", cardKind: "secret", cardRef: "s1" });
+  post({ role: "coordinator", text: "タスク「応募の送信」の実行が失敗しました。", cardKind: "failure", cardRef: "r1" });
+
+  const runView = (id: string) => {
+    const r = s.runs.find((r: Any) => r.id === id);
+    const open = !r.endedAt && !["skip", "disable"].includes(r.decision);
+    return { ...r, events: [...r.events], taskTitle: "応募の送信", canCancel: open, canResume: open && r.status !== "running", awaitingDecision: open && r.status === "failed" && !r.decision };
+  };
+  const andy: Record<string, (...a: Any[]) => unknown> = {
+    State: () => ({ setupNeeded: s.settings.coordinator === "", paused: s.settings.paused, thinking: s.thinking }),
+    Settings: () => ({ ...s.settings, keys: s.keys, providers: ["openai", "anthropic", "google", "openai-compatible", "typesafe"] }),
+    SaveSettings: (st: Any, keys: Record<string, string>) => {
+      s.calls.push(["SaveSettings", st, keys]);
+      s.settings = { ...st };
+      for (const k of Object.keys(keys)) if (keys[k]) s.keys[k] = true;
+      emit("settings");
+    },
+    SetPaused: (p: boolean) => { s.settings.paused = p; emit("settings"); },
+    Secrets: () => s.secrets,
+    SetSecret: (origin: string, name: string, value: string) => {
+      if (!/^https?:\/\/[^/]+$/.test(origin)) throw new Error("オリジンが正しくありません");
+      s.secretValues[origin + " " + name] = value;
+      if (!s.secrets.some((x: Any) => x.origin === origin && x.name === name)) s.secrets.push({ origin, name });
+      emit("settings");
+    },
+    DeleteSecret: (origin: string, name: string) => { s.secrets = s.secrets.filter((x: Any) => !(x.origin === origin && x.name === name)); emit("settings"); },
+    Tasks: () => s.tasks.map((t: Any) => ({ ...t, triggers: t.active?.triggers ?? [], pending: !!t.pending, lastStatus: t.lastRun?.status })),
+    Task: (id: string) => { const t = s.tasks.find((x: Any) => x.id === id); if (!t) throw new Error("見つかりません"); return t; },
+    Check: (v: Any) => {
+      const errors: Any[] = [];
+      const walk = (steps: Any[]) => steps?.forEach((st) => { if (st.op === "nope") errors.push({ step: st.id, message: "操作 nope はありません" }); walk(st.then); walk(st.else); walk(st.do); });
+      walk(v.steps);
+      return { ...report(), errors };
+    },
+    SaveTask: (id: string, { title, description, scenario, triggers, browserVisible }: Any) => {
+      s.calls.push(["SaveTask", id, title, JSON.stringify(scenario)]);
+      const chk = andy.Check(scenario) as Any;
+      if (chk.errors.length) return { problems: chk };
+      let t = s.tasks.find((x: Any) => x.id === id);
+      if (!t) { t = { id: "t" + (s.tasks.length + 1), enabled: true, running: 0, waiting: [], activeVersion: 0, createdAt: now() }; s.tasks.push(t); }
+      Object.assign(t, { title, description, browserVisible, activeVersion: t.activeVersion + 1,
+        active: { version: t.activeVersion + 1, scenario, triggers, report: report(), author: "human", status: "active" } });
+      emit("tasks");
+      return { task: t };
+    },
+    SetEnabled: (id: string, e: boolean) => { s.tasks.find((x: Any) => x.id === id).enabled = e; emit("tasks"); },
+    DeleteTask: (id: string) => { s.tasks = s.tasks.filter((x: Any) => x.id !== id); emit("tasks"); },
+    RunTask: (id: string) => { s.calls.push(["RunTask", id]); return {}; },
+    ExportTask: () => true,
+    ImportTask: () => null,
+    Runs: (taskId: string) => s.runs.filter((r: Any) => !taskId || r.taskId === taskId),
+    Run: (id: string) => runView(id),
+    RunEvents: (id: string, after: number) => s.runs.find((r: Any) => r.id === id).events.filter((e: Any) => e.seq > after),
+    CancelRun: (id: string) => { s.calls.push(["CancelRun", id]); },
+    ResumeRun: (id: string) => { s.calls.push(["ResumeRun", id]); },
+    Chat: () => s.chat,
+    SendChat: (text: string, files: Any[]) => {
+      s.calls.push(["SendChat", text, files.map((f) => f.name)]);
+      post({ role: "user", text, attachments: files.map((f) => `chat/x/${f.name}`) });
+      s.thinking = true; emit("thinking");
+      setTimeout(() => { s.thinking = false; post({ role: "coordinator", text: "了解しました。" }); emit("thinking"); }, 50);
+    },
+    Approval: (id: string) => s.approvals[id],
+    Decide: (id: string, d: string) => { s.calls.push(["Decide", id, d]); s.approvals[id].status = ["cancel", "reject"].includes(d) ? "rejected" : "approved"; emit("chat"); },
+    DecideFailure: (id: string, d: string) => { s.calls.push(["DecideFailure", id, d]); s.runs[0].decision = d; emit("runs", id); },
+    SecretRequest: (id: string) => s.secretRequests[id],
+    SubmitSecret: (id: string, v: string) => { s.secretValues[id] = v; s.secretRequests[id].done = true; emit("settings"); },
+    SaveArtifact: () => true,
+  };
+  (window as Any).__andy = andy;
+  (window as Any).__mock = s;
 }

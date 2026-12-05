@@ -1,0 +1,76 @@
+package app
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/macrat/agentic-andy/internal/scenario"
+	"github.com/macrat/agentic-andy/internal/secret"
+	"github.com/macrat/agentic-andy/internal/store"
+)
+
+func validSecret(origin, name string) error {
+	if o, err := scenario.OriginOf(origin); err != nil || o != origin {
+		return fmt.Errorf("オリジン %q は https://example.com のような形で書いてください", origin)
+	}
+	if strings.TrimSpace(name) == "" {
+		return errors.New("秘密情報の名前が空です")
+	}
+	return nil
+}
+
+// SetSecret は秘密情報を保存する(新しく作るか、値を変える)。値は OS のキーチェーンにだけ置く。
+func (a *App) SetSecret(origin, name, value string) error {
+	if err := validSecret(origin, name); err != nil {
+		return err
+	}
+	if value == "" {
+		return errors.New("値が空です")
+	}
+	if err := a.Keys.Set(secret.Account(origin, name), value); err != nil {
+		return err
+	}
+	if err := a.DB.AddSecretRef(store.SecretRef{Origin: origin, Name: name}); err != nil {
+		return err
+	}
+	a.Bus.Publish(TopicSettings, nil)
+	return nil
+}
+
+func (a *App) DeleteSecret(origin, name string) error {
+	if err := a.DB.DeleteSecretRef(store.SecretRef{Origin: origin, Name: name}); err != nil {
+		return err
+	}
+	if err := a.Keys.Delete(secret.Account(origin, name)); err != nil {
+		return err
+	}
+	a.Bus.Publish(TopicSettings, nil)
+	return nil
+}
+
+// RequestSecret は、利用者に秘密情報の入力を頼むカードをチャットに出す。
+func (a *App) RequestSecret(origin, name, reason string) error {
+	if err := validSecret(origin, name); err != nil {
+		return err
+	}
+	r := &store.SecretRequest{ID: store.NewID("s"), Origin: origin, Name: name, Reason: reason}
+	if err := a.DB.CreateSecretRequest(r); err != nil {
+		return err
+	}
+	return a.postCard(fmt.Sprintf("%s で使う「%s」を入力してください。", origin, name), "secret", r.ID)
+}
+
+// SubmitSecret は入力カードに入れた値を保存し、コーディネーターに知らせる(値は知らせない)。
+func (a *App) SubmitSecret(requestID, value string) error {
+	r, err := a.DB.SecretRequest(requestID)
+	if err != nil {
+		return err
+	}
+	if err := a.SetSecret(r.Origin, r.Name, value); err != nil {
+		return err
+	}
+	a.Bus.Publish(TopicChat, nil)
+	a.coord.wake(fmt.Sprintf("利用者が秘密情報 %s %s を入力しました。", r.Origin, r.Name))
+	return nil
+}

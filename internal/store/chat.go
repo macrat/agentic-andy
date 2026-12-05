@@ -1,39 +1,204 @@
 package store
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"slices"
+	"time"
 )
 
-// Chat はコーディネーターとの会話の発言を古い順に返す。
-func (s *Store) Chat(ctx context.Context) ([]json.RawMessage, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT body FROM chat ORDER BY seq`)
+// Approval は承認を待つもの。
+type Approval struct {
+	ID        string          `json:"id"`
+	Kind      string          `json:"kind"` // task, delete, disable, oneshot
+	TaskID    string          `json:"taskId,omitempty"`
+	Version   int             `json:"version,omitempty"`
+	Payload   json.RawMessage `json:"payload"`
+	Status    string          `json:"status"` // pending, approved, rejected
+	CreatedAt time.Time       `json:"createdAt"`
+}
+
+const (
+	ApprovalTask    = "task"
+	ApprovalDelete  = "delete"
+	ApprovalDisable = "disable"
+	ApprovalOneShot = "oneshot"
+
+	ApprovalPending  = "pending"
+	ApprovalApproved = "approved"
+	ApprovalRejected = "rejected"
+)
+
+func (d *DB) CreateApproval(a *Approval) error {
+	a.Status, a.CreatedAt = ApprovalPending, Time(now())
+	_, err := d.db.Exec(`INSERT INTO approvals (id, kind, task_id, version, payload, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, a.Kind, nullStr(a.TaskID), a.Version, string(a.Payload), a.Status, a.CreatedAt.UnixMilli())
+	return err
+}
+
+func (d *DB) Approval(id string) (*Approval, error) {
+	var a Approval
+	var task sql.NullString
+	var payload string
+	var c int64
+	err := d.db.QueryRow(`SELECT id, kind, task_id, COALESCE(version, 0), payload, status, created_at FROM approvals WHERE id = ?`, id).
+		Scan(&a.ID, &a.Kind, &task, &a.Version, &payload, &a.Status, &c)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	a.TaskID, a.Payload, a.CreatedAt = task.String, json.RawMessage(payload), Time(c)
+	return &a, err
+}
+
+// DecideApproval は承認待ちのものを決める。すでに決まっていたら false。
+func (d *DB) DecideApproval(id, status string) (bool, error) {
+	res, err := d.db.Exec(`UPDATE approvals SET status = ?, decided_at = ? WHERE id = ? AND status = ?`, status, now(), id, ApprovalPending)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// SupersedeApprovals は、タスクの同じ種類の承認待ちを取り下げる(新しいものに置き換わるとき)。
+// 取り下げた数を返す。
+func (d *DB) SupersedeApprovals(taskID, kind string) (int64, error) {
+	res, err := d.db.Exec(`UPDATE approvals SET status = ?, decided_at = ? WHERE task_id = ? AND kind = ? AND status = ?`,
+		ApprovalRejected, now(), taskID, kind, ApprovalPending)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// ChatMessage はチャットの 1 つの発言かカード。
+type ChatMessage struct {
+	ID          int64     `json:"id"`
+	At          time.Time `json:"at"`
+	Role        string    `json:"role"` // user, coordinator
+	Text        string    `json:"text"`
+	CardKind    string    `json:"cardKind,omitempty"` // approval, secret, failure
+	CardRef     string    `json:"cardRef,omitempty"`
+	Attachments []string  `json:"attachments,omitempty"`
+}
+
+func (d *DB) AddChat(m *ChatMessage) error {
+	m.At = Time(now())
+	var att any
+	if len(m.Attachments) > 0 {
+		att = toJSON(m.Attachments)
+	}
+	res, err := d.db.Exec(`INSERT INTO chat (at, role, text, card_kind, card_ref, attachments) VALUES (?, ?, ?, ?, ?, ?)`,
+		m.At.UnixMilli(), m.Role, m.Text, m.CardKind, m.CardRef, att)
+	if err != nil {
+		return err
+	}
+	m.ID, err = res.LastInsertId()
+	return err
+}
+
+// Chat はチャットの発言を古い順に返す。before が 0 でなければ、それより前の limit 件。
+func (d *DB) Chat(before int64, limit int) ([]*ChatMessage, error) {
+	q := `SELECT id, at, role, text, card_kind, card_ref, attachments FROM chat`
+	args := []any{}
+	if before > 0 {
+		q += ` WHERE id < ?`
+		args = append(args, before)
+	}
+	q += ` ORDER BY id DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := d.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*ChatMessage{}
+	for rows.Next() {
+		var m ChatMessage
+		var at int64
+		var att sql.NullString
+		if err := rows.Scan(&m.ID, &at, &m.Role, &m.Text, &m.CardKind, &m.CardRef, &att); err != nil {
+			return nil, err
+		}
+		m.At, m.Attachments = Time(at), fromJSON[[]string](att)
+		out = append(out, &m)
+	}
+	slices.Reverse(out)
+	return out, rows.Err()
+}
+
+// History はコーディネーターの会話の記録(LLM に渡すもの)。
+func (d *DB) History() ([]json.RawMessage, error) {
+	rows, err := d.db.Query(`SELECT message FROM coordinator_history ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []json.RawMessage{}
 	for rows.Next() {
-		var body string
-		if err := rows.Scan(&body); err != nil {
+		var s string
+		if err := rows.Scan(&s); err != nil {
 			return nil, err
 		}
-		out = append(out, json.RawMessage(body))
+		out = append(out, json.RawMessage(s))
 	}
 	return out, rows.Err()
 }
 
-// AddChat は会話に発言を順に足す。すべて足すか、何も足さない。
-func (s *Store) AddChat(ctx context.Context, bodies ...json.RawMessage) error {
-	return s.tx(ctx, func(tx *sql.Tx) error { return addChat(ctx, tx, bodies...) })
-}
-
-func addChat(ctx context.Context, db execer, bodies ...json.RawMessage) error {
-	for _, b := range bodies {
-		if _, err := db.ExecContext(ctx, `INSERT INTO chat (body) VALUES (?)`, string(b)); err != nil {
+// SetHistory はコーディネーターの会話の記録を置き換える。
+func (d *DB) SetHistory(msgs []json.RawMessage) error {
+	return d.tx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`DELETE FROM coordinator_history`); err != nil {
 			return err
 		}
+		for _, m := range msgs {
+			if _, err := tx.Exec(`INSERT INTO coordinator_history (message) VALUES (?)`, string(m)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// SecretRequest は、コーディネーターが利用者に頼んだ秘密情報の入力。
+type SecretRequest struct {
+	ID     string `json:"id"`
+	Origin string `json:"origin"`
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+	Done   bool   `json:"done"`
+}
+
+func (d *DB) CreateSecretRequest(r *SecretRequest) error {
+	_, err := d.db.Exec(`INSERT INTO secret_requests (id, origin, name, reason, created_at) VALUES (?, ?, ?, ?, ?)`, r.ID, r.Origin, r.Name, r.Reason, now())
+	return err
+}
+
+func (d *DB) SecretRequest(id string) (*SecretRequest, error) {
+	var r SecretRequest
+	err := d.db.QueryRow(`SELECT id, origin, name, reason FROM secret_requests WHERE id = ?`, id).Scan(&r.ID, &r.Origin, &r.Name, &r.Reason)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
 	}
-	return nil
+	if err != nil {
+		return nil, err
+	}
+	r.Done, err = d.HasSecretRef(SecretRef{r.Origin, r.Name})
+	return &r, err
+}
+
+// PendingApproval はタスクの種類 kind の承認待ちの ID。なければ空。
+func (d *DB) PendingApproval(taskID, kind string) (string, error) {
+	var id string
+	err := d.db.QueryRow(`SELECT id FROM approvals WHERE task_id = ? AND kind = ? AND status = ? ORDER BY created_at DESC LIMIT 1`, taskID, kind, ApprovalPending).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+func (d *DB) SetChatAttachments(id int64, names []string) error {
+	_, err := d.db.Exec(`UPDATE chat SET attachments = ? WHERE id = ?`, toJSON(names), id)
+	return err
 }

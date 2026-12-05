@@ -1,5 +1,5 @@
-node_modules
+node_modules/
 dist/*
 !dist/.gitkeep
-test-results
-playwright-report
+test-results/
+playwright-report/
