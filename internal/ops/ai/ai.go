@@ -27,6 +27,9 @@ import (
 // Ops は LLM と Jev の操作。
 func Ops() []*engine.Op { return []*engine.Op{chat, jev} }
 
+// ProviderJev は Jev(TypeSafe AI)の接続の種類。jev.judge は、connection を省くとこの名前の接続を使う。
+const ProviderJev = "typesafe"
+
 // SplitModel は "接続先/モデル" を分ける。
 func SplitModel(ref string) (conn, model string, err error) {
 	conn, model, ok := strings.Cut(ref, "/")
@@ -36,16 +39,16 @@ func SplitModel(ref string) (conn, model string, err error) {
 	return conn, model, nil
 }
 
-// Client は設定の接続先から LLM のクライアントを作る。hc が nil なら既定の HTTP クライアントを使う。
-func Client(svc engine.Services, conn string, hc *http.Client) (llm.Client, error) {
+// Client は設定の接続先から LLM のクライアントを作る。
+func Client(svc engine.Services, conn string) (llm.Client, error) {
 	c, err := svc.Connection(conn)
 	if err != nil {
 		return nil, err
 	}
-	if c.Provider == "typesafe" {
+	if c.Provider == ProviderJev {
 		return nil, fmt.Errorf("接続先 %s は Jev 用です。LLM には使えません", conn)
 	}
-	return llm.New(c.Provider, c.BaseURL, c.APIKey, hc)
+	return llm.New(c.Provider, c.BaseURL, c.APIKey, nil)
 }
 
 var chat = &engine.Op{
@@ -109,7 +112,7 @@ func runChat(ctx context.Context, c *engine.Call, args map[string]any) (any, err
 	if err != nil {
 		return nil, err
 	}
-	client, err := Client(c.Env.Services, conn, nil)
+	client, err := Client(c.Env.Services, conn)
 	if err != nil {
 		return nil, err
 	}
@@ -310,13 +313,13 @@ func runJev(ctx context.Context, c *engine.Call, args map[string]any) (any, erro
 		return nil, err
 	}
 	if name == "" {
-		name = "typesafe"
+		name = ProviderJev
 	}
 	conn, err := c.Env.Services.Connection(name)
 	if err != nil {
 		return nil, err
 	}
-	if conn.Provider != "typesafe" {
+	if conn.Provider != ProviderJev {
 		return nil, fmt.Errorf("接続先 %s は Jev(typesafe)ではありません", name)
 	}
 	model, err := engine.ArgString(args, "model")

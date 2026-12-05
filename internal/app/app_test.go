@@ -296,6 +296,38 @@ func TestWaitSurvivesRestart(t *testing.T) {
 	waitRun(t, a, run.ID, store.RunSucceeded)
 }
 
+// 調べ終える前に終了した失敗は、次に起動したときに調べ直して失敗カードを出す。
+func TestFailureIsInvestigatedAfterRestart(t *testing.T) {
+	e := newEnv(t)
+	a := e.open()
+	res, err := a.SaveTask(AuthorHuman, "", spec(`[{"id": "b", "fail": "\"だめ\""}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Close()
+	db, err := store.Open(e.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := &store.Run{ID: "r1", TaskID: res.Task.ID, Version: 1, Scenario: json.RawMessage(`{"steps": []}`), Trigger: json.RawMessage(`{}`), Status: store.RunRunning}
+	if err := db.CreateRun(run); err != nil {
+		t.Fatal(err)
+	}
+	run.Status, run.ErrorStep, run.Error = store.RunFailed, "b", "だめ"
+	if err := db.UpdateRun(run); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	e.llm.Push(fakeai.Reply{Text: "調べました"})
+	e.llm.Push(fakeai.Reply{Text: `{"cause": "式の誤り", "confidence": "高", "fix": "fail を消す"}`})
+	a = e.open()
+	defer a.Close()
+	waitFor(t, "失敗カードが出ない", func() bool {
+		msgs, _ := a.db.Chat(0, 10)
+		return len(msgs) > 0 && msgs[len(msgs)-1].CardKind == "failure" && msgs[len(msgs)-1].CardRef == "r1"
+	})
+}
+
 func TestFolderTrigger(t *testing.T) {
 	a, _ := openApp(t)
 	folder := t.TempDir()

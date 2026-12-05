@@ -213,7 +213,7 @@ func (a *App) agent(ctx context.Context, r role) (*agent.Agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	client, err := ai.Client(newServices(a), conn, a.http)
+	client, err := ai.Client(newServices(a), conn)
 	if err != nil {
 		return nil, err
 	}

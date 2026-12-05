@@ -149,12 +149,12 @@ func (c *Call) Sent(dest, what string) {
 	for p := c; p != nil; p = p.machine.parent {
 		p.sent = true
 	}
-	c.machine.log(Event{Step: c.Step, Kind: "sent", Message: what, Data: map[string]string{"dest": dest}})
+	c.machine.log(Event{Step: c.Step, Kind: EventSent, Message: what, Data: map[string]string{"dest": dest}})
 }
 
 // Log は手順の記録を残す。
 func (c *Call) Log(msg string, data any) {
-	c.machine.log(Event{Step: c.Step, Kind: "log", Message: msg, Data: data})
+	c.machine.log(Event{Step: c.Step, Kind: EventLog, Message: msg, Data: data})
 }
 
 // Ops は実行中の操作の一覧(LLM のツールで、操作を調べるときに使う)。

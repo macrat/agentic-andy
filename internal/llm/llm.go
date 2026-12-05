@@ -58,8 +58,16 @@ type Client interface {
 	Chat(ctx context.Context, req Request) (*Response, error)
 }
 
-// Providers は New に渡せるプロバイダーの名前。
-var Providers = []string{"openai", "anthropic", "google", "openai-compatible"}
+// New に渡せるプロバイダーの名前。
+const (
+	ProviderOpenAI           = "openai"
+	ProviderAnthropic        = "anthropic"
+	ProviderGoogle           = "google"
+	ProviderOpenAICompatible = "openai-compatible"
+)
+
+// Providers は New に渡せるプロバイダーの名前の一覧。
+var Providers = []string{ProviderOpenAI, ProviderAnthropic, ProviderGoogle, ProviderOpenAICompatible}
 
 // maxRetries は、混んでいる(429)ときやサーバーの誤り(5xx)のときにやり直す回数。
 const maxRetries = 2
@@ -68,16 +76,16 @@ const maxRetries = 2
 // baseURL は openai-compatible では必須、ほかは空なら公式の URL を使う。httpClient が nil なら既定のものを使う。
 func New(provider, baseURL, apiKey string, httpClient *http.Client) (Client, error) {
 	switch provider {
-	case "openai":
+	case ProviderOpenAI:
 		return newOpenAI(baseURL, apiKey, httpClient, false), nil
-	case "openai-compatible":
+	case ProviderOpenAICompatible:
 		if baseURL == "" {
 			return nil, fmt.Errorf("openai-compatible にはベース URL が必要です")
 		}
 		return newOpenAI(baseURL, apiKey, httpClient, true), nil
-	case "anthropic":
+	case ProviderAnthropic:
 		return newAnthropic(baseURL, apiKey, httpClient), nil
-	case "google":
+	case ProviderGoogle:
 		return newGoogle(baseURL, apiKey, httpClient)
 	default:
 		return nil, fmt.Errorf("知らないプロバイダーです: %q (使えるもの: %s)", provider, strings.Join(Providers, ", "))

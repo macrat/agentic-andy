@@ -31,7 +31,7 @@ func (j *Journal) Log(e engine.Event) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.Events = append(j.Events, e)
-	if e.Kind == "op" {
+	if e.Kind == engine.EventOp {
 		if j.counts == nil {
 			j.counts = map[string]int{}
 		}

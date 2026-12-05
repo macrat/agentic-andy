@@ -6,6 +6,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/macrat/agentic-andy/internal/engine"
 )
 
 // Run は 1 回の実行。
@@ -29,12 +31,13 @@ type Run struct {
 	EndedAt        *time.Time      `json:"endedAt,omitempty"`
 }
 
+// 実行の状態。実行が返した結果(engine.Status)をそのまま記録する。
 const (
 	RunRunning   = "running"
-	RunWaiting   = "waiting"
-	RunSucceeded = "succeeded"
-	RunFailed    = "failed"
-	RunCanceled  = "canceled"
+	RunWaiting   = string(engine.Waiting)
+	RunSucceeded = string(engine.Succeeded)
+	RunFailed    = string(engine.Failed)
+	RunCanceled  = string(engine.Canceled)
 )
 
 // Event は実行の手順ごとの記録。
@@ -222,12 +225,12 @@ func (d *DB) Events(runID string, after int) ([]Event, error) {
 
 // CountOps は、手順 step の操作を since 以降に実行した回数。taskID があればそのタスクのすべての実行で、なければ runID の実行の中で数える。
 func (d *DB) CountOps(taskID, runID, step string, since time.Time) (int, error) {
-	q, key := `SELECT COUNT(*) FROM run_events WHERE task_id = ? AND step = ? AND kind = 'op' AND at >= ?`, taskID
+	q, key := `SELECT COUNT(*) FROM run_events WHERE task_id = ? AND step = ? AND kind = ? AND at >= ?`, taskID
 	if taskID == "" {
-		q, key = `SELECT COUNT(*) FROM run_events WHERE run_id = ? AND step = ? AND kind = 'op' AND at >= ?`, runID
+		q, key = `SELECT COUNT(*) FROM run_events WHERE run_id = ? AND step = ? AND kind = ? AND at >= ?`, runID
 	}
 	var n int
-	err := d.db.QueryRow(q, key, step, since.UnixMilli()).Scan(&n)
+	err := d.db.QueryRow(q, key, step, engine.EventOp, since.UnixMilli()).Scan(&n)
 	return n, err
 }
 

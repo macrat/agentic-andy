@@ -7,12 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/macrat/agentic-andy/internal/engine"
+	"github.com/macrat/agentic-andy/internal/llm"
 	"github.com/macrat/agentic-andy/internal/ops/ai"
 	"github.com/macrat/agentic-andy/internal/ops/browser"
 	"github.com/macrat/agentic-andy/internal/ops/core"
@@ -27,9 +27,7 @@ type Options struct {
 	DataDir string
 	// Secrets は秘密情報の保存先。nil なら OS のキーチェーン。
 	Secrets secret.Store
-	// HTTPClient は LLM の接続に使う。nil なら既定のもの。
-	HTTPClient *http.Client
-	Log        *slog.Logger
+	Log     *slog.Logger
 }
 
 // App は開いているデータフォルダ。
@@ -39,7 +37,6 @@ type App struct {
 	bus  *Bus
 	ops  engine.Catalog
 	log  *slog.Logger
-	http *http.Client
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -66,7 +63,7 @@ func Open(opts Options) (*App, error) {
 		lg = slog.Default()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &App{db: db, keys: keys, bus: &Bus{}, ops: Catalog(), log: lg, http: opts.HTTPClient,
+	a := &App{db: db, keys: keys, bus: &Bus{}, ops: Catalog(), log: lg,
 		ctx: ctx, cancel: cancel, active: map[string]*activeRun{}}
 	a.coord = newCoordinator(a)
 	return a, nil
@@ -147,7 +144,7 @@ func (a *App) SaveSettings(s *Settings) error {
 		if !slices.Contains(Providers, c.Provider) {
 			return fmt.Errorf("接続 %s の種類 %q は使えません", c.Name, c.Provider)
 		}
-		if c.Provider == "openai-compatible" && c.BaseURL == "" {
+		if c.Provider == llm.ProviderOpenAICompatible && c.BaseURL == "" {
 			return fmt.Errorf("接続 %s には URL が必要です", c.Name)
 		}
 	}
@@ -179,8 +176,8 @@ func (a *App) SaveSettings(s *Settings) error {
 	return nil
 }
 
-// Providers は接続の種類。typesafe は Jev。
-var Providers = []string{"openai", "anthropic", "google", "openai-compatible", "typesafe"}
+// Providers は接続の種類。LLM のプロバイダーと、Jev の typesafe。
+var Providers = append(slices.Clone(llm.Providers), ai.ProviderJev)
 
 // SetConnectionKey は接続の API キーをキーチェーンに保存する。
 func (a *App) SetConnectionKey(name, key string) error {

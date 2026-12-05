@@ -419,7 +419,7 @@ func (a *App) cancelTaskRuns(taskID string) {
 	}
 }
 
-// recoverRuns は起動したときに、前回止まった実行を続ける。
+// recoverRuns は起動したときに、前回止まった実行を続け、前回調べ終える前に終了した失敗を調べ直す。
 func (a *App) recoverRuns() error {
 	running, err := a.db.RunsByStatus(store.RunRunning)
 	if err != nil {
@@ -430,6 +430,16 @@ func (a *App) recoverRuns() error {
 			a.log.Error("前回の実行を再開できません", "run", r.ID, "err", err)
 			r.Status, r.Error = store.RunFailed, "前回の実行を再開できません: "+err.Error()
 			_ = a.db.UpdateRun(r)
+		}
+	}
+	failed, err := a.db.RunsByStatus(store.RunFailed)
+	if err != nil {
+		return err
+	}
+	for _, r := range failed {
+		if !r.Ended() && r.Decision == "" && r.Investigation == nil {
+			id := r.ID
+			a.goBackground(func(ctx context.Context) { a.investigate(ctx, id) })
 		}
 	}
 	waiting, err := a.db.RunsByStatus(store.RunWaiting)

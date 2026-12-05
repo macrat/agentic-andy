@@ -101,11 +101,23 @@ type Journal interface {
 
 // Event は手順ごとの記録。
 type Event struct {
-	Step    string `json:"step,omitempty"`
-	Kind    string `json:"kind"` // op, sent, uncertain, error, wait, log
-	Message string `json:"message"`
-	Data    any    `json:"data,omitempty"`
+	Step    string    `json:"step,omitempty"`
+	Kind    EventKind `json:"kind"`
+	Message string    `json:"message"`
+	Data    any       `json:"data,omitempty"`
 }
+
+// EventKind は記録の種類。
+type EventKind = string
+
+const (
+	EventOp        EventKind = "op"        // 操作を実行した(送信の上限はこれで数える)
+	EventSent      EventKind = "sent"      // 外へ送った
+	EventUncertain EventKind = "uncertain" // 送信の途中で止まったので、送信済みとみなした
+	EventError     EventKind = "error"
+	EventWait      EventKind = "wait"
+	EventLog       EventKind = "log"
+)
 
 // Machine は 1 つの実行を進める。
 type Machine struct {
@@ -214,7 +226,7 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 	}
 	if p := m.State.Pending; p != "" {
 		// 送信の途中で止まった手順は、二重に送らないように送信済みとみなして先へ進む。
-		m.log(Event{Step: p, Kind: "uncertain", Message: "送信の途中で止まったため、送信済みとみなして次の手順から続けます"})
+		m.log(Event{Step: p, Kind: EventUncertain, Message: "送信の途中で止まったため、送信済みとみなして次の手順から続けます"})
 		m.State.Pending = ""
 		if l, ok := m.index[p]; ok {
 			fr := m.top()
@@ -247,7 +259,7 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 				step = se.Step
 				err = se.Err
 			}
-			m.log(Event{Step: step, Kind: "error", Message: err.Error()})
+			m.log(Event{Step: step, Kind: EventError, Message: err.Error()})
 			return Outcome{Status: Failed, Step: step, Error: err.Error()}
 		}
 		if done {
@@ -405,7 +417,7 @@ func (m *Machine) step(ctx context.Context) (bool, any, error) {
 		if errors.As(err, &wait) {
 			// 待ち終わったら次の手順から続ける。
 			cur.Next = next
-			m.log(Event{Step: s.ID, Kind: "wait", Message: "再開の予定: " + wait.Until.Format(time.RFC3339)})
+			m.log(Event{Step: s.ID, Kind: EventWait, Message: "再開の予定: " + wait.Until.Format(time.RFC3339)})
 			return false, nil, err
 		}
 		if err != nil {
@@ -517,7 +529,7 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 	if err != nil {
 		return nil, err
 	}
-	m.log(Event{Step: s.ID, Kind: "op", Message: s.Op, Data: summarize(v)})
+	m.log(Event{Step: s.ID, Kind: EventOp, Message: s.Op, Data: summarize(v)})
 	return v, nil
 }
 
