@@ -226,13 +226,14 @@ type checker struct {
 }
 
 type state struct {
-	vars    map[string]Value
-	browser []string // 開いているページで行き来できるオリジン。nil ならページを開いていない
-	pools   map[string][]string
+	vars map[string]Value
+	// pools は操作ごとに持つ出どころなどの集まり(作業フォルダのファイル、ブラウザで行き来できるオリジンなど)。
+	// 分岐の合流では和集合をとる。
+	pools map[string][]string
 }
 
 func (s *state) clone() *state {
-	n := &state{vars: make(map[string]Value, len(s.vars)), browser: slices.Clone(s.browser), pools: map[string][]string{}}
+	n := &state{vars: make(map[string]Value, len(s.vars)), pools: map[string][]string{}}
 	for k, v := range s.vars {
 		n.vars[k] = v
 	}
@@ -262,9 +263,6 @@ func join(a, b *state) *state {
 			n.vars[k] = joinValues(w, Value{Type: TNull})
 		}
 	}
-	if b.browser != nil {
-		n.browser = unionSources(n.browser, b.browser)
-	}
 	for k, v := range b.pools {
 		n.pools[k] = unionSources(n.pools[k], v)
 	}
@@ -272,8 +270,8 @@ func join(a, b *state) *state {
 }
 
 func (s *state) equal(o *state) bool {
-	a, _ := json.Marshal([]any{s.vars, s.browser, s.pools})
-	b, _ := json.Marshal([]any{o.vars, o.browser, o.pools})
+	a, _ := json.Marshal([]any{s.vars, s.pools})
+	b, _ := json.Marshal([]any{o.vars, o.pools})
 	return string(a) == string(b)
 }
 
@@ -624,7 +622,7 @@ func (c *checker) loop(s *Step, st *state, fr *frame, enter func(*state) *state)
 
 func (c *checker) call(s *Step, st *state, fr *frame) *state {
 	f := c.s.Functions[s.Call]
-	inner := &state{vars: map[string]Value{}, browser: st.browser, pools: st.pools}
+	inner := &state{vars: map[string]Value{}, pools: st.pools}
 	for _, p := range f.Params {
 		inner.vars[p] = Value{Type: TNull}
 	}
@@ -654,7 +652,6 @@ func (c *checker) call(s *Step, st *state, fr *frame) *state {
 		}
 		ret = ffr.ret
 		st = st.clone()
-		st.browser = out.browser
 		st.pools = out.pools
 	}
 	if s.As != "" {
@@ -789,14 +786,11 @@ func (o *OpCheck) Secret(origin, name string) {
 	o.c.secrets[SecretUse{Origin: origin, Name: name}] = true
 }
 
-// Browser は開いているページで行き来できるオリジン。ページを開いていなければ nil。
-func (o *OpCheck) Browser() []string { return o.st.browser }
-
-// SetBrowser は開いているページで行き来できるオリジンを決める。
-func (o *OpCheck) SetBrowser(origins []string) { o.st.browser = sortedSet(origins) }
-
-// Pool は、作業フォルダのファイルなどに書き込まれたデータの出どころ。
+// Pool は、操作が持つ集まり(作業フォルダのファイルに書き込まれたデータの出どころなど)。なければ nil。
 func (o *OpCheck) Pool(name string) []string { return o.st.pools[name] }
+
+// SetPool は Pool を置き換える。
+func (o *OpCheck) SetPool(name string, values []string) { o.st.pools[name] = sortedSet(values) }
 
 // AddPool は Pool に出どころを足す。
 func (o *OpCheck) AddPool(name string, sources []string) {

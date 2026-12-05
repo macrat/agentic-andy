@@ -25,11 +25,14 @@ func Ops() []*engine.Op {
 		download, screenshot, upload}
 }
 
+// poolPages は、開いているページで行き来できるオリジン。ページを開いていなければない。
+const poolPages = "browser"
+
 var selectorArg = ArgSpec{Name: "selector", Type: TString, Required: true, Doc: "CSS セレクタ"}
 
 // onPage は、ページを開いているかを確かめて、行き来できるオリジンを返す。
 func onPage(c *OpCheck) []string {
-	o := c.Browser()
+	o := c.Pool(poolPages)
 	if o == nil {
 		c.Errorf("ページを開いていません。先に browser.open を使ってください")
 	}
@@ -92,7 +95,7 @@ var open = &engine.Op{
 				c.Errorf("url を式で渡すときは、行き来できるオリジンを origins に書いてください")
 				return pageInfo
 			}
-			c.SetBrowser(origins)
+			c.SetPool(poolPages, origins)
 			for _, o := range origins {
 				c.Send(o, c.Arg("url"))
 				c.Read(o, pageInfo)
@@ -472,7 +475,7 @@ var download = &engine.Op{
 		Analyze: func(c *OpCheck) *Type {
 			sendToPage(c, c.Arg("selector"))
 			readFromPage(c, TString)
-			c.AddPool(PoolFile, c.Browser())
+			c.AddPool(PoolFile, c.Pool(poolPages))
 			return TString
 		},
 	},
@@ -573,7 +576,7 @@ var screenshot = &engine.Op{
 		Args:    []ArgSpec{pathArg},
 		Analyze: func(c *OpCheck) *Type {
 			readFromPage(c, TString)
-			c.AddPool(PoolFile, c.Browser())
+			c.AddPool(PoolFile, c.Pool(poolPages))
 			return TString
 		},
 	},
