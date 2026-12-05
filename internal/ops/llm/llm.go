@@ -4,11 +4,9 @@ package llm
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/macrat/agentic-andy/internal/expr"
 	"github.com/macrat/agentic-andy/internal/op"
@@ -164,17 +162,10 @@ func generate(ctx context.Context, c *op.Call) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	id := settings.Model
-	if m, ok := c.Args["model"].(string); ok {
-		id = m
-	}
-	name, model, ok := strings.Cut(id, "/")
-	if !ok {
-		return nil, errors.New("model を書くか、設定 llm の model に既定のモデルを書いてください")
-	}
-	p, ok := settings.Providers[name]
-	if !ok {
-		return nil, fmt.Errorf("設定 llm の providers にプロバイダ %s がありません", name)
+	model, _ := c.Args["model"].(string)
+	api, r, err := resolve(ctx, c.Env, settings, model)
+	if err != nil {
+		return nil, err
 	}
 	sch, _ := c.Args["schema"].(map[string]any)
 	var compiled *schema.Schema
@@ -183,17 +174,12 @@ func generate(ctx context.Context, c *op.Call) (any, error) {
 			return nil, err
 		}
 	}
-	key, err := apiKey(ctx, c.Env, p.APIKey, p.BaseURL)
-	if err != nil {
-		return nil, err
-	}
 	prompt := c.String("prompt")
 	if _, ok := c.Args["input"]; ok {
 		prompt += "\n\n" + c.String("input")
 	}
-	text, err := apis[p.Type].generate(ctx, request{
-		baseURL: p.BaseURL, apiKey: key, model: model, prompt: prompt, schema: sch, maxTokens: p.MaxTokens,
-	})
+	r.turns, r.schema = []Turn{{Role: User, Text: prompt}}, sch
+	text, err := api.generate(ctx, r)
 	if err != nil || compiled == nil {
 		return text, err
 	}
@@ -210,12 +196,17 @@ func compileSchema(v any) (*schema.Schema, error) {
 
 // parse は LLM が出した JSON を読み、schema に合うかを確かめる。
 func parse(text string, compiled *schema.Schema) (any, error) {
+	return decodeValid([]byte(text), compiled, "LLM の出力")
+}
+
+// decodeValid は JSON を読み、schema に合うかを確かめる。what はエラーで呼ぶ名前。
+func decodeValid(raw []byte, compiled *schema.Schema, what string) (any, error) {
 	var v any
-	if err := json.Unmarshal([]byte(text), &v); err != nil {
-		return nil, fmt.Errorf("LLM の出力が JSON として読めません: %w", err)
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return nil, fmt.Errorf("%sが JSON として読めません: %w", what, err)
 	}
 	if errs := compiled.Validate(v, ""); len(errs) > 0 {
-		return nil, fmt.Errorf("LLM の出力が schema に合いません: %w", errs)
+		return nil, fmt.Errorf("%sが schema に合いません: %w", what, errs)
 	}
 	return v, nil
 }
