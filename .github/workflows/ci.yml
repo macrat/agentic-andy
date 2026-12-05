@@ -1,11 +1,19 @@
 name: CI
 
-# プライベートリポジトリの Actions は無料枠(金額)を使い切ると止まる。
-# main への push では動かさず(PR で同じものを確かめている)、同じ PR の古い実行は新しい push で打ち切る。
-# macOS は分単価が Linux の約 10 倍なので、手動実行(workflow_dispatch)のときだけ動かす。
+# 手元(Linux)で確かめられることは push 前のフック(.githooks/pre-push)が確かめる。
+# CI は手元で動かせない Windows と macOS で、テストと、実行ファイルだけを置いて起動する確認をする。
+# プライベートリポジトリの Actions は月の無料枠(金額)を使い切ると止まるので、走る回数を絞る。
+# - 下書き(draft)の PR では走らない。作業を終えて ready にしたときと、その後の push で走る。
+# - pull_request は PR を main に取り込んだ結果を試すので、競合がなければ main を取り込む必要はない。
+# - 同じ PR の古い実行は新しい push で打ち切る。
+# - main では依存(go.sum)が変わったときだけ走り、PR が使えるキャッシュを作る(PR は main のキャッシュを読める)。
 on:
   pull_request:
-    paths-ignore: ["**.md"]
+    types: [opened, reopened, synchronize, ready_for_review]
+    paths-ignore: ["**.md", ".claude/**", ".githooks/**"]
+  push:
+    branches: [main]
+    paths: [go.sum, ".github/workflows/ci.yml"]
   workflow_dispatch:
 
 concurrency:
@@ -13,12 +21,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # テストとビルドに加え、Linux 以外では実行ファイルだけを起動してトレイに常駐させ、2 つ目の起動がすぐ終わること、
-  # API でシナリオを登録して動かせること、OS のキーチェーンに書けることまで確かめる。Linux は画面なし(andy serve)。
   test:
+    if: ${{ !github.event.pull_request.draft }}
     strategy:
       matrix:
-        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -26,33 +33,33 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      # PDFium の WebAssembly を機械語にした結果。なければテストのたびに変換に数十秒かかる。
+          cache: false
+      # setup-go のキャッシュは鍵が go.sum だけで、一度保存すると中身が更新されない。
+      # 鍵に実行ごとのコミットを含めて毎回保存し、前方一致で一番新しいものを読む。
+      # PDFium の WebAssembly を機械語にした結果(なければテストのたびに数十秒かかる)も一緒に置く。
+      - shell: bash
+        run: |
+          echo "GOCACHE=$RUNNER_TEMP/go-build" >> "$GITHUB_ENV"
+          echo "GOMODCACHE=$RUNNER_TEMP/go-mod" >> "$GITHUB_ENV"
       - uses: actions/cache@v6
         with:
           path: |
-            ~/.cache/agentic-andy/wazero
+            ${{ runner.temp }}/go-build
+            ${{ runner.temp }}/go-mod
             ~/Library/Caches/agentic-andy/wazero
             ~/AppData/Local/agentic-andy/wazero
-          key: wazero-${{ runner.os }}-${{ hashFiles('go.sum') }}
-      # Ubuntu 23.10 以降は AppArmor が非特権のユーザー名前空間を禁じ、ブラウザのテストで Chrome がサンドボックスを作れない。
-      - if: runner.os == 'Linux'
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - if: runner.os == 'Linux'
-        run: test -z "$(gofmt -l .)"
-      - if: runner.os == 'Linux'
-        run: go generate ./cmd/andy && git diff --exit-code
+          key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-
       - run: go vet ./...
-      - if: runner.os == 'Linux'
-        run: go test -race ./...
-      - if: runner.os != 'Linux'
-        run: go test ./...
-      # macOS の画面は cgo が要る。Windows と Linux は cgo なし。
+      - run: go test ./...
+      # macOS の画面は cgo が要る。Windows は cgo なしで、コンソールを出さない。
       - shell: bash
         run: |
           case "$RUNNER_OS" in
             Windows) CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -H windowsgui" -o dist/andy.exe ./cmd/andy ;;
             macOS)   CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o dist/andy ./cmd/andy ;;
-            Linux)   CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o dist/andy ./cmd/andy ;;
           esac
       - if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v5
@@ -60,8 +67,9 @@ jobs:
           name: andy-${{ runner.os }}
           path: dist/
           retention-days: 7
-      - if: runner.os != 'Linux'
-        shell: bash
+      # 実行ファイルだけを置いてトレイに常駐させ、2 つ目の起動がすぐ終わること、
+      # API でタスクを登録して動かせること、OS のキーチェーンに書けることまで確かめる。
+      - shell: bash
         working-directory: dist
         timeout-minutes: 5
         run: |

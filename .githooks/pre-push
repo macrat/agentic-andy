@@ -1,0 +1,18 @@
+#!/bin/sh
+# push の前に、手元で確かめられることをすべて確かめる。
+# CI は手元で動かせない Windows と macOS だけを見るので、ここを通らないものは push しない。
+# 有効にするには git config core.hooksPath .githooks(Claude Code のセッションでは開始時に自動で設定する)。
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+
+unformatted=$(gofmt -l .)
+if [ -n "$unformatted" ]; then
+	echo "gofmt されていないファイル:" >&2
+	echo "$unformatted" >&2
+	exit 1
+fi
+go generate ./cmd/andy
+git diff --exit-code -- cmd/andy || { echo "go generate の結果がコミットされていません" >&2; exit 1; }
+go vet ./...
+GOOS=windows go vet ./...  # Windows 専用のファイルも型を確かめる。macOS は cgo が要るので CI に任せる
+go test -race ./...
