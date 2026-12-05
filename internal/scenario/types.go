@@ -3,8 +3,8 @@ package scenario
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -19,8 +19,6 @@ const (
 	KArray
 	KObject
 )
-
-const kindAll = KNull | KBool | KNumber | KString | KArray | KObject
 
 // Type は値の型。Unknown が真なら「不定」で、ほかのフィールドは意味を持たない。
 // Elem は配列の要素の型、Fields はオブジェクトの各キーの型。
@@ -379,12 +377,7 @@ func fromSchema(s map[string]any, depth int) *Type {
 }
 
 func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
+	return slices.Sorted(maps.Keys(m))
 }
 
 // sortedSet は重複を除いて並べた文字列の列。

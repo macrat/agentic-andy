@@ -36,8 +36,8 @@ func SplitModel(ref string) (conn, model string, err error) {
 	return conn, model, nil
 }
 
-// Client は設定の接続先から LLM のクライアントを作る。
-func Client(svc engine.Services, conn string) (llm.Client, error) {
+// Client は設定の接続先から LLM のクライアントを作る。hc が nil なら既定の HTTP クライアントを使う。
+func Client(svc engine.Services, conn string, hc *http.Client) (llm.Client, error) {
 	c, err := svc.Connection(conn)
 	if err != nil {
 		return nil, err
@@ -45,10 +45,8 @@ func Client(svc engine.Services, conn string) (llm.Client, error) {
 	if c.Provider == "typesafe" {
 		return nil, fmt.Errorf("接続先 %s は Jev 用です。LLM には使えません", conn)
 	}
-	return llm.New(c.Provider, c.BaseURL, c.APIKey, nil)
+	return llm.New(c.Provider, c.BaseURL, c.APIKey, hc)
 }
-
-var chatTools = []string{"run_scenario", "jev", "search_operations", "read_operation"}
 
 var chat = &engine.Op{
 	OpSpec: &OpSpec{
@@ -111,7 +109,7 @@ func runChat(ctx context.Context, c *engine.Call, args map[string]any) (any, err
 	if err != nil {
 		return nil, err
 	}
-	client, err := Client(c.Env.Services, conn)
+	client, err := Client(c.Env.Services, conn, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +202,7 @@ func tools(c *engine.Call, allow []string) []*agent.Tool {
 		return mcp.ListTools(ctx, c, server)
 	}),
 		&agent.Tool{Name: "run_scenario", Summary: "単発のシナリオを実行して出力を受け取る(送り先は許されたものだけ)",
-			Description: "scenario にシナリオの JSON を渡す。許された送り先: " + strings.Join(allow, ", ") + "。この呼び出しの MCP サーバーの定義はシナリオの mcp に同じ名前で書く。",
+			Description: "scenario にシナリオの JSON を渡す。許された送り先: " + strings.Join(allow, ", ") + "。MCP サーバーは mcp を書かずに、元のシナリオで定義した名前で使う。",
 			Schema:      agent.Schema(map[string]any{"scenario": map[string]any{"type": "object"}}, "scenario"),
 			Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
 				args, err := agent.Decode[struct{ Scenario json.RawMessage }](raw)
@@ -235,14 +233,12 @@ func runSub(ctx context.Context, c *engine.Call, ops engine.Catalog, allow []str
 	if err != nil {
 		return "", err
 	}
-	// MCP サーバーは、このシナリオで定義したものだけを使える。
-	for name, def := range sub.MCP {
-		own, ok := c.Scenario.MCP[name]
-		if !ok || fmt.Sprint(*own) != fmt.Sprint(*def) {
-			return "", fmt.Errorf("MCP サーバー %s は、元のシナリオの定義と同じでなければなりません", name)
-		}
+	// MCP サーバーは、元のシナリオで定義したものを使う(接続は名前で共有するので、定義し直させない)。
+	if len(sub.MCP) > 0 {
+		return "", errors.New("mcp は書けません。元のシナリオで定義した MCP サーバーを名前で使ってください")
 	}
-	r := Check(sub, ops, CheckOptions{Forbid: map[string]string{"llm.chat": "LLM はツールとして LLM を呼べません"}})
+	sub.MCP = c.Scenario.MCP
+	r := Check(sub, ops, CheckOptions{})
 	if err := r.Err(); err != nil {
 		return "", err
 	}

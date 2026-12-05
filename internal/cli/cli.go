@@ -246,7 +246,7 @@ func (c *cmdCtx) task(args []string) error {
 		if len(args) == 1 {
 			id = args[0]
 		}
-		runs, err := c.a.Runs(id, 100)
+		runs, err := c.a.DB.Runs(id, 100)
 		if err != nil {
 			return err
 		}

@@ -37,8 +37,6 @@ func EndpointLabel(name string) string {
 	return name
 }
 
-var perLabel = map[string]string{"hour": "1 時間", "day": "1 日", "week": "1 週間"}
-
 // DescribeReport は承認で示す内容(読むもの・送るもの・秘密情報・送信の上限・起動のきっかけ)を文章にする(CLI で確認を求めるときに使う)。
 func DescribeReport(r *scenario.Report, triggers []Trigger) string {
 	var b strings.Builder
@@ -75,7 +73,7 @@ func DescribeReport(r *scenario.Report, triggers []Trigger) string {
 	if len(r.Limits) > 0 {
 		b.WriteString("送信の上限:\n")
 		for _, l := range r.Limits {
-			fmt.Fprintf(&b, "  - 手順 %s(%s): %s に %d 回まで\n", l.Step, l.Op, perLabel[l.Per], l.Max)
+			fmt.Fprintf(&b, "  - 手順 %s(%s): %s に %d 回まで\n", l.Step, l.Op, scenario.LimitLabels[l.Per], l.Max)
 		}
 	}
 	if len(triggers) > 0 {

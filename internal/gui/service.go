@@ -150,7 +150,7 @@ func (s *Service) ImportTask() (*app.SaveResult, error) {
 }
 
 func (s *Service) Runs(taskID string, limit int) ([]*store.Run, error) {
-	return s.a.Runs(taskID, limit)
+	return s.a.DB.Runs(taskID, limit)
 }
 
 func (s *Service) Run(id string) (*app.RunView, error) { return s.a.RunView(id) }
@@ -159,11 +159,7 @@ func (s *Service) ResumeRun(id string) error           { return s.a.Resume(id) }
 
 // Chat はチャットの発言を古い順に返す。before が 0 でなければ、それより前のもの。
 func (s *Service) Chat(before int64) ([]*store.ChatMessage, error) {
-	msgs, err := s.a.DB.Chat(before, 100)
-	if msgs == nil {
-		msgs = []*store.ChatMessage{}
-	}
-	return msgs, err
+	return s.a.DB.Chat(before, 100)
 }
 
 func (s *Service) SendChat(text string, files []app.Attachment) error { return s.a.Chat(text, files) }

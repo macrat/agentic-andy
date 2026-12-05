@@ -164,7 +164,6 @@ func FuncRef(name string) string { return "fn:" + name }
 func Parse(data []byte) (*Scenario, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	dec.UseNumber()
 	var s Scenario
 	if err := dec.Decode(&s); err != nil {
 		return nil, fmt.Errorf("シナリオの JSON を読めません: %w", err)
@@ -172,34 +171,7 @@ func Parse(data []byte) (*Scenario, error) {
 	if dec.More() {
 		return nil, fmt.Errorf("シナリオの JSON の後ろに余計なものがあります")
 	}
-	normalizeNumbers(&s)
 	return &s, nil
-}
-
-// normalizeNumbers は args の json.Number を float64 にそろえる。
-func normalizeNumbers(s *Scenario) {
-	s.Walk(func(st *Step, _ Block) {
-		for k, v := range st.Args {
-			st.Args[k] = normalizeValue(v)
-		}
-	})
-}
-
-func normalizeValue(v any) any {
-	switch v := v.(type) {
-	case json.Number:
-		f, _ := v.Float64()
-		return f
-	case []any:
-		for i := range v {
-			v[i] = normalizeValue(v[i])
-		}
-	case map[string]any:
-		for k := range v {
-			v[k] = normalizeValue(v[k])
-		}
-	}
-	return v
 }
 
 // Walk はすべての手順を、それを含む手順の列とともに深さ優先でたどる。

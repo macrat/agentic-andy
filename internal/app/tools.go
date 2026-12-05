@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -34,9 +35,7 @@ type taskArgs struct {
 
 func withID(props map[string]any) map[string]any {
 	p := map[string]any{"id": strProp}
-	for k, v := range props {
-		p[k] = v
-	}
+	maps.Copy(p, props)
 	return p
 }
 
@@ -184,7 +183,7 @@ func (a *App) tools(r role) []*agent.Tool {
 				if args.Limit <= 0 || args.Limit > 100 {
 					args.Limit = 20
 				}
-				runs, err := a.Runs(args.TaskID, args.Limit)
+				runs, err := a.DB.Runs(args.TaskID, args.Limit)
 				return agent.JSON(runs), err
 			}},
 		&agent.Tool{Name: "get_run_log", Summary: "実行のログ(手順ごとの記録)", Description: "run_id の実行の状態・誤り・手順ごとの記録を返す。",
@@ -282,7 +281,7 @@ func (a *App) requestOneShot(raw json.RawMessage, purpose string, investigator b
 	if investigator {
 		return "", fmt.Errorf("%w(承認が要る相手: %s)", errRefused, strings.Join(need, ", "))
 	}
-	if _, err := a.requestApproval(store.ApprovalOneShot, "", 0, oneShotPayload{Scenario: raw, Report: rep, Purpose: purpose, Endpoints: eps}); err != nil {
+	if _, err := a.requestApproval(store.ApprovalOneShot, "", 0, oneShotPayload{Scenario: raw, Report: mustJSON(rep), Purpose: purpose, Endpoints: eps}); err != nil {
 		return "", err
 	}
 	return "承認カードを出しました(承認が要る相手: " + strings.Join(need, ", ") + ")。承認されると実行し、結果は [お知らせ] で届きます。", nil

@@ -140,7 +140,7 @@ func (d *DB) queryRuns(q string, args ...any) ([]*Run, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []*Run
+	out := []*Run{}
 	for rows.Next() {
 		r, err := scanRun(rows)
 		if err != nil {

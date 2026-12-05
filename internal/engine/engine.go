@@ -480,7 +480,7 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 			return nil, err
 		}
 		if n >= l.Max {
-			return nil, fmt.Errorf("上限(%s あたり %d 回)に達したため実行しませんでした", perLabel[l.Per], l.Max)
+			return nil, fmt.Errorf("上限(%s あたり %d 回)に達したため実行しませんでした", scenario.LimitLabels[l.Per], l.Max)
 		}
 	}
 	args := map[string]any{}
@@ -509,8 +509,6 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 	m.log(Event{Step: s.ID, Kind: "op", Message: s.Op, Data: summarize(v)})
 	return v, nil
 }
-
-var perLabel = map[string]string{"hour": "1 時間", "day": "1 日", "week": "1 週間"}
 
 // summarize は記録に残す値を、大きすぎない形にする。
 func summarize(v any) any {

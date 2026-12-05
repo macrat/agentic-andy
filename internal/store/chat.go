@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -112,7 +113,7 @@ func (d *DB) Chat(before int64, limit int) ([]*ChatMessage, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []*ChatMessage
+	out := []*ChatMessage{}
 	for rows.Next() {
 		var m ChatMessage
 		var at int64
@@ -123,9 +124,7 @@ func (d *DB) Chat(before int64, limit int) ([]*ChatMessage, error) {
 		m.At, m.Attachments = Time(at), fromJSON[[]string](att)
 		out = append(out, &m)
 	}
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
+	slices.Reverse(out)
 	return out, rows.Err()
 }
 

@@ -104,7 +104,7 @@ func (a *App) Close() error {
 	a.cancel()
 	a.mu.Lock()
 	for _, r := range a.active {
-		r.stop(true)
+		r.stop()
 	}
 	a.mu.Unlock()
 	a.wg.Wait()
@@ -207,8 +207,13 @@ func (a *App) SetPaused(paused bool) error {
 	return nil
 }
 
-// services は操作から使う engine.Services。
-type services struct{ a *App }
+// services は操作から使う engine.Services。データストアとアーティファクトは andy.db のものをそのまま使う。
+type services struct {
+	*store.DB
+	a *App
+}
+
+func newServices(a *App) services { return services{a.DB, a} }
 
 func (s services) Secret(origin, name string) (string, error) {
 	v, err := s.a.Keys.Get(secret.Account(origin, name))
@@ -216,20 +221,6 @@ func (s services) Secret(origin, name string) (string, error) {
 		return "", fmt.Errorf("秘密情報 %s %s がありません。設定画面かチャットで入力してください", origin, name)
 	}
 	return v, err
-}
-
-func (s services) StoreGet(key string) (any, bool, error) { return s.a.DB.StoreGet(key) }
-func (s services) StoreSet(key string, v any) error       { return s.a.DB.StoreSet(key, v) }
-func (s services) StoreDelete(key string) error           { return s.a.DB.StoreDelete(key) }
-func (s services) StoreList(prefix string) ([]string, error) {
-	return s.a.DB.StoreList(prefix)
-}
-func (s services) ArtifactSave(name string, data []byte, taskID string) error {
-	return s.a.DB.ArtifactSave(name, data, taskID)
-}
-func (s services) ArtifactRead(name string) ([]byte, error) { return s.a.DB.ArtifactRead(name) }
-func (s services) ArtifactList(prefix string) ([]engine.ArtifactInfo, error) {
-	return s.a.DB.ArtifactList(prefix)
 }
 
 func (s services) Connection(name string) (*engine.Connection, error) {

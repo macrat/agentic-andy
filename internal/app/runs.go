@@ -26,17 +26,15 @@ const (
 
 // activeRun は、このプロセスが持っている実行。失敗や待機の間も、ブラウザなどを開いたまま持つ。
 type activeRun struct {
-	mu       sync.Mutex
-	env      *engine.Env
-	cancel   context.CancelFunc // 実行中のときだけ
-	timer    *time.Timer        // 待機中のときだけ
-	shutdown bool
+	mu     sync.Mutex
+	env    *engine.Env
+	cancel context.CancelFunc // 実行中のときだけ
+	timer  *time.Timer        // 待機中のときだけ
 }
 
-func (r *activeRun) stop(shutdown bool) {
+func (r *activeRun) stop() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.shutdown = r.shutdown || shutdown
 	if r.cancel != nil {
 		r.cancel()
 	}
@@ -193,7 +191,7 @@ func (a *App) activeFor(runID string, create bool) *activeRun {
 // launch は実行を始める(再開も)。env が nil なら新しく作る。
 func (a *App) launch(run *store.Run, s *scenario.Scenario, state *engine.State, env *engine.Env) {
 	if env == nil {
-		env = &engine.Env{RunID: run.ID, TaskID: run.TaskID, WorkDir: run.WorkDir, BrowserVisible: run.BrowserVisible, Services: services{a}}
+		env = &engine.Env{RunID: run.ID, TaskID: run.TaskID, WorkDir: run.WorkDir, BrowserVisible: run.BrowserVisible, Services: newServices(a)}
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
 	ar := a.activeFor(run.ID, true)
@@ -218,10 +216,9 @@ func (a *App) launch(run *store.Run, s *scenario.Scenario, state *engine.State, 
 func (a *App) finish(ar *activeRun, run *store.Run, out engine.Outcome) {
 	ar.mu.Lock()
 	ar.cancel = nil
-	shutdown := ar.shutdown
 	ar.mu.Unlock()
 	defer a.Bus.Publish(TopicRuns, run.ID)
-	if shutdown && out.Status == engine.Canceled {
+	if out.Status == engine.Canceled && a.ctx.Err() != nil {
 		// アプリを閉じただけなので、次に起動したときに止まった位置から続ける。
 		a.release(run.ID, false)
 		return
@@ -237,17 +234,13 @@ func (a *App) finish(ar *activeRun, run *store.Run, out engine.Outcome) {
 	if err := a.DB.UpdateRun(run); err != nil {
 		a.log.Error("実行の結果を保存できません", "run", run.ID, "err", err)
 	}
-	switch out.Status {
-	case engine.Succeeded, engine.Canceled:
+	switch {
+	case run.Ended():
 		a.release(run.ID, true)
-	case engine.Waiting:
+	case out.Status == engine.Waiting:
 		a.wakeAt(run.ID, out.WaitUntil)
-	case engine.Failed:
-		if run.TaskID == "" {
-			a.release(run.ID, true)
-		} else {
-			a.goBackground(func(ctx context.Context) { a.investigate(ctx, run.ID) })
-		}
+	default: // タスクの失敗
+		a.goBackground(func(ctx context.Context) { a.investigate(ctx, run.ID) })
 	}
 	var trig RunTrigger
 	if json.Unmarshal(run.Trigger, &trig); trig.Type == TriggerOneShot {
@@ -342,7 +335,7 @@ func (a *App) Resume(runID string) error {
 // Cancel は実行を中止する。
 func (a *App) Cancel(runID string) error {
 	if ar := a.activeFor(runID, false); ar != nil && ar.running() {
-		ar.stop(false)
+		ar.stop()
 		return nil
 	}
 	run, err := a.DB.Run(runID)
@@ -358,7 +351,7 @@ func (a *App) Cancel(runID string) error {
 // endStopped は止まっている(待機中か失敗した)実行を終わらせる。
 func (a *App) endStopped(run *store.Run, status, decision string) error {
 	if ar := a.activeFor(run.ID, false); ar != nil {
-		ar.stop(false)
+		ar.stop()
 	}
 	run.Status, run.Decision = status, decision
 	if err := a.DB.UpdateRun(run); err != nil {
@@ -480,18 +473,6 @@ func (j *journal) Log(e engine.Event) error {
 
 func (j *journal) CountSince(step string, since time.Time) (int, error) {
 	return j.a.DB.CountOps(j.run.TaskID, j.run.ID, step, since)
-}
-
-// Runs は実行の一覧を新しい順に返す(シナリオは省く)。taskID が空ならすべて。
-func (a *App) Runs(taskID string, limit int) ([]*store.Run, error) {
-	runs, err := a.DB.Runs(taskID, limit)
-	if err != nil {
-		return nil, err
-	}
-	if runs == nil {
-		runs = []*store.Run{}
-	}
-	return runs, nil
 }
 
 // RunView は実行の詳細。

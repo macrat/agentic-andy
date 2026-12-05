@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"sync"
 	"time"
 
@@ -31,10 +32,7 @@ func (c Catalog) Op(name string) *scenario.OpSpec {
 
 // Without は names の操作を除いた Catalog。
 func (c Catalog) Without(names ...string) Catalog {
-	n := Catalog{}
-	for k, v := range c {
-		n[k] = v
-	}
+	n := maps.Clone(c)
 	for _, name := range names {
 		delete(n, name)
 	}
@@ -157,11 +155,23 @@ func (c *Call) Log(msg string, data any) {
 func (c *Call) Ops() Catalog { return c.machine.Ops }
 
 // RunScenario は、この実行の環境で別のシナリオを最後まで実行する(LLM のツールで使う)。
-// 記録はこの手順の記録として残し、途中からの再開はしない。
+// 記録はこの手順の記録として残す。状態は保存しないので、待つ手順はこの呼び出しの中で待ってから続ける。
 func (c *Call) RunScenario(ctx context.Context, s *scenario.Scenario, ops Catalog) Outcome {
 	sub := &Machine{Scenario: s, Ops: ops, State: NewState(s, nil), Env: c.Env,
 		Journal: &subJournal{parent: c.machine.Journal, prefix: c.Step + ">"}}
-	return sub.Run(ctx)
+	for {
+		out := sub.Run(ctx)
+		if out.Status != Waiting {
+			return out
+		}
+		t := time.NewTimer(time.Until(out.WaitUntil))
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return Outcome{Status: Canceled, Step: out.Step, Error: ctx.Err().Error()}
+		case <-t.C:
+		}
+	}
 }
 
 type subJournal struct {

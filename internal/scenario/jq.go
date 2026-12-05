@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -224,9 +225,9 @@ type inferer struct {
 var never = &Type{}
 
 func (in *inferer) with(name string, t *Type) *inferer {
-	env := make(map[string]*Type, len(in.env)+1)
-	for k, v := range in.env {
-		env[k] = v
+	env := maps.Clone(in.env)
+	if env == nil {
+		env = map[string]*Type{}
 	}
 	env[name] = t
 	return &inferer{env: env, depth: in.depth}

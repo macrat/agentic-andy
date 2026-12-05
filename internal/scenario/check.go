@@ -3,6 +3,7 @@ package scenario
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -177,8 +178,6 @@ type Catalog interface {
 type CheckOptions struct {
 	// Vars はシナリオの開始時にある変数。
 	Vars map[string]Value
-	// Forbid は使えない操作の名前と、その理由。
-	Forbid map[string]string
 	// Files は、開始時に作業フォルダにあるファイルの出どころ(監視フォルダから受け取ったファイルなど)。
 	Files []string
 }
@@ -233,13 +232,9 @@ type state struct {
 }
 
 func (s *state) clone() *state {
-	n := &state{vars: make(map[string]Value, len(s.vars)), pools: map[string][]string{}}
-	for k, v := range s.vars {
-		n.vars[k] = v
-	}
-	for k, v := range s.pools {
-		n.pools[k] = v
-	}
+	n := &state{vars: make(map[string]Value, len(s.vars)), pools: make(map[string][]string, len(s.pools))}
+	maps.Copy(n.vars, s.vars)
+	maps.Copy(n.pools, s.pools)
 	return n
 }
 
@@ -405,9 +400,6 @@ func (c *checker) structureOp(st *Step) {
 	if spec == nil {
 		c.errorf(st.ID, "操作 %s はありません", st.Op)
 		return
-	}
-	if why, ok := c.opts.Forbid[st.Op]; ok {
-		c.errorf(st.ID, "操作 %s は使えません: %s", st.Op, why)
 	}
 	for k := range st.Args {
 		if spec.Arg(k) == nil {
@@ -858,6 +850,9 @@ const PoolFile = "file"
 
 // LimitWindows は limit.per の値と、その長さ(秒)。
 var LimitWindows = map[string]int64{"hour": 3600, "day": 86400, "week": 7 * 86400}
+
+// LimitLabels は limit.per の値の表示。
+var LimitLabels = map[string]string{"hour": "1 時間", "day": "1 日", "week": "1 週間"}
 
 // MatchDest は送り先 dest が、許された送り先 pattern に当てはまるかを返す。* はオリジンの一部に当てはまる。
 func MatchDest(pattern, dest string) bool {

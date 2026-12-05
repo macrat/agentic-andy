@@ -60,10 +60,10 @@ func (a *App) supersede(taskID, kind string) error {
 
 // oneShotPayload は単発実行の承認待ちの中身。
 type oneShotPayload struct {
-	Scenario  json.RawMessage  `json:"scenario"`
-	Report    *scenario.Report `json:"report"`
-	Purpose   string           `json:"purpose"`
-	Endpoints []string         `json:"endpoints"` // 「常に承認」で覚える相手
+	Scenario  json.RawMessage `json:"scenario"`
+	Report    json.RawMessage `json:"report"` // 静的チェックの結果(*scenario.Report)
+	Purpose   string          `json:"purpose"`
+	Endpoints []string        `json:"endpoints"` // 「常に承認」で覚える相手
 }
 
 // ApprovalView は承認カードに出すもの。
@@ -160,11 +160,7 @@ func (a *App) Decide(id, decision string) error {
 		}
 		a.coord.note(fmt.Sprintf("利用者がタスク「%s」の削除を承認しました。", title))
 	case store.ApprovalOneShot:
-		var p struct {
-			Scenario  json.RawMessage
-			Purpose   string
-			Endpoints []string
-		}
+		var p oneShotPayload
 		if err := json.Unmarshal(ap.Payload, &p); err != nil {
 			return err
 		}
