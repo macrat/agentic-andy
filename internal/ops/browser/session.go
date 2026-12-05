@@ -44,7 +44,7 @@ const resourceKey = "browser"
 
 func get(c *engine.Call) (*session, error) {
 	r, err := c.Env.Resource(resourceKey, func() (io.Closer, error) {
-		return start(c.Env.WorkDir, c.Env.BrowserVisible)
+		return start(c.Env.BrowserVisible)
 	})
 	if err != nil {
 		return nil, err
@@ -104,7 +104,7 @@ func FindBrowser() (string, error) {
 	return "", errors.New("Chrome か Edge が見つかりません。どちらかをインストールしてください")
 }
 
-func start(workDir string, visible bool) (*session, error) {
+func start(visible bool) (*session, error) {
 	path, err := FindBrowser()
 	if err != nil {
 		return nil, err

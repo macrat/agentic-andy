@@ -145,6 +145,9 @@ func TestApprovalOfAIChanges(t *testing.T) {
 	if err := a.Decide(res3.Approval, DecisionApprove, nil); err == nil {
 		t.Fatal("取り下げた承認を決められる")
 	}
+	if v, _ := a.ApprovalView(res3.Approval); v.Status != store.ApprovalSuperseded {
+		t.Fatalf("取り下げた承認の状態: %s", v.Status)
+	}
 	// AI の削除と無効化は承認を待つ。
 	ap, err := a.DeleteTask(AuthorAI, res.Task.ID)
 	if err != nil || ap == "" {

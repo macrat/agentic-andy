@@ -40,7 +40,7 @@ export type ChatMessage = {
 };
 export type Approval = {
   id: string; kind: "task" | "delete" | "disable" | "oneshot"; taskId?: string;
-  status: "pending" | "approved" | "rejected"; createdAt: string; task?: Task;
+  status: "pending" | "approved" | "rejected" | "superseded"; createdAt: string; task?: Task;
   // version は承認するバージョン、previous はいま動いているバージョン。
   version?: Version; previous?: Version; oneShot?: { scenario: Scenario; report: Report; purpose: string };
 };

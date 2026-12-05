@@ -1,7 +1,7 @@
 // コーディネーターとのチャット。依頼・承認・秘密情報の入力・失敗の報告が流れる。カードは表示するたびに最新の状態を出す。
 import { marked } from "marked";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { api, errorText, useAction, useLive, useRun, type Attachment, type ChatMessage, type Report, type Scenario } from "./api";
+import { api, errorText, useAction, useLive, useRun, type Attachment, type Approval, type ChatMessage, type Report, type Scenario } from "./api";
 import { DataFlow } from "./DataFlow";
 import { Flow } from "./Flow";
 import { Investigation, SentList, timeText, statusLabel } from "./labels";
@@ -59,7 +59,9 @@ function Card({ m }: { m: ChatMessage }) {
   return null;
 }
 
-const decided: Record<string, string> = { approved: "承認しました", rejected: "キャンセルしました" };
+const decided: Record<Approval["status"], string> = {
+  pending: "", approved: "承認しました", rejected: "キャンセルしました", superseded: "新しいバージョンができたので取り下げました",
+};
 
 // ApprovalCard は承認カード。シナリオのフローはカードの上で直せる。タスクは直したものを人の編集として保存し、
 // 単発実行は直したもので承認する。

@@ -28,6 +28,8 @@ const (
 	ApprovalPending  = "pending"
 	ApprovalApproved = "approved"
 	ApprovalRejected = "rejected"
+	// ApprovalSuperseded は、新しいバージョンができて意味を失った承認待ち。
+	ApprovalSuperseded = "superseded"
 )
 
 func (d *DB) CreateApproval(a *Approval) error {
@@ -65,7 +67,7 @@ func (d *DB) DecideApproval(id, status string) (bool, error) {
 // 取り下げた数を返す。
 func (d *DB) SupersedeApprovals(taskID, kind string) (int64, error) {
 	res, err := d.db.Exec(`UPDATE approvals SET status = ?, decided_at = ? WHERE task_id = ? AND kind = ? AND status = ?`,
-		ApprovalRejected, now(), taskID, kind, ApprovalPending)
+		ApprovalSuperseded, now(), taskID, kind, ApprovalPending)
 	if err != nil {
 		return 0, err
 	}

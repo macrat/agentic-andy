@@ -164,14 +164,6 @@ func runChat(ctx context.Context, c *engine.Call, args map[string]any) (any, err
 }
 
 func readImages(c *engine.Call, paths []string) ([]llm.Image, error) {
-	if len(paths) == 0 {
-		return nil, nil
-	}
-	root, err := core.OpenWork(c)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
 	var out []llm.Image
 	for _, p := range paths {
 		clean, err := core.CleanPath(p)
@@ -182,7 +174,7 @@ func readImages(c *engine.Call, paths []string) ([]llm.Image, error) {
 		if mime == "" {
 			return nil, fmt.Errorf("画像 %s は PNG か JPEG でなければなりません", p)
 		}
-		data, err := root.ReadFile(clean)
+		data, err := core.ReadWork(c, clean)
 		if err != nil {
 			return nil, err
 		}

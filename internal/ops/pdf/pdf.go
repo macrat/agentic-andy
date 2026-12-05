@@ -140,14 +140,6 @@ var images = &engine.Op{
 		if dir, err = core.CleanPath(dir); err != nil {
 			return nil, err
 		}
-		root, err := core.OpenWork(c)
-		if err != nil {
-			return nil, err
-		}
-		defer root.Close()
-		if err := root.MkdirAll(dir, 0o700); err != nil {
-			return nil, err
-		}
 		out := []any{}
 		err = open(ctx, c, args, func(p pdfium.Pdfium, doc references.FPDF_DOCUMENT, pages int) error {
 			for i := 0; i < pages; i++ {
@@ -161,8 +153,8 @@ var images = &engine.Op{
 				if err != nil {
 					return err
 				}
-				name := fmt.Sprintf("%s/%d.png", dir, i+1)
-				if err := root.WriteFile(name, buf.Bytes(), 0o600); err != nil {
+				name, err := core.WriteWork(c, fmt.Sprintf("%s/%d.png", dir, i+1), buf.Bytes())
+				if err != nil {
 					return err
 				}
 				out = append(out, name)
