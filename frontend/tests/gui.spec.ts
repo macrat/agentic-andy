@@ -31,6 +31,7 @@ test("承認カードは読むもの・送るもの・変わったところを�
   await open(page);
   const card = page.locator(".card.approval").first();
   await expect(card.getByText("LLM(接続 openai)")).toBeVisible();
+  await expect(card.getByText("出どころ: 秘密情報 https://example.com password")).toBeVisible();
   await expect(card.locator(".df-row.changed")).toHaveCount(1);
   await expect(card.getByText("1 日に 10 件まで")).toBeVisible();
   await expect(card.getByText("毎日 9:00")).toBeVisible();

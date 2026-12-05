@@ -36,7 +36,11 @@ func (s *Service) State() (*State, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &State{SetupNeeded: st.Coordinator == "", Paused: st.Paused, Thinking: s.a.Thinking()}, nil
+	paused, err := s.a.Paused()
+	if err != nil {
+		return nil, err
+	}
+	return &State{SetupNeeded: st.Coordinator == "", Paused: paused, Thinking: s.a.Thinking()}, nil
 }
 
 // SettingsView は設定画面の内容。API キーは保存されているかだけを示す。
@@ -75,7 +79,7 @@ func (s *Service) SaveSettings(st app.Settings, keys map[string]string) error {
 
 func (s *Service) SetPaused(paused bool) error { return s.a.SetPaused(paused) }
 
-func (s *Service) Secrets() ([]store.SecretRef, error) { return s.a.DB.Secrets() }
+func (s *Service) Secrets() ([]store.SecretRef, error) { return s.a.Secrets() }
 func (s *Service) SetSecret(origin, name, value string) error {
 	return s.a.SetSecret(origin, name, value)
 }
@@ -125,15 +129,11 @@ func (s *Service) RunTask(id string) (*store.Run, error) {
 
 // ExportTask はタスクをファイルに書き出す。選ぶのをやめたら false。
 func (s *Service) ExportTask(id string) (bool, error) {
-	t, err := s.a.DB.Task(id)
+	title, b, err := s.a.Export(id)
 	if err != nil {
 		return false, err
 	}
-	b, err := s.a.Export(id)
-	if err != nil {
-		return false, err
-	}
-	file, err := s.files.Save("タスクをエクスポート", t.Title+".json")
+	file, err := s.files.Save("タスクをエクスポート", title+".json")
 	if err != nil || file == "" {
 		return false, err
 	}
@@ -150,7 +150,7 @@ func (s *Service) ImportTask() (*app.SaveResult, error) {
 }
 
 func (s *Service) Runs(taskID string, limit int) ([]*store.Run, error) {
-	return s.a.DB.Runs(taskID, limit)
+	return s.a.Runs(taskID, limit)
 }
 
 func (s *Service) Run(id string) (*app.RunView, error) { return s.a.RunView(id) }
@@ -158,13 +158,13 @@ func (s *Service) CancelRun(id string) error           { return s.a.Cancel(id) }
 
 // RunEvents は実行の記録のうち、番号が after より後のもの(実行中に増えた分を読むため)。
 func (s *Service) RunEvents(id string, after int) ([]store.Event, error) {
-	return s.a.DB.Events(id, after)
+	return s.a.RunEvents(id, after)
 }
 func (s *Service) ResumeRun(id string) error { return s.a.Resume(id) }
 
 // Chat はチャットの発言を古い順に返す。before が 0 でなければ、それより前のもの。
 func (s *Service) Chat(before int64) ([]*store.ChatMessage, error) {
-	return s.a.DB.Chat(before, 100)
+	return s.a.ChatMessages(before, 100)
 }
 
 func (s *Service) SendChat(text string, files []app.Attachment) error { return s.a.Chat(text, files) }
@@ -176,13 +176,13 @@ func (s *Service) DecideFailure(runID, decision string) error {
 }
 
 func (s *Service) SecretRequest(id string) (*store.SecretRequest, error) {
-	return s.a.DB.SecretRequest(id)
+	return s.a.SecretRequest(id)
 }
 func (s *Service) SubmitSecret(id, value string) error { return s.a.SubmitSecret(id, value) }
 
 // SaveArtifact はアーティファクト(チャットの添付など)をファイルに保存する。
 func (s *Service) SaveArtifact(name string) (bool, error) {
-	b, err := s.a.DB.ArtifactRead(name)
+	b, err := s.a.ReadArtifact(name)
 	if err != nil {
 		return false, err
 	}

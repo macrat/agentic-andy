@@ -129,7 +129,6 @@ func runChat(ctx context.Context, c *engine.Call, args map[string]any) (any, err
 	schema, _ := args["schema"].(map[string]any)
 	allow, _ := engine.StringList(args["tools"])
 	history := []llm.Message{{Role: "user", Text: prompt, Images: images}}
-	c.Sent(DestLLM(conn), "LLM("+model+")に問い合わせました")
 
 	var text string
 	if len(allow) == 0 {
@@ -149,6 +148,8 @@ func runChat(ctx context.Context, c *engine.Call, args map[string]any) (any, err
 			return nil, err
 		}
 	}
+	// LLM が答えを返したときだけ送ったものとして残す。失敗した問い合わせは、再開したらやり直す。
+	c.Sent(DestLLM(conn), "LLM("+model+")に問い合わせました")
 	if schema == nil {
 		return text, nil
 	}
@@ -375,10 +376,10 @@ func runJev(ctx context.Context, c *engine.Call, args map[string]any) (any, erro
 	if err != nil {
 		return nil, err
 	}
-	c.Sent(DestJev, "Jev に判定させました")
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("Jev が %s を返しました: %s", res.Status, bytes.TrimSpace(raw))
 	}
+	c.Sent(DestJev, "Jev に判定させました")
 	var out struct {
 		Answers map[string]any `json:"answers"`
 	}

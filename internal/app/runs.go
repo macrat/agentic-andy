@@ -72,14 +72,14 @@ func (t RunTrigger) vars() map[string]any {
 
 // StartTask はタスクの有効なバージョンを実行する。file があれば作業フォルダの trigger/ に写して渡す。
 func (a *App) StartTask(taskID string, trigger RunTrigger, file string) (*store.Run, error) {
-	t, err := a.DB.Task(taskID)
+	t, err := a.db.Task(taskID)
 	if err != nil {
 		return nil, err
 	}
 	if t.ActiveVersion == 0 {
 		return nil, errors.New("承認済みのバージョンがないので実行できません")
 	}
-	v, err := a.DB.Version(taskID, t.ActiveVersion)
+	v, err := a.db.Version(taskID, t.ActiveVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +105,7 @@ func (a *App) startRun(run *store.Run, trigger RunTrigger, file string) (*store.
 		trigger.File, trigger.Name = "trigger/"+name, name
 	}
 	run.ID, run.Trigger, run.Status, run.WorkDir = store.NewID("r"), mustJSON(trigger), store.RunRunning, work
-	if err := a.DB.CreateRun(run); err != nil {
+	if err := a.db.CreateRun(run); err != nil {
 		os.RemoveAll(work)
 		return nil, err
 	}
@@ -145,7 +145,7 @@ func (a *App) RunScenario(ctx context.Context, raw json.RawMessage) (*store.Run,
 	}
 	changed := make(chan struct{}, 1)
 	var id atomic.Value
-	unsub := a.Bus.Subscribe(func(topic string, data any) {
+	unsub := a.bus.Subscribe(func(topic string, data any) {
 		if topic == TopicRuns && data == id.Load() {
 			select {
 			case changed <- struct{}{}:
@@ -160,7 +160,7 @@ func (a *App) RunScenario(ctx context.Context, raw json.RawMessage) (*store.Run,
 	}
 	id.Store(run.ID)
 	for {
-		r, err := a.DB.Run(run.ID)
+		r, err := a.db.Run(run.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -202,11 +202,11 @@ func (a *App) launch(run *store.Run, s *scenario.Scenario, state *engine.State, 
 		ar.timer = nil
 	}
 	ar.mu.Unlock()
-	a.Bus.Publish(TopicRuns, run.ID)
+	a.bus.Publish(TopicRuns, run.ID)
 	a.wg.Add(1)
 	go func() {
 		defer a.wg.Done()
-		m := &engine.Machine{Scenario: s, Ops: a.Ops, State: state, Journal: &journal{a: a, run: run}, Env: env}
+		m := &engine.Machine{Scenario: s, Ops: a.ops, State: state, Journal: &journal{a: a, run: run}, Env: env}
 		out := m.Run(ctx)
 		cancel()
 		a.finish(ar, run, out)
@@ -217,7 +217,7 @@ func (a *App) finish(ar *activeRun, run *store.Run, out engine.Outcome) {
 	ar.mu.Lock()
 	ar.cancel = nil
 	ar.mu.Unlock()
-	defer a.Bus.Publish(TopicRuns, run.ID)
+	defer a.bus.Publish(TopicRuns, run.ID)
 	if out.Status == engine.Canceled && a.ctx.Err() != nil {
 		// アプリを閉じただけなので、次に起動したときに止まった位置から続ける。
 		a.release(run.ID, false)
@@ -231,7 +231,7 @@ func (a *App) finish(ar *activeRun, run *store.Run, out engine.Outcome) {
 		w := out.WaitUntil
 		run.WaitUntil = &w
 	}
-	if err := a.DB.UpdateRun(run); err != nil {
+	if err := a.db.UpdateRun(run); err != nil {
 		a.log.Error("実行の結果を保存できません", "run", run.ID, "err", err)
 	}
 	switch {
@@ -258,7 +258,7 @@ func (a *App) release(runID string, done bool) {
 		ar.env.Close()
 	}
 	if done {
-		if r, err := a.DB.Run(runID); err == nil && r.WorkDir != "" {
+		if r, err := a.db.Run(runID); err == nil && r.WorkDir != "" {
 			os.RemoveAll(r.WorkDir)
 		}
 	}
@@ -288,7 +288,7 @@ func (a *App) Resume(runID string) error {
 	if ar != nil && ar.running() {
 		return errors.New("この実行は動いています")
 	}
-	run, err := a.DB.Run(runID)
+	run, err := a.db.Run(runID)
 	if err != nil {
 		return err
 	}
@@ -297,11 +297,11 @@ func (a *App) Resume(runID string) error {
 	}
 	raw := run.Scenario
 	if run.TaskID != "" {
-		t, err := a.DB.Task(run.TaskID)
+		t, err := a.db.Task(run.TaskID)
 		if err != nil {
 			return err
 		}
-		v, err := a.DB.Version(run.TaskID, t.ActiveVersion)
+		v, err := a.db.Version(run.TaskID, t.ActiveVersion)
 		if err != nil {
 			return err
 		}
@@ -321,7 +321,7 @@ func (a *App) Resume(runID string) error {
 		return err
 	}
 	run.Scenario, run.Status, run.Error, run.ErrorStep, run.WaitUntil, run.Decision = raw, store.RunRunning, "", "", nil, ""
-	if err := a.DB.UpdateRun(run); err != nil {
+	if err := a.db.UpdateRun(run); err != nil {
 		return err
 	}
 	var env *engine.Env
@@ -338,7 +338,7 @@ func (a *App) Cancel(runID string) error {
 		ar.stop()
 		return nil
 	}
-	run, err := a.DB.Run(runID)
+	run, err := a.db.Run(runID)
 	if err != nil {
 		return err
 	}
@@ -354,18 +354,18 @@ func (a *App) endStopped(run *store.Run, status, decision string) error {
 		ar.stop()
 	}
 	run.Status, run.Decision = status, decision
-	if err := a.DB.UpdateRun(run); err != nil {
+	if err := a.db.UpdateRun(run); err != nil {
 		return err
 	}
 	a.release(run.ID, true)
-	a.Bus.Publish(TopicRuns, run.ID)
-	a.Bus.Publish(TopicChat, nil)
+	a.bus.Publish(TopicRuns, run.ID)
+	a.bus.Publish(TopicChat, nil)
 	return nil
 }
 
 // DecideFailure は失敗カードのボタンを押したときの処理。
 func (a *App) DecideFailure(runID, decision string) error {
-	run, err := a.DB.Run(runID)
+	run, err := a.db.Run(runID)
 	if err != nil {
 		return err
 	}
@@ -375,20 +375,20 @@ func (a *App) DecideFailure(runID, decision string) error {
 	switch decision {
 	case FailureFix:
 		run.Decision = FailureFix
-		if err := a.DB.UpdateRun(run); err != nil {
+		if err := a.db.UpdateRun(run); err != nil {
 			return err
 		}
-		a.Bus.Publish(TopicChat, nil)
-		a.Bus.Publish(TopicRuns, runID)
+		a.bus.Publish(TopicChat, nil)
+		a.bus.Publish(TopicRuns, runID)
 		a.coord.wake(fixRequest(run))
 		return nil
 	case FailureSkip:
 		return a.endStopped(run, store.RunCanceled, FailureSkip)
 	case FailureDisable:
-		if err := a.DB.SetEnabled(run.TaskID, false); err != nil {
+		if err := a.db.SetEnabled(run.TaskID, false); err != nil {
 			return err
 		}
-		a.Bus.Publish(TopicTasks, run.TaskID)
+		a.bus.Publish(TopicTasks, run.TaskID)
 		return a.endStopped(run, store.RunCanceled, FailureDisable)
 	}
 	return fmt.Errorf("失敗への対応 %q はありません", decision)
@@ -396,7 +396,7 @@ func (a *App) DecideFailure(runID, decision string) error {
 
 // versionActivated は、タスクの有効なバージョンが変わったときに、修正を待っていた実行を新しいバージョンで再開する。
 func (a *App) versionActivated(taskID string) {
-	runs, err := a.DB.OpenRuns(taskID)
+	runs, err := a.db.OpenRuns(taskID)
 	if err != nil {
 		a.log.Error("修正を待つ実行を探せません", "err", err)
 		return
@@ -408,12 +408,12 @@ func (a *App) versionActivated(taskID string) {
 			}
 		}
 	}
-	a.Bus.Publish(TopicTasks, taskID)
+	a.bus.Publish(TopicTasks, taskID)
 }
 
 // cancelTaskRuns はタスクの終わっていない実行をすべて中止する(タスクを消すとき)。
 func (a *App) cancelTaskRuns(taskID string) {
-	runs, _ := a.DB.OpenRuns(taskID)
+	runs, _ := a.db.OpenRuns(taskID)
 	for _, r := range runs {
 		_ = a.Cancel(r.ID)
 	}
@@ -421,7 +421,7 @@ func (a *App) cancelTaskRuns(taskID string) {
 
 // recoverRuns は起動したときに、前回止まった実行を続ける。
 func (a *App) recoverRuns() error {
-	running, err := a.DB.RunsByStatus(store.RunRunning)
+	running, err := a.db.RunsByStatus(store.RunRunning)
 	if err != nil {
 		return err
 	}
@@ -429,10 +429,10 @@ func (a *App) recoverRuns() error {
 		if err := a.Resume(r.ID); err != nil {
 			a.log.Error("前回の実行を再開できません", "run", r.ID, "err", err)
 			r.Status, r.Error = store.RunFailed, "前回の実行を再開できません: "+err.Error()
-			_ = a.DB.UpdateRun(r)
+			_ = a.db.UpdateRun(r)
 		}
 	}
-	waiting, err := a.DB.RunsByStatus(store.RunWaiting)
+	waiting, err := a.db.RunsByStatus(store.RunWaiting)
 	if err != nil {
 		return err
 	}
@@ -458,7 +458,7 @@ func (j *journal) Save(st *engine.State) error {
 		return err
 	}
 	j.run.State = b
-	return j.a.DB.SaveState(j.run.ID, b)
+	return j.a.db.SaveState(j.run.ID, b)
 }
 
 func (j *journal) Log(e engine.Event) error {
@@ -466,13 +466,13 @@ func (j *journal) Log(e engine.Event) error {
 	if e.Data != nil {
 		data = mustJSON(e.Data)
 	}
-	err := j.a.DB.AddEvent(j.run.ID, j.run.TaskID, store.Event{Step: e.Step, Kind: e.Kind, Message: e.Message, Data: data})
-	j.a.Bus.Publish(TopicRunLog, j.run.ID)
+	err := j.a.db.AddEvent(j.run.ID, j.run.TaskID, store.Event{Step: e.Step, Kind: e.Kind, Message: e.Message, Data: data})
+	j.a.bus.Publish(TopicRunLog, j.run.ID)
 	return err
 }
 
 func (j *journal) CountSince(step string, since time.Time) (int, error) {
-	return j.a.DB.CountOps(j.run.TaskID, j.run.ID, step, since)
+	return j.a.db.CountOps(j.run.TaskID, j.run.ID, step, since)
 }
 
 // RunView は実行の詳細。
@@ -486,15 +486,21 @@ type RunView struct {
 }
 
 func (a *App) RunView(id string) (*RunView, error) {
-	r, err := a.DB.Run(id)
+	r, err := a.db.Run(id)
 	if err != nil {
 		return nil, err
 	}
 	v := &RunView{Run: r, CanCancel: r.EndedAt == nil, AwaitingDecision: r.Status == store.RunFailed && r.EndedAt == nil && r.Decision == ""}
 	v.CanResume = v.CanCancel && r.Status != store.RunRunning
-	if t, err := a.DB.Task(r.TaskID); err == nil {
+	if t, err := a.db.Task(r.TaskID); err == nil {
 		v.TaskTitle = t.Title
 	}
-	v.Events, err = a.DB.Events(id, 0)
+	v.Events, err = a.db.Events(id, 0)
 	return v, err
 }
+
+// Runs は実行の一覧を新しい順に返す。taskID が空ならすべて。
+func (a *App) Runs(taskID string, limit int) ([]*store.Run, error) { return a.db.Runs(taskID, limit) }
+
+// RunEvents は実行の記録のうち、番号が after より後のもの。
+func (a *App) RunEvents(id string, after int) ([]store.Event, error) { return a.db.Events(id, after) }

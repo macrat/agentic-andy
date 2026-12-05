@@ -254,9 +254,6 @@ func quoteKey(k string) string {
 
 func (t *Type) MarshalJSON() ([]byte, error) { return json.Marshal(t.String()) }
 
-// Equal は 2 つの型が同じかを返す。
-func (t *Type) Equal(u *Type) bool { return t.String() == u.String() }
-
 // TypeOf は具体的な値の型。
 func TypeOf(v any) *Type { return typeOf(v, 0) }
 

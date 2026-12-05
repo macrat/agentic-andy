@@ -23,12 +23,12 @@ const (
 // requestApproval は承認待ちを作り、チャットに承認カードを出す。
 func (a *App) requestApproval(kind, taskID string, version int, payload any) (string, error) {
 	if taskID != "" && kind != store.ApprovalTask {
-		if id, err := a.DB.PendingApproval(taskID, kind); err != nil || id != "" {
+		if id, err := a.db.PendingApproval(taskID, kind); err != nil || id != "" {
 			return id, err
 		}
 	}
 	ap := &store.Approval{ID: store.NewID("a"), Kind: kind, TaskID: taskID, Version: version, Payload: mustJSON(payload)}
-	if err := a.DB.CreateApproval(ap); err != nil {
+	if err := a.db.CreateApproval(ap); err != nil {
 		return "", err
 	}
 	title := a.taskTitle(taskID)
@@ -51,9 +51,9 @@ func (a *App) requestApproval(kind, taskID string, version int, payload any) (st
 
 // supersede は、新しいバージョンで意味を失った承認待ちを取り下げる。
 func (a *App) supersede(taskID, kind string) error {
-	n, err := a.DB.SupersedeApprovals(taskID, kind)
+	n, err := a.db.SupersedeApprovals(taskID, kind)
 	if n > 0 {
-		a.Bus.Publish(TopicChat, nil)
+		a.bus.Publish(TopicChat, nil)
 	}
 	return err
 }
@@ -78,21 +78,21 @@ type ApprovalView struct {
 }
 
 func (a *App) ApprovalView(id string) (*ApprovalView, error) {
-	ap, err := a.DB.Approval(id)
+	ap, err := a.db.Approval(id)
 	if err != nil {
 		return nil, err
 	}
 	v := &ApprovalView{Approval: ap}
 	if ap.TaskID != "" {
-		if t, err := a.DB.Task(ap.TaskID); err == nil {
+		if t, err := a.db.Task(ap.TaskID); err == nil {
 			v.Task = t
 			if ap.Version > 0 {
-				if ver, err := a.DB.Version(ap.TaskID, ap.Version); err == nil {
+				if ver, err := a.db.Version(ap.TaskID, ap.Version); err == nil {
 					v.Version = versionView(ver)
 				}
 			}
 			if t.ActiveVersion > 0 && t.ActiveVersion != ap.Version {
-				if ver, err := a.DB.Version(ap.TaskID, t.ActiveVersion); err == nil {
+				if ver, err := a.db.Version(ap.TaskID, t.ActiveVersion); err == nil {
 					v.Previous = versionView(ver)
 				}
 			}
@@ -106,7 +106,7 @@ func (a *App) ApprovalView(id string) (*ApprovalView, error) {
 
 // Decide は承認カードのボタンを押したときの処理。
 func (a *App) Decide(id, decision string) error {
-	ap, err := a.DB.Approval(id)
+	ap, err := a.db.Approval(id)
 	if err != nil {
 		return err
 	}
@@ -122,40 +122,40 @@ func (a *App) Decide(id, decision string) error {
 	if approved {
 		status = store.ApprovalApproved
 	}
-	ok, err := a.DB.DecideApproval(id, status)
+	ok, err := a.db.DecideApproval(id, status)
 	if err != nil {
 		return err
 	}
 	if !ok {
 		return errors.New("この承認はすでに決まっているか、取り下げられています")
 	}
-	defer a.Bus.Publish(TopicChat, nil)
+	defer a.bus.Publish(TopicChat, nil)
 	title := a.taskTitle(ap.TaskID)
 	if !approved {
 		if ap.Kind == store.ApprovalTask {
-			if err := a.DB.Reject(ap.TaskID, ap.Version); err != nil {
+			if err := a.db.Reject(ap.TaskID, ap.Version); err != nil {
 				return err
 			}
-			a.Bus.Publish(TopicTasks, ap.TaskID)
+			a.bus.Publish(TopicTasks, ap.TaskID)
 		}
 		a.coord.note(fmt.Sprintf("利用者が承認カード(%s、タスク「%s」)をキャンセルしました。", ap.Kind, title))
 		return nil
 	}
 	switch ap.Kind {
 	case store.ApprovalTask:
-		if err := a.DB.Activate(ap.TaskID, ap.Version); err != nil {
+		if err := a.db.Activate(ap.TaskID, ap.Version); err != nil {
 			return err
 		}
 		a.versionActivated(ap.TaskID)
 		a.coord.note(fmt.Sprintf("利用者がタスク「%s」のバージョン %d を承認しました。", title, ap.Version))
 	case store.ApprovalDisable:
-		if err := a.DB.SetEnabled(ap.TaskID, false); err != nil {
+		if err := a.db.SetEnabled(ap.TaskID, false); err != nil {
 			return err
 		}
 		a.coord.note(fmt.Sprintf("利用者がタスク「%s」の無効化を承認しました。", title))
 	case store.ApprovalDelete:
 		a.cancelTaskRuns(ap.TaskID)
-		if err := a.DB.DeleteTask(ap.TaskID); err != nil {
+		if err := a.db.DeleteTask(ap.TaskID); err != nil {
 			return err
 		}
 		a.coord.note(fmt.Sprintf("利用者がタスク「%s」の削除を承認しました。", title))
@@ -165,7 +165,7 @@ func (a *App) Decide(id, decision string) error {
 			return err
 		}
 		if decision == DecisionAlways {
-			if err := a.DB.AddAlwaysApproved(p.Endpoints...); err != nil {
+			if err := a.db.AddAlwaysApproved(p.Endpoints...); err != nil {
 				return err
 			}
 		}
@@ -173,7 +173,7 @@ func (a *App) Decide(id, decision string) error {
 			a.coord.note("承認された単発実行を始められませんでした: " + err.Error())
 		}
 	}
-	a.Bus.Publish(TopicTasks, ap.TaskID)
+	a.bus.Publish(TopicTasks, ap.TaskID)
 	return nil
 }
 

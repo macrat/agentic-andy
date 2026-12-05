@@ -36,8 +36,6 @@ type Agent struct {
 	System   string
 	Tools    []*Tool
 	MaxTurns int
-	// OnMessage は、会話に発言が足されるたびに呼ばれる(記録に残すため)。
-	OnMessage func(llm.Message)
 }
 
 // ErrTooManyTurns は、決められた回数のうちに答えが出なかったときの誤り。
@@ -118,13 +116,6 @@ func (a *Agent) loadTools(args json.RawMessage) string {
 	return string(b)
 }
 
-func (a *Agent) add(history []llm.Message, m llm.Message) []llm.Message {
-	if a.OnMessage != nil {
-		a.OnMessage(m)
-	}
-	return append(history, m)
-}
-
 // RunStructured はツールを使い終えたあと、schema の形の JSON で答え直させる。答えの JSON を返す。
 func (a *Agent) RunStructured(ctx context.Context, history []llm.Message, schema map[string]any) ([]llm.Message, string, error) {
 	history, _, err := a.Run(ctx, history)
@@ -150,12 +141,12 @@ func (a *Agent) Run(ctx context.Context, history []llm.Message) ([]llm.Message, 
 		if err != nil {
 			return history, "", err
 		}
-		history = a.add(history, llm.Message{Role: "assistant", Text: res.Text, ToolCalls: res.ToolCalls})
+		history = append(history, llm.Message{Role: "assistant", Text: res.Text, ToolCalls: res.ToolCalls})
 		if len(res.ToolCalls) == 0 {
 			return history, res.Text, nil
 		}
 		for _, call := range res.ToolCalls {
-			history = a.add(history, llm.Message{Role: "tool", ToolCallID: call.ID, ToolName: call.Name, Text: a.call(ctx, history, call)})
+			history = append(history, llm.Message{Role: "tool", ToolCallID: call.ID, ToolName: call.Name, Text: a.call(ctx, history, call)})
 		}
 	}
 	return history, "", ErrTooManyTurns

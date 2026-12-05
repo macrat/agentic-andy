@@ -47,3 +47,6 @@ func (b *Bus) Publish(topic string, data any) {
 		fn(topic, data)
 	}
 }
+
+// Subscribe は変化を受け取る関数を登録し、登録を外す関数を返す。
+func (a *App) Subscribe(fn func(topic string, data any)) func() { return a.bus.Subscribe(fn) }

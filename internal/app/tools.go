@@ -51,7 +51,7 @@ func (a *App) tools(r role) []*agent.Tool {
 		}
 		return fn
 	}
-	return append(opdoc.Tools(a.Ops, nil),
+	return append(opdoc.Tools(a.ops, nil),
 		&agent.Tool{Name: "list_tasks", Summary: "タスクの一覧", Description: "タスクの ID・タイトル・有効か・次の実行・最後の結果・承認待ちかを返す。",
 			Schema: agent.Schema(map[string]any{}),
 			Run: func(ctx context.Context, _ json.RawMessage) (string, error) {
@@ -164,7 +164,7 @@ func (a *App) tools(r role) []*agent.Tool {
 				if args.Limit <= 0 || args.Limit > 100 {
 					args.Limit = 20
 				}
-				runs, err := a.DB.Runs(args.TaskID, args.Limit)
+				runs, err := a.db.Runs(args.TaskID, args.Limit)
 				return agent.JSON(runs), err
 			}},
 		&agent.Tool{Name: "get_run_log", Summary: "実行のログ(手順ごとの記録)", Description: "run_id の実行の状態・誤り・手順ごとの記録を返す。",
@@ -229,7 +229,7 @@ func (a *App) tools(r role) []*agent.Tool {
 		&agent.Tool{Name: "list_secrets", Summary: "保存されている秘密情報の名前(オリジンと名前だけ)", Description: "秘密情報のオリジンと名前の一覧を返す。値は返さない。",
 			Schema: agent.Schema(map[string]any{}),
 			Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
-				s, err := a.DB.Secrets()
+				s, err := a.db.Secrets()
 				return agent.JSON(s), err
 			}},
 	)
@@ -241,7 +241,7 @@ func (a *App) requestOneShot(raw json.RawMessage, purpose string, investigator b
 	if !rep.OK() {
 		return "", &ProblemsError{rep}
 	}
-	always, err := a.DB.AlwaysApproved()
+	always, err := a.db.AlwaysApproved()
 	if err != nil {
 		return "", err
 	}

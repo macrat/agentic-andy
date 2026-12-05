@@ -2,17 +2,16 @@
 import type { Report, Trigger } from "./api";
 import { endpoint, perLabel, triggerText } from "./labels";
 
-function sendKey(dest: string, type: string, sources: string[] | null) {
+function sendKey(dest: string, type: string, sources?: string[]) {
   return `${dest}\u0000${type}\u0000${(sources ?? []).join(",")}`;
 }
 
-export function DataFlow({ report, previous, triggers }: { report: Report; previous?: Report; triggers?: Trigger[] | null }) {
-  const prevReads = new Set((previous?.reads ?? []).map((r) => r.source + "\u0000" + r.type));
-  const prevSends = new Set((previous?.sends ?? []).flatMap((s) => s.data.map((d) => sendKey(s.dest, d.Type, d.Sources))));
-  const prevSecrets = new Set((previous?.secrets ?? []).map((s) => s.origin + " " + s.name));
+export function DataFlow({ report, previous, triggers }: { report: Report; previous?: Report; triggers?: Trigger[] }) {
+  const prevReads = new Set(previous?.reads.map((r) => r.source + "\u0000" + r.type));
+  const prevSends = new Set(previous?.sends.flatMap((s) => s.data.map((d) => sendKey(s.dest, d.type, d.sources))));
+  const prevSecrets = new Set(previous?.secrets.map((s) => s.origin + " " + s.name));
   const changed = (old: Set<string>, key: string) => previous !== undefined && !old.has(key);
-  const reads = report.reads ?? [];
-  const sends = report.sends ?? [];
+  const { reads, sends } = report;
   return (
     <div class="dataflow">
       <section>
@@ -31,26 +30,26 @@ export function DataFlow({ report, previous, triggers }: { report: Report; previ
           <div class="df-send">
             <div class="df-endpoint">{endpoint(s.dest)}</div>
             {s.data.map((d) => (
-              <div class={`df-row df-data${changed(prevSends, sendKey(s.dest, d.Type, d.Sources)) ? " changed" : ""}`}>
-                <code class="df-type">{d.Type}</code>
-                <span class="muted">出どころ: {(d.Sources ?? []).length ? d.Sources!.map(endpoint).join("、") : "シナリオに書いた値"}</span>
+              <div class={`df-row df-data${changed(prevSends, sendKey(s.dest, d.type, d.sources)) ? " changed" : ""}`}>
+                <code class="df-type">{d.type}</code>
+                <span class="muted">出どころ: {d.sources?.length ? d.sources.map(endpoint).join("、") : "シナリオに書いた値"}</span>
               </div>
             ))}
           </div>
         ))}
       </section>
-      {(report.secrets ?? []).length > 0 && (
+      {report.secrets.length > 0 && (
         <section>
           <h4><i class="codicon codicon-key" /> 使う秘密情報</h4>
-          {report.secrets!.map((s) => (
+          {report.secrets.map((s) => (
             <div class={`df-row${changed(prevSecrets, s.origin + " " + s.name) ? " changed" : ""}`}>{s.origin} の「{s.name}」</div>
           ))}
         </section>
       )}
-      {(report.limits ?? []).length > 0 && (
+      {report.limits.length > 0 && (
         <section>
           <h4><i class="codicon codicon-dashboard" /> 送信の上限</h4>
-          {report.limits!.map((l) => <div class="df-row">手順 {l.step}({l.op}): {perLabel[l.per] ?? l.per}に {l.max} 件まで</div>)}
+          {report.limits.map((l) => <div class="df-row">手順 {l.step}({l.op}): {perLabel[l.per] ?? l.per}に {l.max} 件まで</div>)}
         </section>
       )}
       {triggers && triggers.length > 0 && (

@@ -24,7 +24,7 @@ var investigationSchema = agent.Schema(map[string]any{
 
 // investigate は失敗した実行を調べ、結果を添えて失敗カードを出す。
 func (a *App) investigate(ctx context.Context, runID string) {
-	run, err := a.DB.Run(runID)
+	run, err := a.db.Run(runID)
 	if err != nil {
 		return
 	}
@@ -45,7 +45,7 @@ func (a *App) investigate(ctx context.Context, runID string) {
 			res = Investigation{Cause: run.Error, Confidence: "低", Fix: "調査できませんでした: " + err.Error()}
 		}
 	}
-	if err := a.DB.SetInvestigation(runID, res); err != nil {
+	if err := a.db.SetInvestigation(runID, res); err != nil {
 		a.log.Error("調査の結果を保存できません", "run", runID, "err", err)
 	}
 	title := a.taskTitle(run.TaskID)
@@ -54,5 +54,5 @@ func (a *App) investigate(ctx context.Context, runID string) {
 	}
 	a.coord.note(fmt.Sprintf("タスク「%s」(%s)の実行 %s が手順 %s で失敗し、失敗カードを出しました。原因: %s(確度 %s)。提案: %s",
 		title, run.TaskID, runID, run.ErrorStep, res.Cause, res.Confidence, res.Fix))
-	a.Bus.Publish(TopicRuns, runID)
+	a.bus.Publish(TopicRuns, runID)
 }

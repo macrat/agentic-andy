@@ -67,7 +67,7 @@ func waitRun(t *testing.T, a *App, id string, statuses ...string) *store.Run {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		r, err := a.DB.Run(id)
+		r, err := a.db.Run(id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -78,7 +78,7 @@ func waitRun(t *testing.T, a *App, id string, statuses ...string) *store.Run {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	r, _ := a.DB.Run(id)
+	r, _ := a.db.Run(id)
 	t.Fatalf("実行が %v になりません: %+v", statuses, r)
 	return nil
 }
@@ -151,7 +151,7 @@ func TestApprovalOfAIChanges(t *testing.T) {
 	if err := a.Decide(ap, DecisionApprove); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.DB.Task(res.Task.ID); err != store.ErrNotFound {
+	if _, err := a.db.Task(res.Task.ID); err != store.ErrNotFound {
 		t.Fatal("承認しても消えない")
 	}
 }
@@ -170,7 +170,7 @@ func TestRunTaskAndCleanup(t *testing.T) {
 	if _, err := os.Stat(r.WorkDir); !os.IsNotExist(err) {
 		t.Fatal("作業フォルダが残っている")
 	}
-	if b, err := a.DB.ArtifactRead("x.txt"); err != nil || string(b) != "hi" {
+	if b, err := a.db.ArtifactRead("x.txt"); err != nil || string(b) != "hi" {
 		t.Fatal(string(b), err)
 	}
 	v, _ := a.TaskView(res.Task.ID)
@@ -193,10 +193,10 @@ func TestFailureInvestigationFixAndResume(t *testing.T) {
 	run, _ := a.StartTask(res.Task.ID, RunTrigger{Type: TriggerManual}, "")
 	waitRun(t, a, run.ID, store.RunFailed)
 	waitFor(t, "失敗カードが出ない", func() bool {
-		msgs, _ := a.DB.Chat(0, 10)
+		msgs, _ := a.db.Chat(0, 10)
 		return len(msgs) > 0 && msgs[len(msgs)-1].CardKind == "failure"
 	})
-	r, _ := a.DB.Run(run.ID)
+	r, _ := a.db.Run(run.ID)
 	var inv Investigation
 	json.Unmarshal(r.Investigation, &inv)
 	if inv.Cause != "式の誤り" || inv.Confidence != "高" {
@@ -215,7 +215,7 @@ func TestFailureInvestigationFixAndResume(t *testing.T) {
 	if r.Version != 2 {
 		t.Fatalf("直したバージョンで続いていない: %d", r.Version)
 	}
-	ev, _ := a.DB.Events(run.ID, 0)
+	ev, _ := a.db.Events(run.ID, 0)
 	n := 0
 	for _, x := range ev {
 		if x.Kind == "op" && x.Step == "a" {
@@ -238,10 +238,10 @@ func TestCoordinatorAddsTaskWithApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "コーディネーターが答えない", func() bool {
-		msgs, _ := a.DB.Chat(0, 10)
+		msgs, _ := a.db.Chat(0, 10)
 		return len(msgs) == 3
 	})
-	msgs, _ := a.DB.Chat(0, 10)
+	msgs, _ := a.db.Chat(0, 10)
 	if msgs[1].CardKind != "approval" || msgs[2].Text != "登録しました。承認をお願いします。" {
 		t.Fatalf("%+v %+v", msgs[1], msgs[2])
 	}
@@ -249,7 +249,7 @@ func TestCoordinatorAddsTaskWithApproval(t *testing.T) {
 	if len(tasks) != 1 || !tasks[0].Pending || tasks[0].NextRun != nil {
 		t.Fatal("承認待ちのタスクに次の実行がある", tasks)
 	}
-	if h, _ := a.DB.History(); len(h) != 6 {
+	if h, _ := a.db.History(); len(h) != 6 {
 		t.Fatalf("会話の記録 %d", len(h))
 	}
 }
@@ -265,11 +265,11 @@ func TestOneShotApproval(t *testing.T) {
 	if _, err := a.requestOneShot(raw, "試す", true); err == nil {
 		t.Fatal("調査セッションが承認の要る単発実行をできる")
 	}
-	msgs, _ := a.DB.Chat(0, 10)
+	msgs, _ := a.db.Chat(0, 10)
 	if err := a.Decide(msgs[len(msgs)-1].CardRef, DecisionAlways); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "単発実行が終わらない", func() bool { v, _, _ := a.DB.StoreGet("k"); return v != nil })
+	waitFor(t, "単発実行が終わらない", func() bool { v, _, _ := a.db.StoreGet("k"); return v != nil })
 	// 「常に承認」したオリジンだけなら、次からは承認なしで動く。
 	if msg, err := a.requestOneShot(raw, "試す", false); err != nil || !strings.Contains(msg, "始めました") {
 		t.Fatal(msg, err)
@@ -328,8 +328,8 @@ func TestFolderTrigger(t *testing.T) {
 	scan() // 1 回目は大きさを覚えるだけ
 	scan()
 	scan() // 同じファイルは二度渡さない
-	waitFor(t, "監視フォルダのファイルが渡らない", func() bool { v, _, _ := a.DB.StoreGet("got"); return v == "hello" })
-	runs, _ := a.DB.Runs(res.Task.ID, 10)
+	waitFor(t, "監視フォルダのファイルが渡らない", func() bool { v, _, _ := a.db.StoreGet("got"); return v == "hello" })
+	runs, _ := a.db.Runs(res.Task.ID, 10)
 	if len(runs) != 1 {
 		t.Fatalf("実行の数 %d", len(runs))
 	}
@@ -346,7 +346,7 @@ func mustTaskReport(t *testing.T, a *App, id string) json.RawMessage {
 func TestExportImport(t *testing.T) {
 	a, _ := openApp(t)
 	res, _ := a.SaveTask(AuthorHuman, "", spec(storeSteps))
-	b, err := a.Export(res.Task.ID)
+	_, b, err := a.Export(res.Task.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +367,7 @@ func TestSecretsAreNotReadable(t *testing.T) {
 	if err := a.SetSecret("https://example.com/path", "x", "v"); err == nil {
 		t.Fatal("オリジンでないものを受け付ける")
 	}
-	list, _ := a.DB.Secrets()
+	list, _ := a.db.Secrets()
 	b, _ := json.Marshal(list)
 	if strings.Contains(string(b), "s3cret") {
 		t.Fatal("一覧に値が出る")
@@ -393,7 +393,7 @@ func TestSaveSettingsKeepsPause(t *testing.T) {
 	if err := a.SaveSettings(s); err != nil {
 		t.Fatal(err)
 	}
-	if s2, _ := a.Settings(); !s2.Paused {
+	if p, _ := a.Paused(); !p {
 		t.Fatal("設定の保存で一時停止が外れる")
 	}
 }

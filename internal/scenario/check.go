@@ -113,15 +113,6 @@ func (r *Report) Err() error {
 	return fmt.Errorf("%s", strings.Join(msgs, "\n"))
 }
 
-// Dests は送り先の一覧。
-func (r *Report) Dests() []string {
-	var ds []string
-	for _, s := range r.Sends {
-		ds = append(ds, s.Dest)
-	}
-	return ds
-}
-
 // Signature は承認が要る変更かを比べるための値。読むもの、送り先と送るデータの組み合わせ、秘密情報、上限が同じなら同じになる。
 func (r *Report) Signature() string {
 	b, _ := json.Marshal(struct {
@@ -794,6 +785,11 @@ func (o *OpCheck) AddPool(name string, sources []string) {
 
 // MCP はシナリオで定義した MCP サーバー。
 func (o *OpCheck) MCP(name string) *MCPServer { return o.c.s.MCP[name] }
+
+// ProblemReport は、静的チェックまで進めなかったときの、誤りだけの結果。
+func ProblemReport(p ...Problem) *Report {
+	return (&checker{report: &Report{Errors: p}}).finish()
+}
 
 func (c *checker) finish() *Report {
 	r := c.report

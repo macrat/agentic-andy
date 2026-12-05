@@ -17,7 +17,8 @@ import (
 // State は再開に必要な実行の状態。JSON で保存する。
 type State struct {
 	Frames []*Frame `json:"frames"`
-	// Pending は、送信している途中の手順の id。送信の途中で止まると残る。
+	// Pending は、送信している途中の手順の id。送信の途中で止まったか、送ったあとで失敗すると残り、
+	// 再開したときは送信済みとみなして先へ進む(二重に送らないため)。
 	Pending string `json:"pending,omitempty"`
 }
 
@@ -113,6 +114,9 @@ type Machine struct {
 	State    *State
 	Journal  Journal
 	Env      *Env
+
+	// parent は、このシナリオを LLM のツールとして実行している手順の呼び出し。
+	parent *Call
 
 	index  map[string]loc
 	blocks map[string]scenario.Block
@@ -502,6 +506,13 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 		}
 	}
 	v, err := op.Run(ctx, x, args)
+	if op.Sends && err != nil && !x.sent && ctx.Err() == nil {
+		// 何も送らずに失敗したので、再開したらこの手順をやり直す。
+		m.State.Pending = ""
+		if serr := m.Journal.Save(m.State); serr != nil {
+			return nil, serr
+		}
+	}
 	m.State.Pending = ""
 	if err != nil {
 		return nil, err

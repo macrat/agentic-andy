@@ -82,9 +82,6 @@ func Open(dir string) (*DB, error) {
 
 func (d *DB) Close() error { return d.db.Close() }
 
-// Dir はデータフォルダ。
-func (d *DB) Dir() string { return d.dir }
-
 // NewID はランダムな ID を作る。
 func NewID(prefix string) string {
 	b := make([]byte, 8)

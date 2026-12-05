@@ -23,8 +23,7 @@ func (a *App) schedule(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-tick.C:
-			s, err := a.Settings()
-			if err != nil || s.Paused {
+			if paused, err := a.Paused(); err != nil || paused {
 				last = now
 				continue
 			}
@@ -43,7 +42,7 @@ func (a *App) schedule(ctx context.Context) {
 
 // tick は last より後で now までに来たスケジュールのタスクを起動する。next があれば監視フォルダも見て、見たファイルの大きさを next に入れる。
 func (a *App) tick(last, now time.Time, sizes, next folderFiles) {
-	active, err := a.DB.ActiveTriggers()
+	active, err := a.db.ActiveTriggers()
 	if err != nil {
 		a.log.Error("タスクを読めません", "err", err)
 		return
@@ -106,7 +105,7 @@ func (a *App) scanFolder(taskID, folder string, sizes, next folderFiles) {
 		if cur.handled || !ok || prev.size != cur.size || time.Since(info.ModTime()) < scanInterval {
 			continue
 		}
-		seen, err := a.DB.FolderSeen(taskID, path, cur.size, cur.mtime)
+		seen, err := a.db.FolderSeen(taskID, path, cur.size, cur.mtime)
 		if err != nil {
 			continue
 		}

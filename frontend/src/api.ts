@@ -3,14 +3,14 @@ import { Call, Events } from "@wailsio/runtime";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 
 export type Problem = { step?: string; message: string };
-export type Value = { Type: string; Sources: string[] | null };
+export type Value = { type: string; sources?: string[] };
 export type Report = {
   errors?: Problem[];
-  reads: { source: string; type: string }[] | null;
-  sends: { dest: string; data: Value[] }[] | null;
-  secrets: { origin: string; name: string }[] | null;
-  limits: { step: string; op: string; max: number; per: string }[] | null;
-  output: string | null;
+  reads: { source: string; type: string }[];
+  sends: { dest: string; data: Value[] }[];
+  secrets: { origin: string; name: string }[];
+  limits: { step: string; op: string; max: number; per: string }[];
+  output: string;
 };
 export type TaskSpec = { title: string; description: string; scenario: Scenario; triggers: Trigger[]; browserVisible: boolean };
 export type Trigger = { type: "schedule" | "folder"; cron?: string; folder?: string };
@@ -19,7 +19,7 @@ export type Task = {
   activeVersion: number; createdAt: string; updatedAt: string;
 };
 export type Version = {
-  taskId: string; version: number; scenario: Scenario; triggers: Trigger[] | null; report: Report;
+  taskId: string; version: number; scenario: Scenario; triggers: Trigger[]; report: Report;
   author: "human" | "ai" | "import"; status: string; createdAt: string;
 };
 export type Run = {
@@ -49,7 +49,7 @@ export type SecretRequest = SecretRef & { id: string; reason: string; done: bool
 export type Connection = { name: string; provider: string; baseUrl?: string };
 export type Settings = {
   connections: Connection[]; coordinator: string; investigator: string; artifactDays: number;
-  runDays: number; paused: boolean; keys: Record<string, boolean>; providers: string[];
+  runDays: number; keys: Record<string, boolean>; providers: string[];
 };
 export type State = { setupNeeded: boolean; paused: boolean; thinking: boolean };
 export type SaveTaskResult = { task?: Task; approval?: string; problems?: Report };

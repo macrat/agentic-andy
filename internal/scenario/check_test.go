@@ -60,8 +60,8 @@ func TestFirstScenarioFlows(t *testing.T) {
 	if !r.OK() {
 		t.Fatal(r.Err())
 	}
-	if !reflect.DeepEqual(r.Dests(), []string{"https://site.example", "llm:openai"}) {
-		t.Fatalf("送り先: %v", r.Dests())
+	if !reflect.DeepEqual(dests(r), []string{"https://site.example", "llm:openai"}) {
+		t.Fatalf("送り先: %v", dests(r))
 	}
 	toLLM := sendsFor(r, "llm:openai")
 	for _, want := range []string{"https://site.example", "artifact"} {
@@ -176,4 +176,12 @@ func TestInferTypes(t *testing.T) {
 			t.Errorf("%s: %s を期待しましたが %s", src, want, got)
 		}
 	}
+}
+
+func dests(r *scenario.Report) []string {
+	var ds []string
+	for _, s := range r.Sends {
+		ds = append(ds, s.Dest)
+	}
+	return ds
 }

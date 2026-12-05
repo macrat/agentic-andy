@@ -84,7 +84,7 @@ type TaskSpec struct {
 func (a *App) Check(raw json.RawMessage, triggers []Trigger) (*scenario.Scenario, *scenario.Report) {
 	s, err := scenario.Parse(raw)
 	if err != nil {
-		return nil, &scenario.Report{Errors: []scenario.Problem{{Message: err.Error()}}}
+		return nil, scenario.ProblemReport(scenario.Problem{Message: err.Error()})
 	}
 	var folders []string
 	for _, t := range triggers {
@@ -93,7 +93,7 @@ func (a *App) Check(raw json.RawMessage, triggers []Trigger) (*scenario.Scenario
 		}
 	}
 	trig := scenario.Value{Type: triggerType, Sources: append([]string{scenario.SrcTrigger}, folders...)}
-	r := scenario.Check(s, a.Ops, scenario.CheckOptions{Vars: map[string]scenario.Value{scenario.TriggerVar: trig}, Files: folders})
+	r := scenario.Check(s, a.ops, scenario.CheckOptions{Vars: map[string]scenario.Value{scenario.TriggerVar: trig}, Files: folders})
 	for _, t := range triggers {
 		if err := t.validate(); err != nil {
 			r.Errors = append(r.Errors, scenario.Problem{Message: err.Error()})
@@ -148,21 +148,21 @@ func (a *App) SaveTask(author, id string, spec TaskSpec) (*SaveResult, error) {
 			v.Status = store.VersionPending
 		}
 		t := &store.Task{ID: store.NewID("t"), Title: spec.Title, Description: spec.Description, Enabled: true, BrowserVisible: spec.BrowserVisible}
-		if err := a.DB.CreateTask(t, v); err != nil {
+		if err := a.db.CreateTask(t, v); err != nil {
 			return nil, err
 		}
 		res.Task = t
 	} else {
-		t, err := a.DB.Task(id)
+		t, err := a.db.Task(id)
 		if err != nil {
 			return nil, err
 		}
 		t.Title, t.Description, t.BrowserVisible = spec.Title, spec.Description, spec.BrowserVisible
-		if err := a.DB.UpdateTaskInfo(t); err != nil {
+		if err := a.db.UpdateTaskInfo(t); err != nil {
 			return nil, err
 		}
 		if author != AuthorHuman {
-			cur, err := a.DB.Version(id, t.ActiveVersion)
+			cur, err := a.db.Version(id, t.ActiveVersion)
 			if errors.Is(err, store.ErrNotFound) || (err == nil && cur.Signature != v.Signature) {
 				v.Status = store.VersionPending
 			} else if err != nil {
@@ -170,7 +170,7 @@ func (a *App) SaveTask(author, id string, spec TaskSpec) (*SaveResult, error) {
 			}
 		}
 		v.TaskID = id
-		if err := a.DB.AddVersion(v); err != nil {
+		if err := a.db.AddVersion(v); err != nil {
 			return nil, err
 		}
 		res.Task = t
@@ -188,8 +188,8 @@ func (a *App) SaveTask(author, id string, spec TaskSpec) (*SaveResult, error) {
 	} else {
 		a.versionActivated(res.Task.ID)
 	}
-	res.Task, _ = a.DB.Task(res.Task.ID)
-	a.Bus.Publish(TopicTasks, res.Task.ID)
+	res.Task, _ = a.db.Task(res.Task.ID)
+	a.bus.Publish(TopicTasks, res.Task.ID)
 	return &res, nil
 }
 
@@ -203,32 +203,32 @@ func mustJSON(v any) json.RawMessage {
 
 // SetEnabled はタスクを有効・無効にする。AI が無効にするときは承認を待つ。
 func (a *App) SetEnabled(author, id string, enabled bool) (approval string, err error) {
-	if _, err := a.DB.Task(id); err != nil {
+	if _, err := a.db.Task(id); err != nil {
 		return "", err
 	}
 	if author == AuthorAI && !enabled {
 		return a.requestApproval(store.ApprovalDisable, id, 0, nil)
 	}
-	if err := a.DB.SetEnabled(id, enabled); err != nil {
+	if err := a.db.SetEnabled(id, enabled); err != nil {
 		return "", err
 	}
-	a.Bus.Publish(TopicTasks, id)
+	a.bus.Publish(TopicTasks, id)
 	return "", nil
 }
 
 // DeleteTask はタスクを消す。AI が消すときは承認を待つ。
 func (a *App) DeleteTask(author, id string) (approval string, err error) {
-	if _, err := a.DB.Task(id); err != nil {
+	if _, err := a.db.Task(id); err != nil {
 		return "", err
 	}
 	if author == AuthorAI {
 		return a.requestApproval(store.ApprovalDelete, id, 0, nil)
 	}
 	a.cancelTaskRuns(id)
-	if err := a.DB.DeleteTask(id); err != nil {
+	if err := a.db.DeleteTask(id); err != nil {
 		return "", err
 	}
-	a.Bus.Publish(TopicTasks, id)
+	a.bus.Publish(TopicTasks, id)
 	return "", nil
 }
 
@@ -288,36 +288,36 @@ func versionView(v *store.Version) *VersionView {
 }
 
 func (a *App) TaskView(id string) (*TaskView, error) {
-	t, err := a.DB.Task(id)
+	t, err := a.db.Task(id)
 	if err != nil {
 		return nil, err
 	}
 	v := &TaskView{Task: t}
 	var triggers []Trigger
 	if t.ActiveVersion > 0 {
-		av, err := a.DB.Version(id, t.ActiveVersion)
+		av, err := a.db.Version(id, t.ActiveVersion)
 		if err != nil {
 			return nil, err
 		}
 		v.Active = versionView(av)
 		triggers = v.Active.Triggers
 	}
-	pv, err := a.DB.PendingVersion(id)
+	pv, err := a.db.PendingVersion(id)
 	if err != nil {
 		return nil, err
 	}
 	v.Pending = versionView(pv)
 	if pv != nil {
-		v.Approval, _ = a.DB.PendingApproval(id, store.ApprovalTask)
+		v.Approval, _ = a.db.PendingApproval(id, store.ApprovalTask)
 	}
-	last, err := a.DB.Runs(id, 1)
+	last, err := a.db.Runs(id, 1)
 	if err != nil {
 		return nil, err
 	}
 	if len(last) > 0 {
 		v.LastRun = last[0]
 	}
-	open, err := a.DB.OpenRuns(id)
+	open, err := a.db.OpenRuns(id)
 	if err != nil {
 		return nil, err
 	}
@@ -336,11 +336,11 @@ type TaskRow struct {
 
 // TaskRows はタスクの一覧を作った順に返す。
 func (a *App) TaskRows() ([]*TaskRow, error) {
-	ss, err := a.DB.TaskSummaries()
+	ss, err := a.db.TaskSummaries()
 	if err != nil {
 		return nil, err
 	}
-	open, err := a.DB.OpenRuns("")
+	open, err := a.db.OpenRuns("")
 	if err != nil {
 		return nil, err
 	}
@@ -366,22 +366,23 @@ type exported struct {
 	TaskSpec
 }
 
-// Export はタスクを JSON にする。秘密情報の値は入らない(シナリオは名前で参照するだけ)。
-func (a *App) Export(id string) ([]byte, error) {
-	t, err := a.DB.Task(id)
+// Export はタスクを JSON にし、タスクのタイトルとともに返す。秘密情報の値は入らない(シナリオは名前で参照するだけ)。
+func (a *App) Export(id string) (title string, data []byte, err error) {
+	t, err := a.db.Task(id)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	if t.ActiveVersion == 0 {
-		return nil, errors.New("承認済みのバージョンがないタスクはエクスポートできません")
+		return "", nil, errors.New("承認済みのバージョンがないタスクはエクスポートできません")
 	}
-	v, err := a.DB.Version(id, t.ActiveVersion)
+	v, err := a.db.Version(id, t.ActiveVersion)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	e := exported{Format: exportFormat, TaskSpec: TaskSpec{Title: t.Title, Description: t.Description, Scenario: v.Scenario, BrowserVisible: t.BrowserVisible}}
 	_ = json.Unmarshal(v.Triggers, &e.Triggers)
-	return json.MarshalIndent(e, "", "  ")
+	data, err = json.MarshalIndent(e, "", "  ")
+	return t.Title, data, err
 }
 
 // Import はエクスポートしたタスクを新しいタスクとして取り込む。承認されるまで動かない。
@@ -407,7 +408,7 @@ func (a *App) ImportFile(path string) (*SaveResult, error) {
 
 // taskTitle はタスクのタイトル。読めなければ ID。
 func (a *App) taskTitle(id string) string {
-	if t, err := a.DB.Task(id); err == nil {
+	if t, err := a.db.Task(id); err == nil {
 		return t.Title
 	}
 	return id

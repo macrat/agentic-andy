@@ -205,17 +205,6 @@ func (s *Scenario) Blocks() map[string]Block {
 	return m
 }
 
-// StepByID は id で手順を引く。
-func (s *Scenario) StepByID(id string) *Step {
-	var found *Step
-	s.Walk(func(st *Step, _ Block) {
-		if st.ID == id {
-			found = st
-		}
-	})
-	return found
-}
-
 var identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // ValidIdent は変数名・関数名・手順の id に使える名前かを返す。

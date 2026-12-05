@@ -48,14 +48,14 @@ func (a *App) Chat(text string, files []Attachment) error {
 		return errors.New("発言が空です")
 	}
 	m := &store.ChatMessage{Role: "user", Text: text}
-	if err := a.DB.AddChat(m); err != nil {
+	if err := a.db.AddChat(m); err != nil {
 		return err
 	}
 	t := turn{text: text}
 	var names []string
 	for _, f := range files {
 		name := fmt.Sprintf("chat/%d/%s", m.ID, filepath.Base(f.Name))
-		if err := a.DB.ArtifactSave(name, f.Data, ""); err != nil {
+		if err := a.db.ArtifactSave(name, f.Data, ""); err != nil {
 			return err
 		}
 		names = append(names, name)
@@ -65,12 +65,12 @@ func (a *App) Chat(text string, files []Attachment) error {
 	}
 	if len(names) > 0 {
 		m.Attachments = names
-		if err := a.DB.SetChatAttachments(m.ID, names); err != nil {
+		if err := a.db.SetChatAttachments(m.ID, names); err != nil {
 			return err
 		}
 		t.text += "\n\n[添付ファイル(アーティファクトとして保存済み。artifact.read で読める)]\n- " + strings.Join(names, "\n- ")
 	}
-	a.Bus.Publish(TopicChat, nil)
+	a.bus.Publish(TopicChat, nil)
 	a.coord.enqueue(t)
 	return nil
 }
@@ -94,12 +94,12 @@ func (c *coordinator) enqueue(t turn) {
 	}
 	c.working = true
 	c.mu.Unlock()
-	c.a.Bus.Publish(TopicThinking, true)
+	c.a.bus.Publish(TopicThinking, true)
 	c.a.goBackground(c.loop)
 }
 
 func (c *coordinator) loop(ctx context.Context) {
-	defer c.a.Bus.Publish(TopicThinking, false)
+	defer c.a.bus.Publish(TopicThinking, false)
 	for {
 		c.mu.Lock()
 		if len(c.queue) == 0 || ctx.Err() != nil {
@@ -130,7 +130,7 @@ func (c *coordinator) run(ctx context.Context, t turn) error {
 	if err != nil {
 		return err
 	}
-	raw, err := c.a.DB.History()
+	raw, err := c.a.db.History()
 	if err != nil {
 		return err
 	}
@@ -168,24 +168,24 @@ func (a *App) saveHistory(history []llm.Message) error {
 		m.Images = nil // 画像は記録に残さない(添付はアーティファクトにある)
 		raw[i] = mustJSON(m)
 	}
-	return a.DB.SetHistory(raw)
+	return a.db.SetHistory(raw)
 }
 
 // post はコーディネーターの発言をチャットに出す。
 func (a *App) post(text string) error {
-	if err := a.DB.AddChat(&store.ChatMessage{Role: "coordinator", Text: text}); err != nil {
+	if err := a.db.AddChat(&store.ChatMessage{Role: "coordinator", Text: text}); err != nil {
 		return err
 	}
-	a.Bus.Publish(TopicChat, nil)
+	a.bus.Publish(TopicChat, nil)
 	return nil
 }
 
 // postCard はカードをチャットに出す。
 func (a *App) postCard(text, kind, ref string) error {
-	if err := a.DB.AddChat(&store.ChatMessage{Role: "coordinator", Text: text, CardKind: kind, CardRef: ref}); err != nil {
+	if err := a.db.AddChat(&store.ChatMessage{Role: "coordinator", Text: text, CardKind: kind, CardRef: ref}); err != nil {
 		return err
 	}
-	a.Bus.Publish(TopicChat, nil)
+	a.bus.Publish(TopicChat, nil)
 	return nil
 }
 
@@ -271,3 +271,11 @@ func (a *App) Thinking() bool {
 	defer a.coord.mu.Unlock()
 	return a.coord.working
 }
+
+// ChatMessages はチャットの発言を古い順に返す。before が 0 でなければ、それより前の limit 件。
+func (a *App) ChatMessages(before int64, limit int) ([]*store.ChatMessage, error) {
+	return a.db.Chat(before, limit)
+}
+
+// ReadArtifact はアーティファクト(チャットの添付など)を読む。
+func (a *App) ReadArtifact(name string) ([]byte, error) { return a.db.ArtifactRead(name) }

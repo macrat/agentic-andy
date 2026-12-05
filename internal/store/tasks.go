@@ -52,23 +52,6 @@ func scanTask(row interface{ Scan(...any) error }) (*Task, error) {
 	return &t, err
 }
 
-func (d *DB) Tasks() ([]*Task, error) {
-	rows, err := d.db.Query(`SELECT ` + taskCols + ` FROM tasks ORDER BY created_at`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []*Task
-	for rows.Next() {
-		t, err := scanTask(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, t)
-	}
-	return out, rows.Err()
-}
-
 func (d *DB) Task(id string) (*Task, error) {
 	return scanTask(d.db.QueryRow(`SELECT `+taskCols+` FROM tasks WHERE id = ?`, id))
 }

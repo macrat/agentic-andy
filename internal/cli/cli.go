@@ -246,7 +246,7 @@ func (c *cmdCtx) task(args []string) error {
 		if len(args) == 1 {
 			id = args[0]
 		}
-		runs, err := c.a.DB.Runs(id, 100)
+		runs, err := c.a.Runs(id, 100)
 		if err != nil {
 			return err
 		}
@@ -316,7 +316,7 @@ func (c *cmdCtx) secret(args []string) error {
 	}
 	sub, args := args[0], args[1:]
 	if sub == "list" {
-		s, err := c.a.DB.Secrets()
+		s, err := c.a.Secrets()
 		if err != nil {
 			return err
 		}
@@ -326,8 +326,8 @@ func (c *cmdCtx) secret(args []string) error {
 	if err := need(args, 2, "secret "+sub+" にはオリジンと名前を渡してください"); err != nil {
 		return err
 	}
-	ref := store.SecretRef{Origin: args[0], Name: args[1]}
-	exists, err := c.a.DB.HasSecretRef(ref)
+	origin, name := args[0], args[1]
+	exists, err := c.a.HasSecret(origin, name)
 	if err != nil {
 		return err
 	}
@@ -343,9 +343,9 @@ func (c *cmdCtx) secret(args []string) error {
 		if err != nil {
 			return err
 		}
-		return c.a.SetSecret(ref.Origin, ref.Name, v)
+		return c.a.SetSecret(origin, name, v)
 	case "delete":
-		return c.a.DeleteSecret(ref.Origin, ref.Name)
+		return c.a.DeleteSecret(origin, name)
 	}
 	return usageError("secret " + sub + " はありません")
 }

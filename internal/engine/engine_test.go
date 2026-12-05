@@ -141,6 +141,37 @@ func TestUncertainSendIsNotRepeated(t *testing.T) {
 	}
 }
 
+// 送る操作が何も送らずに失敗したときは、再開するとその手順をやり直す。送ったあとで失敗したときはやり直さない。
+func TestFailedSendIsRetriedOnlyIfNothingWasSent(t *testing.T) {
+	for _, sentBeforeError := range []bool{false, true} {
+		calls := 0
+		flaky := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.send"}, Sends: true,
+			Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+				calls++
+				if calls == 1 {
+					if sentBeforeError {
+						c.Sent("https://example.com", "送信")
+					}
+					return nil, errors.New("失敗")
+				}
+				return "ok", nil
+			}}
+		s := parse(t, `{"steps": [{"id": "s", "op": "test.send", "as": "r"}], "output": "$r"}`)
+		m, j := newMachine(t, s, catalog(flaky))
+		if out := m.Run(context.Background()); out.Status != engine.Failed {
+			t.Fatalf("%+v", out)
+		}
+		m2 := &engine.Machine{Scenario: s, Ops: catalog(flaky), State: j.Restore(t), Journal: j, Env: m.Env}
+		out := m2.Run(context.Background())
+		if sentBeforeError && (calls != 1 || out.Output != nil) {
+			t.Fatalf("送ったあとで失敗した手順をやり直しました: calls=%d %+v", calls, out)
+		}
+		if !sentBeforeError && (calls != 2 || out.Output != "ok") {
+			t.Fatalf("何も送らずに失敗した手順をやり直していません: calls=%d %+v", calls, out)
+		}
+	}
+}
+
 func TestWaitAndResume(t *testing.T) {
 	s := parse(t, `{"steps": [
 		{"id": "a", "set": {"n": "1"}},

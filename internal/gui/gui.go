@@ -78,7 +78,7 @@ func Run(a *app.App, lg *slog.Logger) error {
 	tray.SetMenu(menu)
 	tray.OnClick(show)
 
-	unsub := a.Bus.Subscribe(func(topic string, data any) {
+	unsub := a.Subscribe(func(topic string, data any) {
 		if topic == app.TopicSettings {
 			pause.SetChecked(paused(a))
 		}
@@ -89,8 +89,8 @@ func Run(a *app.App, lg *slog.Logger) error {
 }
 
 func paused(a *app.App) bool {
-	s, err := a.Settings()
-	return err == nil && s.Paused
+	p, err := a.Paused()
+	return err == nil && p
 }
 
 // webviewDataDir は WebView2(Windows)のデータの置き場所。画面に残すべきデータはないので、

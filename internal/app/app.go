@@ -34,10 +34,10 @@ type Options struct {
 
 // App は開いているデータフォルダ。
 type App struct {
-	DB   *store.DB
-	Keys secret.Store
-	Bus  *Bus
-	Ops  engine.Catalog
+	db   *store.DB
+	keys secret.Store
+	bus  *Bus
+	ops  engine.Catalog
 	log  *slog.Logger
 	http *http.Client
 
@@ -66,7 +66,7 @@ func Open(opts Options) (*App, error) {
 		lg = slog.Default()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &App{DB: db, Keys: keys, Bus: &Bus{}, Ops: Catalog(), log: lg, http: opts.HTTPClient,
+	a := &App{db: db, keys: keys, bus: &Bus{}, ops: Catalog(), log: lg, http: opts.HTTPClient,
 		ctx: ctx, cancel: cancel, active: map[string]*activeRun{}}
 	a.coord = newCoordinator(a)
 	return a, nil
@@ -108,7 +108,7 @@ func (a *App) Close() error {
 	}
 	a.mu.Unlock()
 	a.wg.Wait()
-	return a.DB.Close()
+	return a.db.Close()
 }
 
 // Settings は設定画面の内容。API キーはキーチェーンに置き、ここには入れない。
@@ -118,14 +118,16 @@ type Settings struct {
 	Investigator string              `json:"investigator"` // 接続名/モデル名。空ならコーディネーターと同じ
 	ArtifactDays int                 `json:"artifactDays"`
 	RunDays      int                 `json:"runDays"`
-	Paused       bool                `json:"paused"`
 }
 
-const settingsKey = "settings"
+const (
+	settingsKey = "settings"
+	pausedKey   = "paused"
+)
 
 func (a *App) Settings() (*Settings, error) {
 	s := &Settings{ArtifactDays: 365, RunDays: 30, Connections: []engine.Connection{}}
-	if _, err := a.DB.GetSetting(settingsKey, s); err != nil {
+	if _, err := a.db.GetSetting(settingsKey, s); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -165,17 +167,15 @@ func (a *App) SaveSettings(s *Settings) error {
 	if err != nil {
 		return err
 	}
-	// 一時停止は SetPaused だけで切り替える(画面で設定を開いている間に一時停止を切り替えても、保存で戻さないため)。
-	s.Paused = old.Paused
-	if err := a.DB.SetSetting(settingsKey, s); err != nil {
+	if err := a.db.SetSetting(settingsKey, s); err != nil {
 		return err
 	}
 	for _, c := range old.Connections {
 		if !seen[c.Name] {
-			_ = a.Keys.Delete(secret.ConnectionAccount(c.Name))
+			_ = a.keys.Delete(secret.ConnectionAccount(c.Name))
 		}
 	}
-	a.Bus.Publish(TopicSettings, nil)
+	a.bus.Publish(TopicSettings, nil)
 	return nil
 }
 
@@ -184,26 +184,28 @@ var Providers = []string{"openai", "anthropic", "google", "openai-compatible", "
 
 // SetConnectionKey は接続の API キーをキーチェーンに保存する。
 func (a *App) SetConnectionKey(name, key string) error {
-	return a.Keys.Set(secret.ConnectionAccount(name), key)
+	return a.keys.Set(secret.ConnectionAccount(name), key)
 }
 
 // HasConnectionKey は接続の API キーが保存されているか。値は返さない。
 func (a *App) HasConnectionKey(name string) bool {
-	_, err := a.Keys.Get(secret.ConnectionAccount(name))
+	_, err := a.keys.Get(secret.ConnectionAccount(name))
 	return err == nil
+}
+
+// Paused は、スケジュールと監視フォルダによる起動を止めているか。
+func (a *App) Paused() (bool, error) {
+	var paused bool
+	_, err := a.db.GetSetting(pausedKey, &paused)
+	return paused, err
 }
 
 // SetPaused はスケジュールと監視フォルダによる起動を止める・再開する。
 func (a *App) SetPaused(paused bool) error {
-	s, err := a.Settings()
-	if err != nil {
+	if err := a.db.SetSetting(pausedKey, paused); err != nil {
 		return err
 	}
-	s.Paused = paused
-	if err := a.DB.SetSetting(settingsKey, s); err != nil {
-		return err
-	}
-	a.Bus.Publish(TopicSettings, nil)
+	a.bus.Publish(TopicSettings, nil)
 	return nil
 }
 
@@ -213,10 +215,10 @@ type services struct {
 	a *App
 }
 
-func newServices(a *App) services { return services{a.DB, a} }
+func newServices(a *App) services { return services{a.db, a} }
 
 func (s services) Secret(origin, name string) (string, error) {
-	v, err := s.a.Keys.Get(secret.Account(origin, name))
+	v, err := s.a.keys.Get(secret.Account(origin, name))
 	if errors.Is(err, secret.ErrNotFound) {
 		return "", fmt.Errorf("秘密情報 %s %s がありません。設定画面かチャットで入力してください", origin, name)
 	}
@@ -230,7 +232,7 @@ func (s services) Connection(name string) (*engine.Connection, error) {
 	}
 	for _, c := range st.Connections {
 		if c.Name == name {
-			key, err := s.a.Keys.Get(secret.ConnectionAccount(name))
+			key, err := s.a.keys.Get(secret.ConnectionAccount(name))
 			if err != nil && !errors.Is(err, secret.ErrNotFound) {
 				return nil, err
 			}
@@ -262,9 +264,9 @@ func (a *App) Cleanup() error {
 		return err
 	}
 	now := time.Now()
-	if _, err := a.DB.DeleteRunsBefore(now.AddDate(0, 0, -s.RunDays)); err != nil {
+	if _, err := a.db.DeleteRunsBefore(now.AddDate(0, 0, -s.RunDays)); err != nil {
 		return err
 	}
-	_, err = a.DB.DeleteArtifactsBefore(now.AddDate(0, 0, -s.ArtifactDays))
+	_, err = a.db.DeleteArtifactsBefore(now.AddDate(0, 0, -s.ArtifactDays))
 	return err
 }

@@ -147,10 +147,10 @@ func NewMCPServer(a *app.App) *mcp.Server {
 		return "変更しました", err
 	})
 	tool(s, "task_runs", "実行記録の一覧(新しい順)。task_id を渡すとそのタスクだけ", func(ctx context.Context, in runsArg) (any, error) {
-		return a.DB.Runs(in.TaskID, 100)
+		return a.Runs(in.TaskID, 100)
 	})
 	tool(s, "run_log", "実行ログ(手順ごとの記録)", func(ctx context.Context, in runIDArg) (any, error) { return a.RunView(in.RunID) })
-	tool(s, "secret_list", "秘密情報の一覧(オリジンと名前だけ。値は返さない)", func(ctx context.Context, _ struct{}) (any, error) { return a.DB.Secrets() })
+	tool(s, "secret_list", "秘密情報の一覧(オリジンと名前だけ。値は返さない)", func(ctx context.Context, _ struct{}) (any, error) { return a.Secrets() })
 	tool(s, "secret_set", "秘密情報を追加するか、値を変える", func(ctx context.Context, in secretArg) (any, error) {
 		return fmt.Sprintf("%s の %s を保存しました", in.Origin, in.Name), a.SetSecret(in.Origin, in.Name, in.Value)
 	})
