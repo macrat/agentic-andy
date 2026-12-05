@@ -27,6 +27,7 @@ var Family = op.Family{
 	Specs: []*op.Spec{
 		{
 			Name:        "kv.get",
+			Traceless:   true,
 			Output:      "値。なければ null",
 			Args:        []*op.Arg{storeArg, keyArg},
 			Destination: to("kv.get"),

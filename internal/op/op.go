@@ -104,6 +104,12 @@ type Spec struct {
 	Args   []*Arg
 	// Effect なら、2 回動かすと外に影響が残りうる。
 	Effect bool
+	// Traceless なら、実行の作業フォルダの外に何も残さない(読むだけか、作業フォルダの中だけを変える)。
+	// 試しに動かすときは、Traceless の操作と、次の Navigate の印を付けた呼び出しだけを動かす。
+	Traceless bool
+	// Navigate は、書いたままの値が true なら、読むための呼び出し(ログイン・検索・ページ移動)だという印の引数の名前。
+	// 印を付けた呼び出しは、書いたままの値・引数・秘密情報・ブラウザで読んだものだけを渡すなら、試しに動かすときも動かす。
+	Navigate string
 	// Browser なら、ブラウザを使う。シナリオの origins が要り、同時に動く回の中では使えない。
 	Browser bool
 	// URL は開くページの URL の引数の名前。書いたままの URL は origins の中にあるかを読み込むときに確かめ、
@@ -330,11 +336,14 @@ func (env *Env) Redact(err error) error {
 	if len(env.revealed) == 0 {
 		return err
 	}
-	msg := err.Error()
+	return errors.New(env.redact(err.Error()))
+}
+
+func (env *Env) redact(text string) string {
 	for _, v := range env.revealed {
-		msg = strings.ReplaceAll(msg, v, "***")
+		text = strings.ReplaceAll(text, v, "***")
 	}
-	return errors.New(msg)
+	return text
 }
 
 type session struct {
@@ -366,6 +375,40 @@ func Session[T io.Closer](ctx context.Context, env *Env, key string, open func(c
 		s.value = v
 	}
 	return s.value.(T), nil
+}
+
+// Inspector は、実行が失敗したときに、調べる材料として今の状態を文章で書き出せるもの。Session で作るものが持つ。
+type Inspector interface {
+	Inspect(ctx context.Context) (string, error)
+}
+
+// Inspect は、実行の中で作ったもののうち Inspector を持つものの今の状態を、Session のキーごとに返す。
+// この実行で引いた秘密情報は伏せる。書き出せなかったものは、その理由を書く。
+func (env *Env) Inspect(ctx context.Context) map[string]string {
+	env.mu.Lock()
+	inspectors := map[string]*session{}
+	for key, s := range env.sessions {
+		if _, ok := s.value.(Inspector); ok {
+			inspectors[key] = s
+		}
+	}
+	env.mu.Unlock()
+	out := map[string]string{}
+	for key, s := range inspectors {
+		s.mu.Lock()
+		text, err := s.value.(Inspector).Inspect(ctx)
+		s.mu.Unlock()
+		if err != nil {
+			text = "書き出せませんでした: " + err.Error()
+		}
+		out[key] = text
+	}
+	env.mu.Lock()
+	defer env.mu.Unlock()
+	for key, text := range out {
+		out[key] = env.redact(text)
+	}
+	return out
 }
 
 // Close は実行の中で作ったものをすべて閉じる。

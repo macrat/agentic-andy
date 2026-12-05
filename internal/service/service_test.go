@@ -182,3 +182,33 @@ func TestRunFiles(t *testing.T) {
 		t.Error("消した実行の作業フォルダが残っています")
 	}
 }
+
+func TestSchedulerPauseSurvivesRestart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir, tmp := t.TempDir(), t.TempDir()
+	open := func() *Service {
+		s, err := Open(Options{Dir: dir, Secrets: &secrets.Memory{}, TempDir: tmp, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := open()
+	notify, cancel := s.Subscribe()
+	defer cancel()
+	if err := s.SetSchedulerPaused(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-notify:
+	default:
+		t.Error("subscribers are not notified")
+	}
+	s.Close()
+	s = open()
+	defer s.Close()
+	if !s.SchedulerPaused() {
+		t.Error("pause is lost")
+	}
+}

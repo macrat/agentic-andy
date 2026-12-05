@@ -20,7 +20,14 @@ export type Trigger = {
 export type TaskDocument = { trigger?: Trigger; scenario: Scenario };
 
 /** どのステップ(path はシナリオの中の位置)が、どこから来たデータを、どこへ渡すか。 */
-export type Flow = { step: string; path: string; to: string; from: string[] };
+export type Flow = {
+  step: string;
+  path: string;
+  to: string;
+  from: string[];
+  /** 試しに動かすときも動かす。 */
+  trial: boolean;
+};
 
 /** タスクの 1 つの版。承認するときは version を送り返す。 */
 export type Revision = TaskDocument & { version: string; flows: Flow[] };
@@ -33,6 +40,8 @@ export type RunError = Problem & { key?: string };
 export type RunSummary = {
   id: string;
   task: string;
+  /** 試しに動かした実行。送信や保存は動かしていない。 */
+  trial?: boolean;
   state: RunState;
   error?: RunError;
   createdAt: string;
@@ -72,7 +81,7 @@ export type Run = RunSummary & {
 /** 実行の経過。 */
 export type RunEvent = {
   time: string;
-  type: "start" | "done" | "error" | "state";
+  type: "start" | "done" | "error" | "skip" | "state" | "investigation";
   key?: string;
   path?: string;
   error?: string;

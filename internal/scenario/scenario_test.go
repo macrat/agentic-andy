@@ -159,7 +159,7 @@ func TestTrigger(t *testing.T) {
 		t.Error("watch has Next")
 	}
 	want := []scenario.Flow{
-		{Step: "text", Path: "/steps/0", To: "pdf.text", From: []string{"watch:/in"}},
+		{Step: "text", Path: "/steps/0", To: "pdf.text", From: []string{"watch:/in"}, Trial: true},
 		{Step: "post", Path: "/steps/1", To: "mcp:mail/send", From: []string{"param:to", "pdf.text:text", "watch:/in"}},
 	}
 	if got := task.Flows(); !reflect.DeepEqual(got, want) {
@@ -195,7 +195,7 @@ func TestFlows(t *testing.T) {
 		]}},
 		"steps": [
 			{"id": "page", "op": "browser.open", "args": {"url": "https://a.example/"}},
-			{"id": "login", "op": "browser.click", "args": {"selector": "b", "fill": [{"selector": "#pw", "value": {"$secret": "pw"}}]}},
+			{"id": "login", "op": "browser.click", "args": {"selector": "b", "navigate": true, "fill": [{"selector": "#pw", "value": {"$secret": "pw"}}]}},
 			{"id": "title", "op": "browser.read", "args": {"selector": "h1"}},
 			{"id": "ok", "if": {"$ne": [{"$ref": "title"}, ""]}, "then": {"steps": [
 				{"id": "c", "call": "send", "args": {"body": {"$ref": "to"}}}
@@ -207,9 +207,9 @@ func TestFlows(t *testing.T) {
 	}
 	got := scenario.Flows(s, nil)
 	want := []scenario.Flow{
-		{Step: "page", Path: "/steps/0", To: "browser.open:https://a.example/", From: []string{}},
-		{Step: "login", Path: "/steps/1", To: "browser.click", From: []string{"secret:pw"}},
-		{Step: "title", Path: "/steps/2", To: "browser.read", From: []string{}},
+		{Step: "page", Path: "/steps/0", To: "browser.open:https://a.example/", From: []string{}, Trial: true},
+		{Step: "login", Path: "/steps/1", To: "browser.click", From: []string{"secret:pw"}, Trial: true},
+		{Step: "title", Path: "/steps/2", To: "browser.read", From: []string{}, Trial: true},
 		{Step: "c.post", Path: "/functions/send/steps/0", To: "mcp:chat/post", From: []string{"browser.read:title", "param:to"}},
 	}
 	if !reflect.DeepEqual(got, want) {

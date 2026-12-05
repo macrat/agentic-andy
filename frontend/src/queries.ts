@@ -49,6 +49,19 @@ export const useSettingsSchema = () =>
     queryFn: () => api<Schema>("/settings/schema"),
     staleTime: Infinity,
   });
+/** 自動の起動の一時停止。トレイから切り替えたときは useLiveUpdates が読み直す。 */
+export const useScheduler = () =>
+  useQuery({
+    queryKey: ["scheduler"],
+    queryFn: () => api<{ paused: boolean }>("/scheduler"),
+  });
+export function useSetPaused() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (paused: boolean) => api("/scheduler", "PUT", { paused }),
+    onSettled: () => client.invalidateQueries({ queryKey: ["scheduler"] }),
+  });
+}
 export const useSettings = () =>
   useQuery({
     queryKey: ["settings"],
@@ -56,8 +69,8 @@ export const useSettings = () =>
   });
 
 /**
- * すべての実行の経過を受け、状態が変わった実行と、そのタスクと一覧を読み直す。
- * 定期起動で始まった実行もここで拾うので、画面は読み直しを待たずに今の状態を出す。
+ * すべての実行の経過を受け、状態が変わった実行と、そのタスクと一覧を読み直す。失敗の調査が終わったら会話を読み直す。
+ * 自動で始まった実行もここで拾うので、画面は読み直しを待たずに今の状態を出す。
  * ステップごとの経過は実行の詳細が自分で受けるので、ここでは読み直さない。
  */
 export function useLiveUpdates() {
@@ -70,12 +83,21 @@ export function useLiveUpdates() {
         task: string;
         event: { type: string };
       };
+      if (event.type === "investigation") {
+        // 調べ終えた結果はコーディネーターの発言として会話に入っている
+        client.invalidateQueries({ queryKey: ["chat"] });
+        return;
+      }
       if (event.type !== "state") return;
       client.invalidateQueries({ queryKey: ["runs", run] });
       client.invalidateQueries({ queryKey: ["runs"], exact: true });
       client.invalidateQueries({ queryKey: ["tasks"], exact: true });
       client.invalidateQueries({ queryKey: ["tasks", task] });
     };
+    events.addEventListener(
+      "scheduler",
+      () => client.invalidateQueries({ queryKey: ["scheduler"] }),
+    );
     return () => events.close();
   }, [client]);
 }
@@ -99,6 +121,9 @@ export const states: Record<RunState, { icon: string; label: string }> = {
   failed: { icon: "error", label: "失敗" },
   cancelled: { icon: "debug-stop", label: "中止" },
 };
+/** 実行の状態の名前。試しに動かした実行はそうとわかるようにする。 */
+export const runLabel = (run: RunSummary) =>
+  (run.trial ? "試し · " : "") + states[run.state].label;
 
 const format = new Intl.DateTimeFormat("ja-JP", {
   month: "numeric",

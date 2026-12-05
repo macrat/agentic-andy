@@ -39,11 +39,11 @@ func newFixture() *fixture {
 		f.calls[name+":"+fmt.Sprint(c.Args["value"])]++
 	}
 	f.catalog = op.NewCatalog(op.Family{Specs: []*op.Spec{
-		{Name: "t.echo", Args: []*op.Arg{{Name: "value"}}, Run: func(_ context.Context, c *op.Call) (any, error) {
+		{Name: "t.echo", Traceless: true, Args: []*op.Arg{{Name: "value"}}, Run: func(_ context.Context, c *op.Call) (any, error) {
 			count("echo", c)
 			return c.Args["value"], nil
 		}},
-		{Name: "t.effect", Effect: true, Args: []*op.Arg{{Name: "value"}}, Run: func(_ context.Context, c *op.Call) (any, error) {
+		{Name: "t.effect", Effect: true, Traceless: true, Args: []*op.Arg{{Name: "value"}}, Run: func(_ context.Context, c *op.Call) (any, error) {
 			count("effect", c)
 			n := f.active.Add(1)
 			defer f.active.Add(-1)
@@ -56,6 +56,14 @@ func newFixture() *fixture {
 				return nil, errors.New("失敗しました")
 			}
 			return c.Args["value"], nil
+		}},
+		{Name: "t.send", Effect: true, Args: []*op.Arg{{Name: "value"}}, Run: func(_ context.Context, c *op.Call) (any, error) {
+			count("send", c)
+			return c.Args["value"], nil
+		}},
+		{Name: "t.nav", Effect: true, Navigate: "nav", Args: []*op.Arg{{Name: "value"}, {Name: "nav", Kind: op.Literal, Optional: true}}, Run: func(_ context.Context, c *op.Call) (any, error) {
+			count("nav", c)
+			return nil, nil
 		}},
 		{Name: "t.login", Args: []*op.Arg{{Name: "fill", Kind: op.Fill}}, Run: func(ctx context.Context, c *op.Call) (any, error) {
 			pw, err := c.Env.Reveal(ctx, op.FillFields(c.Args["fill"])[0].Value, "https://a.example")
@@ -315,5 +323,57 @@ func TestArgsChangeReruns(t *testing.T) {
 	}
 	if !reflect.DeepEqual([]int{f.count("echo:a"), f.count("echo:b")}, []int{1, 1}) {
 		t.Errorf("calls = %v", f.calls)
+	}
+}
+
+func TestTrialSkipsSends(t *testing.T) {
+	f := newFixture()
+	var events []runner.Event
+	run := func(src string) (any, error) {
+		events = nil
+		r := &runner.Runner{
+			Scenario: f.load(t, src),
+			Journal:  &runner.MemoryJournal{},
+			Env:      &op.Env{Secrets: f.secrets},
+			Trial:    true,
+			Event:    func(e runner.Event) { events = append(events, e) },
+		}
+		return r.Run(context.Background(), nil)
+	}
+
+	out, err := run(`{"steps": [
+		{"id": "a", "op": "t.effect", "args": {"value": 1}},
+		{"id": "b", "op": "t.send", "args": {"value": {"$ref": "a"}}}
+	], "output": {"$ref": "a"}}`)
+	if err != nil || out != 1.0 {
+		t.Fatalf("out = %v, err = %v", out, err)
+	}
+	if f.count("effect:1") != 1 || f.count("send:1") != 0 {
+		t.Errorf("calls = %v", f.calls)
+	}
+	if last := events[len(events)-1]; last.Type != "skip" || last.Path != "/steps/1" {
+		t.Errorf("events = %+v", events)
+	}
+
+	// 読むための印を付けた呼び出しは、ほかの操作で得たデータを渡さない限り動かす。印がなければ動かさない
+	f.calls = map[string]int{}
+	if _, err := run(`{"steps": [
+		{"id": "login", "op": "t.nav", "args": {"value": "literal", "nav": true}},
+		{"id": "confirm", "op": "t.nav", "args": {"value": "confirm"}},
+		{"id": "read", "op": "t.echo", "args": {"value": "text"}},
+		{"id": "post", "op": "t.nav", "args": {"value": {"$ref": "read"}, "nav": true}}
+	]}`); err != nil {
+		t.Fatal(err)
+	}
+	if f.count("nav:literal") != 1 || f.count("nav:confirm") != 0 || f.count("nav:text") != 0 {
+		t.Errorf("calls = %v", f.calls)
+	}
+
+	_, err = run(`{"steps": [
+		{"id": "b", "op": "t.send", "args": {"value": 1}},
+		{"id": "c", "op": "t.echo", "args": {"value": {"$ref": "b"}}}
+	]}`)
+	if err == nil || !strings.Contains(err.Error(), "試しに動かしたので t.send は動かしていません") {
+		t.Errorf("err = %v", err)
 	}
 }

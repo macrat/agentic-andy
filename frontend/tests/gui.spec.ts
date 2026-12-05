@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { mockApi } from "./mock.ts";
+import { mockApi, revision } from "./mock.ts";
 
 const field = (page: Page, label: string) =>
   page.locator(`vscode-textfield[aria-label="${label}"] input`).first();
@@ -52,7 +52,7 @@ test("チャットで頼んだタスクを、その場のカードで承認す�
           trigger: {
             watch: { folder: "C:\\Invoices", pattern: "*.pdf", param: "keyword" },
           },
-          flows: [{ step: "post", path: "/steps/1", to: "browser.click:https://example.com", from: ["watch:C:\\Invoices"] }],
+          flows: [{ step: "post", path: "/steps/1", to: "browser.click:https://example.com", from: ["watch:C:\\Invoices"], trial: false }],
         },
       };
       return [{ kind: "task", id: "invoice-inbox" }];
@@ -214,4 +214,25 @@ test("残す日数を、既定値から変える", async ({ page }) => {
     llm: { model: "anthropic/claude-sonnet-5-5" },
     artifacts: { retentionDays: 90 },
   });
+});
+
+test("承認の前に、外へ送らずに試しに動かして結果を見る", async ({ page }) => {
+  const state = await mockApi(page);
+  state.tasks["daily-report"].draft = revision("v2");
+  await page.goto("/#/tasks/daily-report");
+  const card = page.getByRole("region", { name: "daily-report の承認" });
+  await expect(card.getByText("試しに動かすときも押すボタン")).toBeVisible();
+  await card.getByRole("button", { name: "試しに動かす" }).click();
+  await expect(card.getByRole("link", { name: /試し · 完了/ })).toBeVisible();
+  expect(state.calls).toContain("POST /tasks/daily-report/runs");
+  expect(state.runs[0]).toMatchObject({ task: "daily-report", trial: true });
+  expect(state.tasks["daily-report"].approved).toBe(true);
+});
+
+test("すべての自動の起動を一時停止し、状態を下に出す", async ({ page }) => {
+  const state = await mockApi(page);
+  await page.goto("/#/tasks");
+  await page.getByText("すべて一時停止").click();
+  await expect.poll(() => state.paused).toBe(true);
+  await expect(page.getByRole("link", { name: "自動の起動を一時停止中" })).toBeVisible();
 });

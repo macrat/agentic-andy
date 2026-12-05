@@ -22,7 +22,7 @@ func TestWatchStartsRunPerFile(t *testing.T) {
 	ctx := context.Background()
 	dir, tmp, folder := t.TempDir(), t.TempDir(), t.TempDir()
 	family := op.Family{Specs: []*op.Spec{
-		{Name: "t.read", Args: []*op.Arg{{Name: "path"}}, Run: func(_ context.Context, c *op.Call) (any, error) {
+		{Name: "t.read", Traceless: true, Args: []*op.Arg{{Name: "path"}}, Run: func(_ context.Context, c *op.Call) (any, error) {
 			b, err := c.Env.Workdir.ReadFile(c.String("path"))
 			return string(b), err
 		}},
@@ -155,13 +155,39 @@ func TestWatchStartsRunPerFile(t *testing.T) {
 	put("closed.txt", "again")
 	eventually(func() bool { return runs(s) == 4 }, func() { t.Errorf("runs = %d", runs(s)) })
 
+	// 一時停止の間に置かれたファイルでは、再開したときに起動する
+	if err := s.SetSchedulerPaused(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	put("paused.txt", "paused")
+	settle()
+	if n := runs(s); n != 4 {
+		t.Errorf("runs while paused = %d", n)
+	}
+	if err := s.SetSchedulerPaused(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	eventually(func() bool { return runs(s) == 5 }, func() { t.Errorf("runs after resume = %d", runs(s)) })
+
+	// 試しに動かすときは、いちばん新しいファイルを渡す
+	put("trial.txt", "trial")
+	settle()
+	id, err := s.Trial(ctx, "w", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(func() bool { r, _ := s.store.Run(ctx, id); return r.State == store.Done }, func() { r, _ := s.store.Run(ctx, id); t.Errorf("trial = %s %s %s", r.State, r.Error, r.Output) })
+	if r, _ := s.store.Run(ctx, id); !r.Trial || string(r.Output) != `"trial"` {
+		t.Errorf("trial = %+v", r)
+	}
+
 	// 消したタスクは見張らない
 	if err := s.DeleteTask(ctx, "w"); err != nil {
 		t.Fatal(err)
 	}
 	put("deleted.txt", "deleted")
 	settle()
-	if n := runs(s); n != 4 {
+	if n := runs(s); n != 7 {
 		t.Errorf("runs after delete = %d", n)
 	}
 	s.Close()

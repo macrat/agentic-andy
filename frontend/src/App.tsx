@@ -2,7 +2,13 @@ import { VscodeBadge } from "@vscode-elements/react-elements";
 import { type ReactNode, useState } from "react";
 import { Link, Route, Switch, useLocation } from "wouter";
 import { Chat } from "./Chat.tsx";
-import { useLiveUpdates, useRuns, useSettings, useTasks } from "./queries.ts";
+import {
+  useLiveUpdates,
+  useRuns,
+  useScheduler,
+  useSettings,
+  useTasks,
+} from "./queries.ts";
 import { RunDetail } from "./RunDetail.tsx";
 import { SettingsView, Welcome } from "./Settings.tsx";
 import { TaskDetail, TaskList } from "./Tasks.tsx";
@@ -28,6 +34,7 @@ function NavLink(
 
 function StatusBar() {
   const { data, isError } = useRuns();
+  const paused = useScheduler().data?.paused;
   const running = data?.filter((r) => r.state === "running").length ?? 0;
   return (
     <footer className="statusbar">
@@ -42,6 +49,11 @@ function StatusBar() {
             <Icon name="sync" /> 実行中 {running}
           </span>
         )}
+      {paused && (
+        <Link href="/tasks">
+          <Icon name="debug-pause" /> 自動の起動を一時停止中
+        </Link>
+      )}
     </footer>
   );
 }

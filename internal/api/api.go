@@ -99,14 +99,35 @@ func New(s *service.Service, c *coordinator.Coordinator, log *slog.Logger) http.
 	route("POST /api/tasks/{name}/runs", func(w http.ResponseWriter, r *http.Request) error {
 		var body struct {
 			Params map[string]any `json:"params"`
+			// Trial なら試しに動かす(承認を待つ下書きがあればそれを動かし、作業フォルダの外に何かを残しうる操作(ほかで得たデータを送る操作や、保存・共有の値の書き換えなど)は動かさない)。
+			Trial bool `json:"trial"`
 		}
 		if r.ContentLength != 0 {
 			if err := read(r, &body); err != nil {
 				return err
 			}
 		}
-		id, err := s.Start(r.Context(), r.PathValue("name"), body.Params)
+		start := s.Start
+		if body.Trial {
+			start = s.Trial
+		}
+		id, err := start(r.Context(), r.PathValue("name"), body.Params)
 		return ok(w, map[string]string{"id": id}, err)
+	})
+	route("GET /api/scheduler", func(w http.ResponseWriter, r *http.Request) error {
+		return ok(w, map[string]bool{"paused": s.SchedulerPaused()}, nil)
+	})
+	route("PUT /api/scheduler", func(w http.ResponseWriter, r *http.Request) error {
+		var body struct {
+			Paused *bool `json:"paused"`
+		}
+		if err := read(r, &body); err != nil {
+			return err
+		}
+		if body.Paused == nil {
+			return diag.List{{Path: "/paused", Message: "true か false"}}
+		}
+		return noContent(w, s.SetSchedulerPaused(r.Context(), *body.Paused))
 	})
 	route("GET /api/runs", func(w http.ResponseWriter, r *http.Request) error {
 		v, err := s.Runs(r.Context(), r.URL.Query().Get("task"))
@@ -156,6 +177,17 @@ func New(s *service.Service, c *coordinator.Coordinator, log *slog.Logger) http.
 	})
 	route("DELETE /api/runs/{id}/artifacts/{name}", func(w http.ResponseWriter, r *http.Request) error {
 		return noContent(w, s.DeleteArtifact(r.Context(), r.PathValue("id"), r.PathValue("name")))
+	})
+	route("GET /api/runs/{id}/investigation", func(w http.ResponseWriter, r *http.Request) error {
+		v, err := s.Investigation(r.Context(), r.PathValue("id"))
+		return ok(w, v, err)
+	})
+	route("POST /api/runs/{id}/investigation", func(w http.ResponseWriter, r *http.Request) error {
+		return noContent(w, s.Reinvestigate(r.Context(), r.PathValue("id")))
+	})
+	route("POST /api/runs/{id}/investigation/fix", func(w http.ResponseWriter, r *http.Request) error {
+		_, v, err := s.ApplyFix(r.Context(), r.PathValue("id"))
+		return ok(w, v, err)
 	})
 	route("POST /api/runs/{id}/resume", func(w http.ResponseWriter, r *http.Request) error {
 		return noContent(w, s.Resume(r.Context(), r.PathValue("id")))
@@ -376,6 +408,7 @@ func (h *handler) runEvents(w http.ResponseWriter, r *http.Request) error {
 }
 
 // allEvents はすべての実行の新しい経過を Server-Sent Events で送る。data は {seq, run, task, event}。
+// 自動の起動の一時停止が切り替わったら、event: scheduler で {paused} を送る。
 // つなぎ直すときは Last-Event-ID から続ける。
 func (h *handler) allEvents(w http.ResponseWriter, r *http.Request) error {
 	from, err := h.s.LastEventSeq(r.Context())
@@ -408,7 +441,12 @@ func (h *handler) stream(w http.ResponseWriter, r *http.Request, run string, fro
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
+	paused := h.s.SchedulerPaused()
 	send := func() error {
+		if now := h.s.SchedulerPaused(); run == "" && now != paused {
+			paused = now
+			fmt.Fprintf(w, "event: scheduler\ndata: {\"paused\":%t}\n\n", now)
+		}
 		events, err := h.s.Events(r.Context(), run, last)
 		if err != nil {
 			return err

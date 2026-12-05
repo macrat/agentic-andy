@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -105,8 +106,8 @@ func (w *watcher) poll(ctx context.Context) {
 		if last, ok := w.last[p]; !ok || last != st {
 			continue
 		}
-		if ctx.Err() != nil {
-			return
+		if ctx.Err() != nil || w.s.paused.Load() {
+			break
 		}
 		if !w.report(p, w.start(ctx, p, st)) {
 			w.seen[p] = st
@@ -130,14 +131,12 @@ func (w *watcher) report(key string, err error) bool {
 
 // start は、見張るファイル p を作業フォルダに写してタスクを動かし始める。
 func (w *watcher) start(ctx context.Context, p string, st store.Stamp) error {
-	watch := w.trigger.Watch
-	params := maps.Clone(w.trigger.Args)
-	params[watch.Param] = p
-	r, err := w.s.newRun(ctx, w.task, params)
+	d, err := w.s.store.Document(ctx, store.Tasks, w.task)
 	if err != nil {
 		return err
 	}
-	if err := copyIn(watch.Folder, p, st, w.s.workdir(r.ID)); err != nil {
+	r, err := w.s.fileRun(d, w.trigger, p, st, false)
+	if err != nil {
 		return err
 	}
 	if err := w.s.store.CreateWatchedRun(ctx, r, p, st); err != nil {
@@ -145,6 +144,43 @@ func (w *watcher) start(ctx context.Context, p string, st store.Stamp) error {
 	}
 	w.s.begin(ctx, r)
 	return nil
+}
+
+// trialWatched は、見張るフォルダでいちばん新しいファイルを渡して、タスクの版 d を試しに動かし始める。
+func (s *Service) trialWatched(ctx context.Context, d store.Document, t *scenario.Trigger) (string, error) {
+	files, err := stamp(t.Watch)
+	if err != nil {
+		return "", err
+	}
+	var latest string
+	for p, st := range files {
+		if latest == "" || st.Modified > files[latest].Modified || (st.Modified == files[latest].Modified && p < latest) {
+			latest = p
+		}
+	}
+	if latest == "" {
+		return "", fmt.Errorf("見張るフォルダ %s に、試しに渡せる %s のファイルがありません: %w", t.Watch.Folder, t.Watch.Pattern, ErrConflict)
+	}
+	r, err := s.fileRun(d, t, latest, files[latest], true)
+	if err != nil {
+		return "", err
+	}
+	if err := s.store.CreateRun(ctx, r); err != nil {
+		return "", err
+	}
+	s.begin(ctx, r)
+	return r.ID, nil
+}
+
+// fileRun は、見張るフォルダのファイル p を渡すタスクの版 d の実行を作り、ファイルを作業フォルダに写す。実行は置かない。
+func (s *Service) fileRun(d store.Document, t *scenario.Trigger, p string, st store.Stamp, trial bool) (store.Run, error) {
+	params := maps.Clone(t.Args)
+	params[t.Watch.Param] = p
+	r, err := s.newRun(d, params, trial)
+	if err != nil {
+		return r, err
+	}
+	return r, copyIn(t.Watch.Folder, p, st, s.workdir(r.ID))
 }
 
 // copyIn はフォルダ folder のファイル p を、作業フォルダ workdir の同じパスに写す。写す前か間にファイルが変わったら errWriting。

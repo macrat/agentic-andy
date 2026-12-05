@@ -18,11 +18,13 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/robfig/cron/v3"
 
 	"github.com/macrat/agentic-andy/internal/diag"
+	"github.com/macrat/agentic-andy/internal/investigate"
 	"github.com/macrat/agentic-andy/internal/op"
 	"github.com/macrat/agentic-andy/internal/origin"
 	"github.com/macrat/agentic-andy/internal/runner"
@@ -54,6 +56,11 @@ type Options struct {
 	// WatchInterval は、タスクが見張るフォルダのファイルを数える間隔。ゼロなら 5 秒。
 	// 書き込みが落ち着いたと見るのは、続けて 2 回数えて変わらなかったとき。
 	WatchInterval time.Duration
+	// Investigate は失敗した実行を調べる。nil なら調べない。
+	Investigate func(ctx context.Context, in investigate.Input) (investigate.Report, error)
+	// Announce は終わった調査を、コーディネーターとの会話に足す発言(利用者に直すかを聞くもの)にする。
+	// 同じ失敗を前に調べていて結果を使い回したとき(RepeatOf がある)にも呼ぶ。nil なら会話に足さない。
+	Announce func(v Investigation) (json.RawMessage, error)
 }
 
 // retention は保持期間の設定の節。
@@ -106,6 +113,11 @@ type Service struct {
 	sleep   func(ctx context.Context, until time.Time) error
 	cron    *cron.Cron
 
+	investigator func(ctx context.Context, in investigate.Input) (investigate.Report, error)
+	announcer    func(v Investigation) (json.RawMessage, error)
+	// investigations は動いている調査の数を maxInvestigations までに抑える。
+	investigations chan struct{}
+
 	watchInterval time.Duration
 
 	ctx  context.Context
@@ -118,6 +130,7 @@ type Service struct {
 	// triggers は、承認済みのタスクごとの、自動の起動を止める関数。
 	triggers    map[string]func()
 	subscribers map[chan struct{}]struct{}
+	paused      atomic.Bool
 }
 
 type active struct {
@@ -126,7 +139,8 @@ type active struct {
 	done      chan struct{}
 }
 
-// Open はサービスを作る。終わっていなかった実行を続きから動かし、有効なタスクの自動の起動を設定する。
+// Open はサービスを作る。終わっていなかった実行を続きから動かし、終わっていなかった調査を調べ直し、
+// 有効なタスクの自動の起動を設定する。
 func Open(opts Options) (*Service, error) {
 	dir, err := filepath.Abs(opts.Dir)
 	if err != nil {
@@ -154,21 +168,25 @@ func Open(opts Options) (*Service, error) {
 	ctx, stop := context.WithCancel(context.Background())
 	catalog := op.NewCatalog(append(slices.Clone(opts.Families), runRetention.family, artifactRetention.family)...)
 	s := &Service{
-		dir:         dir,
-		tempDir:     tempDir,
-		store:       st,
-		secrets:     opts.Secrets,
-		catalog:     catalog,
-		schema:      scenario.Schema(catalog),
-		log:         logger,
-		sleep:       opts.Sleep,
-		cron:        cron.New(cron.WithParser(scenario.CronParser)),
-		ctx:         ctx,
-		stop:        stop,
-		loaded:      map[string]*scenario.Task{},
-		runs:        map[string]*active{},
-		triggers:    map[string]func(){},
-		subscribers: map[chan struct{}]struct{}{},
+		dir:     dir,
+		tempDir: tempDir,
+		store:   st,
+		secrets: opts.Secrets,
+		catalog: catalog,
+		schema:  scenario.Schema(catalog),
+		log:     logger,
+		sleep:   opts.Sleep,
+
+		investigator:   opts.Investigate,
+		announcer:      opts.Announce,
+		investigations: make(chan struct{}, maxInvestigations),
+		cron:           cron.New(cron.WithParser(scenario.CronParser)),
+		ctx:            ctx,
+		stop:           stop,
+		loaded:         map[string]*scenario.Task{},
+		runs:           map[string]*active{},
+		triggers:       map[string]func(){},
+		subscribers:    map[chan struct{}]struct{}{},
 
 		watchInterval: cmp.Or(opts.WatchInterval, 5*time.Second),
 	}
@@ -176,6 +194,12 @@ func Open(opts Options) (*Service, error) {
 		st.Close()
 		return nil, err
 	}
+	paused, err := st.Flag(ctx, pausedFlag)
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
+	s.paused.Store(paused)
 	running, err := st.Runs(ctx, store.RunFilter{States: []store.State{store.Running}})
 	if err != nil {
 		st.Close()
@@ -188,6 +212,16 @@ func Open(opts Options) (*Service, error) {
 			return nil, err
 		}
 		s.launch(full)
+	}
+	if s.investigator != nil {
+		pending, err := st.PendingInvestigations(ctx)
+		if err != nil {
+			s.Close()
+			return nil, err
+		}
+		for _, run := range pending {
+			s.investigate(run)
+		}
 	}
 	tasks, err := st.Documents(ctx, store.Tasks)
 	if err != nil {
@@ -422,8 +456,10 @@ func (s *Service) Approve(ctx context.Context, name, version string) error {
 
 // RunSummary は実行の概要。
 type RunSummary struct {
-	ID      string          `json:"id"`
-	Task    string          `json:"task"`
+	ID   string `json:"id"`
+	Task string `json:"task"`
+	// Trial なら試しに動かした実行。
+	Trial   bool            `json:"trial,omitempty"`
 	State   store.State     `json:"state"`
 	Error   json.RawMessage `json:"error,omitempty"`
 	Created time.Time       `json:"createdAt"`
@@ -431,7 +467,7 @@ type RunSummary struct {
 }
 
 func summary(r store.Run) RunSummary {
-	return RunSummary{ID: r.ID, Task: r.Task, State: r.State, Error: r.Error, Created: r.Created, Updated: r.Updated}
+	return RunSummary{ID: r.ID, Task: r.Task, Trial: r.Trial, State: r.State, Error: r.Error, Created: r.Created, Updated: r.Updated}
 }
 
 // TaskSummary はタスクの一覧の 1 行。
@@ -609,6 +645,10 @@ func (s *Service) schedule(d store.Document, reset bool) {
 	case t.Trigger.Schedule != nil:
 		args := t.Trigger.Args
 		id := s.cron.Schedule(t.Trigger.Schedule, cron.FuncJob(func() {
+			if s.paused.Load() {
+				s.log.Info("一時停止中なので定期起動しません", "task", name)
+				return
+			}
 			if _, err := s.Start(s.ctx, name, args); err != nil {
 				s.log.Error("定期起動できません", "task", name, "error", err)
 			}
@@ -632,9 +672,57 @@ func (s *Service) unschedule(name string) {
 	}
 }
 
-// Start は承認済みのタスクを引数を渡して動かし始め、実行 ID を返す。引数の誤りは本文の params の位置付きの diag.List で返す。
+const pausedFlag = "scheduler.paused"
+
+// SchedulerPaused は、すべてのタスクの自動の起動を一時停止しているかを返す。
+func (s *Service) SchedulerPaused() bool { return s.paused.Load() }
+
+// SetSchedulerPaused は、すべてのタスクの自動の起動を一時停止するか再開する。動いている実行と手で動かす実行は止めない。
+// 一時停止の間に見張るフォルダに置かれたファイルでは、再開したときに起動する。
+func (s *Service) SetSchedulerPaused(ctx context.Context, paused bool) error {
+	if err := s.store.SetFlag(ctx, pausedFlag, paused); err != nil {
+		return err
+	}
+	s.paused.Store(paused)
+	s.notify()
+	return nil
+}
+
+// Start は承認済みのタスクを引数を渡して動かし始め、実行 ID を返す。params が nil なら自動の起動の引数を使う。
+// 引数の誤りは本文の params の位置付きの diag.List で返す。
 func (s *Service) Start(ctx context.Context, name string, params map[string]any) (string, error) {
-	r, err := s.newRun(ctx, name, params)
+	d, err := s.store.Document(ctx, store.Tasks, name)
+	if err != nil {
+		return "", fmt.Errorf("承認済みのタスク %s が%w", name, err)
+	}
+	return s.startRun(ctx, d, params, false)
+}
+
+// Trial はタスクを試しに動かし始め、実行 ID を返す。承認を待つ下書きがあればそれを、なければ承認済みの版を動かす。
+// params が nil でフォルダを見張るタスクなら、見張るフォルダでいちばん新しいファイルを渡す。
+// 作業フォルダの外に何かを残しうる操作は動かさない(runner.Runner.Trial)。
+func (s *Service) Trial(ctx context.Context, name string, params map[string]any) (string, error) {
+	d, err := s.store.Document(ctx, store.Drafts, name)
+	if errors.Is(err, ErrNotFound) {
+		d, err = s.store.Document(ctx, store.Tasks, name)
+	}
+	if err != nil {
+		return "", fmt.Errorf("タスク %s が%w", name, err)
+	}
+	if params == nil {
+		t, err := s.load(d)
+		if err != nil {
+			return "", err
+		}
+		if t.Trigger != nil && t.Trigger.Watch != nil {
+			return s.trialWatched(ctx, d, t.Trigger)
+		}
+	}
+	return s.startRun(ctx, d, params, true)
+}
+
+func (s *Service) startRun(ctx context.Context, d store.Document, params map[string]any, trial bool) (string, error) {
+	r, err := s.newRun(d, params, trial)
 	if err != nil {
 		return "", err
 	}
@@ -645,15 +733,14 @@ func (s *Service) Start(ctx context.Context, name string, params map[string]any)
 	return r.ID, nil
 }
 
-// newRun は承認済みのタスクの実行を、置かずに作る。
-func (s *Service) newRun(ctx context.Context, name string, params map[string]any) (store.Run, error) {
-	d, err := s.store.Document(ctx, store.Tasks, name)
-	if err != nil {
-		return store.Run{}, fmt.Errorf("承認済みのタスク %s が%w", name, err)
-	}
+// newRun はタスクの版 d の実行を、置かずに作る。
+func (s *Service) newRun(d store.Document, params map[string]any, trial bool) (store.Run, error) {
 	t, err := s.load(d)
 	if err != nil {
 		return store.Run{}, err
+	}
+	if params == nil && t.Trigger != nil {
+		params = t.Trigger.Args
 	}
 	if params == nil {
 		params = map[string]any{}
@@ -665,7 +752,7 @@ func (s *Service) newRun(ctx context.Context, name string, params map[string]any
 	if err != nil {
 		return store.Run{}, err
 	}
-	return store.Run{ID: rand.Text(), Task: name, Body: t.Raw, Params: rawParams, State: store.Running}, nil
+	return store.Run{ID: rand.Text(), Task: d.Name, Body: t.Raw, Params: rawParams, Trial: trial, State: store.Running}, nil
 }
 
 // begin は置いた実行を動かし始める。
@@ -712,7 +799,7 @@ func (s *Service) launch(r store.Run) {
 		defer s.wg.Done()
 		defer close(a.done)
 		defer cancel()
-		output, err := s.execute(ctx, r)
+		output, pages, err := s.execute(ctx, r)
 		s.mu.Lock()
 		cancelled := a.cancelled
 		delete(s.runs, r.ID)
@@ -720,6 +807,7 @@ func (s *Service) launch(r store.Run) {
 
 		event := runner.Event{Type: "state"}
 		var rawOutput, rawErr json.RawMessage
+		var re RunError
 		switch {
 		case cancelled:
 			event.State = string(store.Cancelled)
@@ -733,7 +821,7 @@ func (s *Service) launch(r store.Run) {
 			}
 			fallthrough
 		default:
-			re := runError(err)
+			re = runError(err)
 			event.State, event.Path, event.Key, event.Error = string(store.Failed), re.Path, re.Key, re.Message
 			rawErr, _ = json.Marshal(re)
 		}
@@ -745,6 +833,10 @@ func (s *Service) launch(r store.Run) {
 		}
 		s.publish(bg, r.ID, event)
 		s.log.Info("実行が終わりました", "run", r.ID, "task", r.Task, "state", event.State)
+		// 試しに動かした実行は、承認の前に人がその場で結果を見るので調べない
+		if err == nil && event.State == string(store.Failed) && !r.Trial {
+			s.startInvestigation(bg, r, re, pages)
+		}
 		if err == nil && !resumable(store.State(event.State)) {
 			if err := s.removeFiles(r.ID); err != nil {
 				s.log.Warn("作業フォルダを消せません", "run", r.ID, "error", err)
@@ -753,31 +845,32 @@ func (s *Service) launch(r store.Run) {
 	}()
 }
 
-func (s *Service) execute(ctx context.Context, r store.Run) (any, error) {
+// execute は実行を動かす。失敗したときは、調べる材料として開いていたもの(ブラウザのページなど)の様子も返す。
+func (s *Service) execute(ctx context.Context, r store.Run) (any, map[string]string, error) {
 	sc, err := scenario.Load(r.Body, s.catalog)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var params map[string]any
 	if err := json.Unmarshal(r.Params, &params); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	workdir := s.workdir(r.ID)
 	if err := os.MkdirAll(workdir, 0o700); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	root, err := os.OpenRoot(workdir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer root.Close()
 	settings, err := s.store.Settings(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	journal, err := s.store.OpenJournal(ctx, r.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	env := &op.Env{RunID: r.ID, Workdir: root, Origins: sc.Origins, Secrets: s.secrets, Settings: settings, StateDir: s.stateDir(r.ID),
 		Artifacts: runArtifacts{s: s, run: r.ID, task: r.Task}, Values: values{s}}
@@ -790,10 +883,16 @@ func (s *Service) execute(ctx context.Context, r store.Run) (any, error) {
 		Scenario: sc,
 		Journal:  journal,
 		Env:      env,
+		Trial:    r.Trial,
 		Event:    func(e runner.Event) { s.publish(context.WithoutCancel(ctx), r.ID, e) },
 		Sleep:    s.sleep,
 	}
-	return run.Run(ctx, params)
+	output, err := run.Run(ctx, params)
+	var pages map[string]string
+	if err != nil && ctx.Err() == nil && s.needsEvidence(ctx, r, err) {
+		pages = env.Inspect(ctx)
+	}
+	return output, pages, err
 }
 
 // Event は実行の経過。Seq はすべての実行を通した通し番号。
@@ -818,6 +917,10 @@ func (s *Service) publish(ctx context.Context, run string, event runner.Event) {
 		s.log.Error("経過を保存できません", "run", run, "error", err)
 		return
 	}
+	s.notify()
+}
+
+func (s *Service) notify() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for ch := range s.subscribers {
@@ -829,7 +932,8 @@ func (s *Service) publish(ctx context.Context, run string, event runner.Event) {
 	}
 }
 
-// Subscribe は新しい経過が保存されたことを知らせる。中身は Events で読む。終わったら cancel を呼ぶ。
+// Subscribe は、新しい経過が保存されたことと、自動の起動の一時停止が切り替わったことを知らせる。
+// 経過は Events で、一時停止は SchedulerPaused で読む。終わったら cancel を呼ぶ。
 func (s *Service) Subscribe() (notify <-chan struct{}, cancel func()) {
 	ch := make(chan struct{}, 1)
 	s.mu.Lock()
