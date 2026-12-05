@@ -57,6 +57,7 @@ export async function mockApi(
       id: "run-1",
       task: "daily-report",
       version: "v1",
+      kind: "manual",
       state: "failed",
       error: { path: "/steps/1", message: "セレクタ #q が見つかりません", key: "post" },
       createdAt: "2026-12-04T00:00:00Z",
@@ -99,7 +100,7 @@ export async function mockApi(
       const t = state.tasks[m[1]];
       if (!t) return errors("", "ありません", 404);
       const trial = (r?: Revision) =>
-        r && { ...r, trial: state.runs.find((x) => x.task === t.name && x.trial && x.version === r.version) };
+        r && { ...r, trial: state.runs.find((x) => x.task === t.name && x.kind === "trial" && x.version === r.version) };
       return json({ ...t, ...summary(t), current: trial(t.current), draft: trial(t.draft) });
     }
     if ((m = key.match(/^DELETE \/tasks\/([^/]+)$/))) {
@@ -133,7 +134,7 @@ export async function mockApi(
         id: `run-${state.runs.length + 1}`,
         task: m[1],
         version: ((body?.trial && t.draft) || t.current)!.version,
-        trial: body?.trial,
+        kind: body?.trial ? "trial" : "manual",
         state: "done",
         createdAt: "2026-12-05T00:00:00Z",
         updatedAt: "2026-12-05T00:00:10Z",

@@ -2,9 +2,7 @@ package service
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"time"
 
 	"github.com/macrat/agentic-andy/internal/diag"
@@ -35,24 +33,19 @@ func (s *Service) Probe(ctx context.Context, name string, raw []byte, params map
 	if err != nil {
 		return out, err
 	}
-	r, err := newRunOf(t, name, "probe-"+rand.Text(), params, trial)
+	r, err := newRunOf(t, name, "", params, store.Trial)
 	if err != nil {
 		return out, err
 	}
-	if err := s.store.CreateRun(ctx, r); err != nil {
-		return out, err
-	}
-	bg := context.WithoutCancel(ctx)
+	// 保存しないので、実行の一覧にも経過にも出ない。作業フォルダとブラウザの状態は終わったら消す
 	defer func() {
-		// 一覧に残さない。止まった状態にしてから消す
-		err := errors.Join(s.store.Transition(bg, r.ID, []store.State{store.Running}, store.Cancelled, nil, nil), s.deleteRun(bg, r.ID))
-		if err != nil {
-			s.log.Warn("調べるために動かした実行を消せません", "run", r.ID, "error", err)
+		if err := s.removeFiles(r.ID); err != nil {
+			s.log.Warn("調べるために動かした実行の作業フォルダを消せません", "run", r.ID, "error", err)
 		}
 	}()
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	output, pages, err := s.execute(ctx, r, true)
+	output, pages, err := s.execute(ctx, r, &memoryRecord{}, true)
 	out.Pages = pages
 	if err != nil {
 		re := runError(err)

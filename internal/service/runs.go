@@ -23,11 +23,9 @@ type RunSummary struct {
 	Task string `json:"task"`
 	// Version は始めたタスクの版。
 	Version string `json:"version"`
-	// Trial なら試しに動かした実行。
-	Trial bool `json:"trial,omitempty"`
-	// Automatic なら自動の起動(日時かフォルダの見張り)で始めた実行。
-	Automatic bool        `json:"automatic,omitempty"`
-	State     store.State `json:"state"`
+	// Kind は実行の種類(手で始めた・試し・自動の起動)。
+	Kind  store.Kind  `json:"kind"`
+	State store.State `json:"state"`
 	// WaitUntil は、待つステップで待っているときの、待ち終えて続きを動かす日時。
 	WaitUntil *time.Time      `json:"waitUntil,omitempty"`
 	Error     json.RawMessage `json:"error,omitempty"`
@@ -36,25 +34,13 @@ type RunSummary struct {
 }
 
 func summary(r store.Run) RunSummary {
-	out := RunSummary{ID: r.ID, Task: r.Task, Version: r.Version, Trial: r.Trial, Automatic: r.Automatic, State: r.State,
+	out := RunSummary{ID: r.ID, Task: r.Task, Version: r.Version, Kind: r.Kind, State: r.State,
 		Error: r.Error, Created: r.Created, Updated: r.Updated}
 	if !r.WaitUntil.IsZero() {
 		out.WaitUntil = &r.WaitUntil
 	}
 	return out
 }
-
-// startedBy は実行を始めたきっかけ。
-type startedBy int
-
-const (
-	// manual は人かコーディネーターが頼んで始めた実行。
-	manual startedBy = iota
-	// trial は承認の前などに試しに動かす実行。
-	trial
-	// automatic は自動の起動(日時かフォルダの見張り)で始めた実行。
-	automatic
-)
 
 // runSet は裏で動いている実行。
 type runSet struct {
@@ -108,16 +94,16 @@ func (rs *runSet) cancel(id string) *active {
 // Start は承認済みのタスクを引数を渡して動かし始め、実行 ID を返す。params が nil なら自動の起動の引数を使う。
 // 引数の誤りは本文の params の位置付きの diag.List で返す。
 func (s *Service) Start(ctx context.Context, name string, params map[string]any) (string, error) {
-	return s.startTask(ctx, name, params, manual)
+	return s.startTask(ctx, name, params, store.Manual)
 }
 
 // startTask は承認済みのタスクを動かし始める。
-func (s *Service) startTask(ctx context.Context, name string, params map[string]any, o startedBy) (string, error) {
+func (s *Service) startTask(ctx context.Context, name string, params map[string]any, kind store.Kind) (string, error) {
 	d, err := s.store.Document(ctx, store.Tasks, name)
 	if err != nil {
 		return "", fmt.Errorf("承認済みのタスク %s が%w", name, err)
 	}
-	return s.startRun(ctx, d, params, o)
+	return s.startRun(ctx, d, params, kind)
 }
 
 // Trial はタスクを試しに動かし始め、実行 ID を返す。承認を待つ下書きがあればそれを、なければ承認済みの版を動かす。
@@ -140,11 +126,11 @@ func (s *Service) Trial(ctx context.Context, name string, params map[string]any)
 			return s.trialWatched(ctx, d, t.Trigger)
 		}
 	}
-	return s.startRun(ctx, d, params, trial)
+	return s.startRun(ctx, d, params, store.Trial)
 }
 
-func (s *Service) startRun(ctx context.Context, d store.Document, params map[string]any, o startedBy) (string, error) {
-	r, err := s.newRun(d, params, o)
+func (s *Service) startRun(ctx context.Context, d store.Document, params map[string]any, kind store.Kind) (string, error) {
+	r, err := s.newRun(d, params, kind)
 	if err != nil {
 		return "", err
 	}
@@ -156,16 +142,16 @@ func (s *Service) startRun(ctx context.Context, d store.Document, params map[str
 }
 
 // newRun はタスクの版 d の実行を、置かずに作る。
-func (s *Service) newRun(d store.Document, params map[string]any, o startedBy) (store.Run, error) {
+func (s *Service) newRun(d store.Document, params map[string]any, kind store.Kind) (store.Run, error) {
 	t, err := s.load(d)
 	if err != nil {
 		return store.Run{}, err
 	}
-	return newRunOf(t, d.Name, d.Version, params, o)
+	return newRunOf(t, d.Name, d.Version, params, kind)
 }
 
 // newRunOf は、読んだタスク t(名前 name、版 version)の実行を、置かずに作る。
-func newRunOf(t *scenario.Task, name, version string, params map[string]any, o startedBy) (store.Run, error) {
+func newRunOf(t *scenario.Task, name, version string, params map[string]any, kind store.Kind) (store.Run, error) {
 	if params == nil && t.Trigger != nil {
 		params = t.Trigger.Args
 	}
@@ -180,7 +166,7 @@ func newRunOf(t *scenario.Task, name, version string, params map[string]any, o s
 		return store.Run{}, err
 	}
 	return store.Run{ID: rand.Text(), Task: name, Version: version, Body: t.Raw, Params: rawParams,
-		Trial: o == trial, Automatic: o == automatic, State: store.Running}, nil
+		Kind: kind, State: store.Running}, nil
 }
 
 // begin は置いた実行を動かし始める。
@@ -221,7 +207,7 @@ func (s *Service) launch(r store.Run) {
 	s.wg.Go(func() {
 		defer close(a.done)
 		defer cancel()
-		output, pages, err := s.execute(ctx, r, false)
+		output, pages, err := s.executeStored(ctx, r)
 		cancelled := s.runs.remove(r.ID)
 		if err != nil && !cancelled && s.ctx.Err() != nil {
 			// 終了するときは running のまま残し、次に開いたときに続ける
@@ -257,32 +243,20 @@ func (sl *slot) release() {
 	}
 }
 
-// wait は実行 run の待つステップで until まで待つ。待つ間は待ち終わる日時を置いて知らせる。
+// wait は待つステップで until まで待つ。待つ間は待ち終わる日時を rec に置いて知らせる。
 // 数日待つこともあるので、待つ間は sl を返してほかの実行に順番を譲る。
-func (s *Service) wait(ctx context.Context, run string, sl *slot, until time.Time) error {
+func (s *Service) wait(ctx context.Context, rec record, sl *slot, until time.Time) error {
 	bg := context.WithoutCancel(ctx)
-	s.setWaitUntil(bg, run, until)
+	rec.waitUntil(bg, until)
 	sl.release()
 	err := s.sleep(ctx, until)
 	if err == nil {
 		err = sl.acquire(ctx)
 	}
 	if err == nil {
-		s.setWaitUntil(bg, run, time.Time{})
+		rec.waitUntil(bg, time.Time{})
 	}
 	return err
-}
-
-func (s *Service) setWaitUntil(ctx context.Context, run string, until time.Time) {
-	if err := s.store.SetWaitUntil(ctx, run, until); err != nil {
-		s.log.Error("待ち終わる日時を保存できません", "run", run, "error", err)
-		return
-	}
-	event := runner.Event{Type: "wait"}
-	if !until.IsZero() {
-		event.Until = &until
-	}
-	s.publish(ctx, run, event)
 }
 
 // finish は止まった実行の結果を保存して知らせ、失敗なら調べ始め、続きから動くことがなければ作業フォルダを消す。
@@ -307,7 +281,7 @@ func (s *Service) finish(ctx context.Context, r store.Run, output any, pages map
 	}
 	state := store.State(event.State)
 	var chat []json.RawMessage
-	if state == store.Done && r.Automatic && s.report != nil {
+	if state == store.Done && r.Kind == store.Automatic && s.report != nil {
 		if msg, err := s.report(r.Task, r.ID); err != nil {
 			s.log.Error("実行の結果を会話にできません", "run", r.ID, "error", err)
 		} else {
@@ -324,7 +298,7 @@ func (s *Service) finish(ctx context.Context, r store.Run, output any, pages map
 	}
 	s.log.Info("実行が終わりました", "run", r.ID, "task", r.Task, "state", state)
 	// 試しに動かした実行は、承認の前に人がその場で結果を見るので調べも知らせもしない
-	if state == store.Failed && !r.Trial {
+	if state == store.Failed && r.Kind != store.Trial {
 		s.notice(Notice{Kind: NoticeFailed, Task: r.Task, Run: r.ID, Message: re.Message})
 		s.startInvestigation(ctx, r, re, pages)
 	}
@@ -335,8 +309,17 @@ func (s *Service) finish(ctx context.Context, r store.Run, output any, pages map
 	}
 }
 
+// executeStored は保存した実行を、その記録で動かす。
+func (s *Service) executeStored(ctx context.Context, r store.Run) (any, map[string]string, error) {
+	rec, err := s.openRecord(ctx, r.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.execute(ctx, r, rec, false)
+}
+
 // execute は、同時に動かす実行の数の上限に空きができるのを待ってから、実行を動かす。失敗したとき(inspect なら終わったときにいつも)は、調べる材料として開いていたもの(ブラウザのページなど)の様子も返す。
-func (s *Service) execute(ctx context.Context, r store.Run, inspect bool) (any, map[string]string, error) {
+func (s *Service) execute(ctx context.Context, r store.Run, rec record, inspect bool) (any, map[string]string, error) {
 	sl := &slot{slots: s.slots}
 	if err := sl.acquire(ctx); err != nil {
 		return nil, nil, err
@@ -363,10 +346,6 @@ func (s *Service) execute(ctx context.Context, r store.Run, inspect bool) (any, 
 	if err != nil {
 		return nil, nil, err
 	}
-	journal, err := s.store.OpenJournal(ctx, r.ID)
-	if err != nil {
-		return nil, nil, err
-	}
 	env := &op.Env{RunID: r.ID, Workdir: root, Origins: sc.Origins, Secrets: s.secrets, Settings: settings, StateDir: s.stateDir(r.ID),
 		Artifacts: runArtifacts{s: s, run: r.ID, task: r.Task}, Values: values{s}}
 	defer func() {
@@ -376,11 +355,11 @@ func (s *Service) execute(ctx context.Context, r store.Run, inspect bool) (any, 
 	}()
 	run := &runner.Runner{
 		Scenario: sc,
-		Journal:  journal,
+		Journal:  rec,
 		Env:      env,
-		Trial:    r.Trial,
-		Event:    func(e runner.Event) { s.publish(context.WithoutCancel(ctx), r.ID, e) },
-		Sleep:    func(ctx context.Context, until time.Time) error { return s.wait(ctx, r.ID, sl, until) },
+		Trial:    r.Kind == store.Trial,
+		Event:    func(e runner.Event) { rec.event(context.WithoutCancel(ctx), e) },
+		Sleep:    func(ctx context.Context, until time.Time) error { return s.wait(ctx, rec, sl, until) },
 	}
 	output, err := run.Run(ctx, params)
 	var pages map[string]string

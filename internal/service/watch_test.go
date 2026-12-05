@@ -178,7 +178,7 @@ func TestWatchStartsRunPerFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(func() bool { r, _ := s.store.Run(ctx, id); return r.State == store.Done }, func() { r, _ := s.store.Run(ctx, id); t.Errorf("trial = %s %s %s", r.State, r.Error, r.Output) })
-	if r, _ := s.store.Run(ctx, id); !r.Trial || string(r.Output) != `"trial"` {
+	if r, _ := s.store.Run(ctx, id); r.Kind != store.Trial || string(r.Output) != `"trial"` {
 		t.Errorf("trial = %+v", r)
 	}
 
@@ -281,7 +281,7 @@ func TestFailedCopyLeavesNoWorkdir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.startFileRun(ctx, d, task.Trigger, "dir", stampOf(info), automatic, s.store.CreateRun); err == nil {
+	if _, err := s.startFileRun(ctx, d, task.Trigger, "dir", stampOf(info), store.Automatic, s.store.CreateRun); err == nil {
 		t.Fatal("写せないファイルで起動しました")
 	}
 	if left, _ := os.ReadDir(tmp); len(left) != 0 {

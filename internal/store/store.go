@@ -130,6 +130,15 @@ var migrations = []string{
 	ALTER TABLE runs ADD COLUMN automatic INTEGER NOT NULL DEFAULT 0;
 	ALTER TABLE runs ADD COLUMN wait_until TEXT;
 	CREATE INDEX runs_task_trial ON runs (task, version, created_at) WHERE trial;`,
+	// kind は実行の種類(Kind)。trial と automatic を 1 つにまとめる
+	`ALTER TABLE runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'manual';
+	UPDATE runs SET kind = CASE WHEN trial THEN 'trial' WHEN automatic THEN 'automatic' ELSE 'manual' END;
+	DROP INDEX runs_task_real;
+	DROP INDEX runs_task_trial;
+	ALTER TABLE runs DROP COLUMN trial;
+	ALTER TABLE runs DROP COLUMN automatic;
+	CREATE INDEX runs_task_real ON runs (task, created_at) WHERE kind != 'trial';
+	CREATE INDEX runs_task_trial ON runs (task, version, created_at) WHERE kind = 'trial';`,
 }
 
 // Open は path の SQLite ファイルを開き、スキーマを最新にする。

@@ -557,7 +557,7 @@ func TestTrialRunsDraftWithoutSending(t *testing.T) {
 		t.Fatalf("trial: %d", code)
 	}
 	run := e.waitState(started.ID, "done")
-	if run["trial"] != true || run["output"] != 1.0 {
+	if run["kind"] != "trial" || run["output"] != 1.0 {
 		t.Errorf("run = %v", run)
 	}
 	var evs []map[string]any

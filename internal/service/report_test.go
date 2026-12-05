@@ -72,7 +72,7 @@ func TestAutomaticRunIsReported(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := waitState(t, s.Service, auto, store.Done); !r.Automatic {
+	if r := waitState(t, s.Service, auto, store.Done); r.Kind != store.Automatic {
 		t.Errorf("自動の起動の印がありません: %+v", r.RunSummary)
 	}
 	chat, err := s.Chat(ctx)

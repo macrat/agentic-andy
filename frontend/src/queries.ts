@@ -127,7 +127,7 @@ export const runIcon = (run: RunSummary) =>
   run.waitUntil ? "watch" : states[run.state].icon;
 /** 実行の状態の名前。試しに動かした実行はそうとわかるようにし、待っている間は続きを動かす日時を添える。 */
 export const runLabel = (run: RunSummary) =>
-  (run.trial ? "試し · " : "") +
+  (run.kind === "trial" ? "試し · " : "") +
   (run.waitUntil
     ? `待機中、再開は ${when(run.waitUntil)}`
     : states[run.state].label);

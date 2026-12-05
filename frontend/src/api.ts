@@ -46,10 +46,8 @@ export type RunSummary = {
   task: string;
   /** 始めたタスクの版。 */
   version: string;
-  /** 試しに動かした実行。送信や保存は動かしていない。 */
-  trial?: boolean;
-  /** 自動の起動(日時かフォルダの見張り)で始めた実行。 */
-  automatic?: boolean;
+  /** 実行の種類。trial は試しに動かした実行で、送信や保存は動かしていない。automatic は自動の起動(日時かフォルダの見張り)で始めた実行。 */
+  kind: "manual" | "trial" | "automatic";
   state: RunState;
   /** 待つステップで待っているときの、待ち終えて続きを動かす日時。 */
   waitUntil?: string;

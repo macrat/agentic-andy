@@ -222,7 +222,7 @@ func (s *Service) Task(ctx context.Context, name string) (TaskDetail, error) {
 		if rev == nil {
 			continue
 		}
-		trials, err := s.store.Runs(ctx, store.RunFilter{Task: name, Version: rev.Version, Trial: true, Limit: 1})
+		trials, err := s.store.Runs(ctx, store.RunFilter{Task: name, Version: rev.Version, Kind: store.Trial, Limit: 1})
 		if err != nil {
 			return out, err
 		}

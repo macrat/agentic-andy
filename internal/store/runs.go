@@ -9,6 +9,18 @@ import (
 	"time"
 )
 
+// Kind は実行の種類。
+type Kind string
+
+const (
+	// Manual は人かコーディネーターが頼んで始めた実行。
+	Manual Kind = "manual"
+	// Trial は承認の前などに試しに動かす実行(runner.Runner.Trial)。
+	Trial Kind = "trial"
+	// Automatic は自動の起動(日時かフォルダの見張り)で始めた実行。
+	Automatic Kind = "automatic"
+)
+
 // Run はタスクの 1 回の実行。Body と Params は始めたときのシナリオと引数の写しで、
 // タスクが書き換わっても写しのまま続ける。一覧では Body を読まない。
 type Run struct {
@@ -18,11 +30,8 @@ type Run struct {
 	Params json.RawMessage
 	// Version は始めたタスクの版。
 	Version string
-	// Trial なら試しに動かした実行(runner.Runner.Trial)。
-	Trial bool
-	// Automatic なら自動の起動(日時かフォルダの見張り)で始めた実行。
-	Automatic bool
-	State     State
+	Kind    Kind
+	State   State
 	// WaitUntil は、待つステップで待っているときの待ち終わる日時。待っていなければゼロ。
 	WaitUntil time.Time
 	Output    json.RawMessage
@@ -54,8 +63,8 @@ func (s *Store) CreateRun(ctx context.Context, r Run) error { return createRun(c
 func createRun(ctx context.Context, db execer, r Run) error {
 	t := now()
 	_, err := db.ExecContext(ctx,
-		`INSERT INTO runs (id, task, version, body, params, trial, automatic, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.Task, r.Version, string(r.Body), string(r.Params), r.Trial, r.Automatic, string(Running), t, t)
+		`INSERT INTO runs (id, task, version, body, params, kind, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.Task, r.Version, string(r.Body), string(r.Params), string(r.Kind), string(Running), t, t)
 	return err
 }
 
@@ -101,13 +110,13 @@ func nullable(raw json.RawMessage) any {
 }
 
 // runColumns は scanRun が読む列。body は一覧では読まないので、置き換えられるよう %s にしてある。
-const runColumns = `id, task, version, %s, params, trial, automatic, state, output, error, wait_until, created_at, updated_at`
+const runColumns = `id, task, version, %s, params, kind, state, output, error, wait_until, created_at, updated_at`
 
 func scanRun(row interface{ Scan(...any) error }) (Run, error) {
 	var r Run
 	var body, params, state, created, updated string
 	var output, runErr, waitUntil sql.NullString
-	if err := row.Scan(&r.ID, &r.Task, &r.Version, &body, &params, &r.Trial, &r.Automatic, &state, &output, &runErr, &waitUntil, &created, &updated); err != nil {
+	if err := row.Scan(&r.ID, &r.Task, &r.Version, &body, &params, &r.Kind, &state, &output, &runErr, &waitUntil, &created, &updated); err != nil {
 		return r, err
 	}
 	if waitUntil.Valid {
@@ -155,8 +164,8 @@ type RunFilter struct {
 	LatestPerTask bool
 	// Version が空でなければ、その版で始めた実行だけ。
 	Version string
-	// Trial なら、試しに動かした実行だけ。
-	Trial bool
+	// Kind が空でなければ、その種類の実行だけ。
+	Kind Kind
 	// Limit がゼロでなければ、新しいほうからその数だけ。
 	Limit int
 }
@@ -175,14 +184,19 @@ func (s *Store) Runs(ctx context.Context, f RunFilter) ([]Run, error) {
 		}
 	}
 	if f.LatestPerTask {
-		where = append(where, `NOT trial`,
-			`created_at = (SELECT MAX(created_at) FROM runs AS r WHERE r.task = runs.task AND NOT r.trial)`)
+		where = append(where, `kind != 'trial'`,
+			`created_at = (SELECT MAX(created_at) FROM runs AS r WHERE r.task = runs.task AND r.kind != 'trial')`)
 	}
 	if f.Version != "" {
 		where, args = append(where, `version = ?`), append(args, f.Version)
 	}
-	if f.Trial {
-		where = append(where, `trial`)
+	switch f.Kind {
+	case "":
+	case Manual, Trial, Automatic:
+		// 部分インデックス(runs_task_trial など)を使えるよう、値を埋め込む
+		where = append(where, `kind = '`+string(f.Kind)+`'`)
+	default:
+		return nil, fmt.Errorf("知らない実行の種類です: %s", f.Kind)
 	}
 	query := `SELECT ` + fmt.Sprintf(runColumns, "''") + ` FROM runs`
 	if len(where) > 0 {
