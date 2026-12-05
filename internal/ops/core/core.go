@@ -34,6 +34,16 @@ func OpenWork(c *engine.Call) (*os.Root, error) {
 	return os.OpenRoot(c.Env.WorkDir)
 }
 
+// ReadWork は作業フォルダの p を読む。
+func ReadWork(c *engine.Call, p string) ([]byte, error) {
+	root, err := OpenWork(c)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.ReadFile(p)
+}
+
 // WriteWork は作業フォルダの p にデータを書き、p を返す。フォルダがなければ作る。
 func WriteWork(c *engine.Call, p string, data []byte) (string, error) {
 	root, err := OpenWork(c)
@@ -102,12 +112,7 @@ var fileRead = &engine.Op{
 		if err != nil {
 			return nil, err
 		}
-		root, err := OpenWork(c)
-		if err != nil {
-			return nil, err
-		}
-		defer root.Close()
-		data, err := root.ReadFile(p)
+		data, err := ReadWork(c, p)
 		if err != nil {
 			return nil, err
 		}
@@ -133,6 +138,7 @@ var fileWrite = &engine.Op{
 		Output: TString,
 		Analyze: func(c *OpCheck) *Type {
 			c.AddPool(PoolFile, c.Args("content", "path").Sources)
+			c.From(c.Arg("path").Sources...)
 			return nil
 		},
 	},
@@ -338,12 +344,7 @@ var artifactSave = &engine.Op{
 			if err != nil {
 				return nil, err
 			}
-			root, err := OpenWork(c)
-			if err != nil {
-				return nil, err
-			}
-			defer root.Close()
-			if data, err = root.ReadFile(p); err != nil {
+			if data, err = ReadWork(c, p); err != nil {
 				return nil, err
 			}
 		} else {
@@ -377,12 +378,11 @@ var artifactRead = &engine.Op{
 			{Name: "path", Type: TString, Doc: "書き出す先(作業フォルダの中の相対パス)"}, encodingArg},
 		Output: TString,
 		Analyze: func(c *OpCheck) *Type {
+			c.Read(SrcArtifact, TString)
 			if c.Has("path") {
 				c.AddPool(PoolFile, []string{SrcArtifact})
-				c.Read(SrcArtifact, TString)
-				return TString
+				c.From(c.Arg("path").Sources...)
 			}
-			c.Read(SrcArtifact, TString)
 			return nil
 		},
 	},

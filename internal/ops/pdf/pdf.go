@@ -56,12 +56,7 @@ func open(ctx context.Context, c *engine.Call, args map[string]any, fn func(p pd
 	if p, err = core.CleanPath(p); err != nil {
 		return err
 	}
-	root, err := core.OpenWork(c)
-	if err != nil {
-		return err
-	}
-	data, err := root.ReadFile(p)
-	root.Close()
+	data, err := core.ReadWork(c, p)
 	if err != nil {
 		return err
 	}
@@ -124,7 +119,8 @@ var images = &engine.Op{
 		Args:    []ArgSpec{pathArg, {Name: "dpi", Type: TNumber}, {Name: "dir", Type: TString}},
 		Output:  TArray(TString),
 		Analyze: func(c *OpCheck) *Type {
-			c.AddPool(PoolFile, c.Pool(PoolFile))
+			c.AddPool(PoolFile, c.Args("path", "dpi", "dir").Sources)
+			c.From(c.Args("path", "dir").Sources...)
 			return nil
 		},
 	},

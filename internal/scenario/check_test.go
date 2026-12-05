@@ -185,3 +185,20 @@ func dests(r *scenario.Report) []string {
 	}
 	return ds
 }
+
+// 引数をそのまま返す操作では、返した値の出どころに引数の出どころが残ること。
+func TestPathOutputsKeepArgSources(t *testing.T) {
+	r := check(t, `{"steps": [
+		{"id": "k", "op": "store.get", "args": {"key": "name"}, "as": "name"},
+		{"id": "w", "op": "file.write", "args": {"content": "x"}, "with": {"path": "$name"}, "as": "p1"},
+		{"id": "r", "op": "artifact.read", "args": {"name": "a"}, "with": {"path": "$name"}, "as": "p2"},
+		{"id": "i", "op": "pdf.images", "with": {"path": "$name"}, "as": "p3"},
+		{"id": "s", "op": "artifact.save", "args": {"name": "out"}, "with": {"content": "[$p1, $p2, $p3] | tostring"}}
+	]}`)
+	if !r.OK() {
+		t.Fatal(r.Err())
+	}
+	if !contains(sendsFor(r, "artifact"), "store") {
+		t.Fatalf("%+v", r.Sends)
+	}
+}
