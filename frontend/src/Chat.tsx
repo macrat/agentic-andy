@@ -1,10 +1,10 @@
 // コーディネーターとのチャット。依頼・承認・秘密情報の入力・失敗の報告が流れる。カードは表示するたびに最新の状態を出す。
 import { marked } from "marked";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { api, errorText, useLive, type Attachment, type ChatMessage } from "./api";
+import { api, errorText, useAction, useLive, type Attachment, type ChatMessage } from "./api";
 import { DataFlow } from "./DataFlow";
 import { Flow } from "./Flow";
-import { timeText, statusLabel } from "./labels";
+import { Investigation, timeText, statusLabel } from "./labels";
 import { navigate } from "./route";
 
 // 発言の Markdown を HTML にする。HTML は書かれていても文字として出す。
@@ -59,16 +59,6 @@ function Card({ m }: { m: ChatMessage }) {
     case "failure": return <FailureCard runId={m.cardRef!} text={m.text} />;
   }
   return null;
-}
-
-function useAction(): [string | undefined, boolean, (fn: () => Promise<unknown>) => void] {
-  const [error, setError] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  return [error, busy, (fn) => {
-    setBusy(true);
-    setError(undefined);
-    fn().catch((e) => setError(errorText(e))).finally(() => setBusy(false));
-  }];
 }
 
 const decided: Record<string, string> = { approved: "承認しました", rejected: "キャンセルしました" };
@@ -153,19 +143,14 @@ function FailureCard({ runId, text }: { runId: string; text: string }) {
   const [error, busy, act] = useAction();
   if (!run) return <div class="card">{text}</div>;
   const sent = run.events.filter((e) => e.kind === "sent" || e.kind === "uncertain");
-  const open = run.status === "failed" && !run.decision;
+  const open = run.awaitingDecision;
   const inv = run.investigation;
   const decision: Record<string, string> = { fix: "修正を頼みました", skip: "スキップしました", disable: "タスクを無効にしました" };
   return (
     <div class={`card failure${open ? "" : " done"}`}>
       <div class="card-title"><i class="codicon codicon-error" /> {text}</div>
       <div><a onClick={() => navigate(`/runs/${run.id}`)}>手順 {run.errorStep}</a> で止まりました: {run.error}</div>
-      {inv && (
-        <div class="investigation">
-          <div><b>推定した原因</b>(確度 {inv.confidence}): {inv.cause}</div>
-          {inv.fix && <div><b>直し方の案</b>: {inv.fix}</div>}
-        </div>
-      )}
+      {inv && <Investigation inv={inv} />}
       {!inv && open && <div class="muted"><i class="codicon codicon-loading codicon-modifier-spin" /> 原因を調べています…</div>}
       <div>
         <b>すでに外へ送ったもの</b>

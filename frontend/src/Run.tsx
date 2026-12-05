@@ -1,21 +1,18 @@
 // 実行の詳細。出力、手順ごとの記録、止まった位置と理由、すでに外へ送ったもの。
-import { useState } from "preact/hooks";
-import { api, errorText, useLive } from "./api";
+import { api, useAction, useLive } from "./api";
 import { Flow } from "./Flow";
-import { StatusIcon, statusLabel, timeText, triggerKind } from "./labels";
+import { Investigation, StatusIcon, statusLabel, timeText, triggerKind } from "./labels";
 import { navigate } from "./route";
 
 const kindLabel: Record<string, string> = { op: "操作", sent: "送信", uncertain: "送信済みとみなした", error: "誤り", wait: "待機", log: "記録" };
 
 export function RunDetail({ id }: { id: string }) {
   const [run, loadError] = useLive(() => api.run(id), ["runs"], [id]);
-  const [error, setError] = useState<string>();
+  const [error, busy, act] = useAction();
   if (loadError) return <div class="page"><div class="error-text">{loadError}</div></div>;
   if (!run) return <div class="page" />;
-  const act = (fn: () => Promise<unknown>) => fn().then(() => setError(undefined), (e) => setError(errorText(e)));
   const sent = run.events.filter((e) => e.kind === "sent" || e.kind === "uncertain");
   const stopped = run.status === "failed" || run.status === "canceled" || run.status === "waiting";
-  const resumable = run.status === "waiting" || (run.status === "failed" && (!run.decision || run.decision === "fix"));
   return (
     <div class="page run-detail">
       <div class="page-head">
@@ -25,9 +22,8 @@ export function RunDetail({ id }: { id: string }) {
           {run.version ? <span class="muted"> バージョン {run.version}</span> : null}
         </h2>
         <div class="page-tools">
-          {run.status === "running" && <button onClick={() => act(() => api.cancelRun(id))}><i class="codicon codicon-debug-stop" /> 中止</button>}
-          {resumable && <button onClick={() => act(() => api.resumeRun(id))}><i class="codicon codicon-debug-continue" /> 再開</button>}
-          {(run.status === "waiting" || (run.status === "failed" && !run.endedAt)) && <button onClick={() => act(() => api.cancelRun(id))}><i class="codicon codicon-close" /> 中止</button>}
+          {run.canResume && <button disabled={busy} onClick={() => act(() => api.resumeRun(id))}><i class="codicon codicon-debug-continue" /> 再開</button>}
+          {run.canCancel && <button disabled={busy} onClick={() => act(() => api.cancelRun(id))}><i class="codicon codicon-debug-stop" /> 中止</button>}
         </div>
       </div>
       <div class="muted">開始 {timeText(run.startedAt)}{run.endedAt && ` ・ 終了 ${timeText(run.endedAt)}`} ・ きっかけ {triggerKind(run.trigger)}</div>
@@ -36,12 +32,7 @@ export function RunDetail({ id }: { id: string }) {
         <div class="notice error"><i class="codicon codicon-debug-pause" /> 手順 {run.errorStep} で止まりました: {run.error}</div>
       )}
       {run.status === "waiting" && <div class="notice"><i class="codicon codicon-watch" /> {timeText(run.waitUntil)} に再開します。</div>}
-      {run.investigation && (
-        <div class="investigation">
-          <div><b>推定した原因</b>(確度 {run.investigation.confidence}): {run.investigation.cause}</div>
-          {run.investigation.fix && <div><b>直し方の案</b>: {run.investigation.fix}</div>}
-        </div>
-      )}
+      {run.investigation && <Investigation inv={run.investigation} />}
       {run.output !== undefined && run.output !== null && (
         <><h3>出力</h3><pre class="output">{JSON.stringify(run.output, null, 2)}</pre></>
       )}

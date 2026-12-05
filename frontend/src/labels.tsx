@@ -1,5 +1,5 @@
 // 画面に出す言葉と印。
-import type { RunStatus, Trigger } from "./api";
+import type { Investigation as Inv, RunStatus, Trigger } from "./api";
 
 // endpoint は読み先・送り先の名前を、利用者に分かる言葉にする。
 export function endpoint(name: string): string {
@@ -70,4 +70,13 @@ export function triggerKind(trigger?: Record<string, unknown>): string {
 // StatusIcon は実行の結果の印。
 export function StatusIcon({ status, title }: { status: RunStatus; title?: string }) {
   return <i class={`codicon codicon-${statusIcon[status]} st-${status}`} title={title} />;
+}
+
+export function Investigation({ inv }: { inv: Inv }) {
+  return (
+    <div class="investigation">
+      <div><b>推定した原因</b>(確度 {inv.confidence}): {inv.cause}</div>
+      {inv.fix && <div><b>直し方の案</b>: {inv.fix}</div>}
+    </div>
+  );
 }

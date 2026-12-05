@@ -59,7 +59,7 @@ func (a *App) tick(last, now time.Time, scan bool, sizes map[string]int64) {
 			switch tr.Type {
 			case TriggerSchedule:
 				if next, ok := tr.Next(last); ok && !next.After(now) {
-					a.startLogged(t.ID, map[string]any{"type": TriggerSchedule, "time": next.Format(time.RFC3339)}, "")
+					a.startLogged(t.ID, RunTrigger{Type: TriggerSchedule, Time: next.Format(time.RFC3339)}, "")
 				}
 			case TriggerFolder:
 				if scan {
@@ -70,7 +70,7 @@ func (a *App) tick(last, now time.Time, scan bool, sizes map[string]int64) {
 	}
 }
 
-func (a *App) startLogged(taskID string, trigger map[string]any, file string) {
+func (a *App) startLogged(taskID string, trigger RunTrigger, file string) {
 	if _, err := a.StartTask(taskID, trigger, file); err != nil {
 		a.log.Error("タスクを起動できません", "task", taskID, "err", err)
 	}
@@ -101,6 +101,6 @@ func (a *App) scanFolder(taskID, folder string, sizes map[string]int64) {
 		if err != nil || seen {
 			continue
 		}
-		a.startLogged(taskID, map[string]any{"type": TriggerFolder}, path)
+		a.startLogged(taskID, RunTrigger{Type: TriggerFolder}, path)
 	}
 }

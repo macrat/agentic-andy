@@ -145,10 +145,15 @@ func (d *DB) SaveState(id string, state []byte) error {
 	return err
 }
 
-// FinishRun は実行の結果を保存する。status が終わりの状態なら終了時刻も入れる。
-func (d *DB) FinishRun(r *Run) error {
+// Ended は、実行がもう続かないか。タスクの失敗は、利用者が対応を決めるまで続く(修正すれば再開する)。
+func (r *Run) Ended() bool {
+	return r.Status == RunSucceeded || r.Status == RunCanceled || (r.Status == RunFailed && r.TaskID == "")
+}
+
+// UpdateRun は実行の結果と状態を保存する。終わったなら終了時刻も入れる。
+func (d *DB) UpdateRun(r *Run) error {
 	var ended, wait any
-	if r.Status != RunRunning && r.Status != RunWaiting && !(r.Status == RunFailed && r.Decision == "") {
+	if r.Ended() {
 		ended = now()
 	}
 	if r.WaitUntil != nil {
@@ -158,14 +163,8 @@ func (d *DB) FinishRun(r *Run) error {
 	if r.Output != nil {
 		out = string(r.Output)
 	}
-	_, err := d.db.Exec(`UPDATE runs SET status = ?, output = ?, error_step = ?, error = ?, wait_until = ?, ended_at = ?, version = ?, scenario = ? WHERE id = ?`,
-		r.Status, out, r.ErrorStep, r.Error, wait, ended, r.Version, string(r.Scenario), r.ID)
-	return err
-}
-
-// SetDecision は失敗した実行への利用者の決定(fix, skip, disable)を保存する。
-func (d *DB) SetDecision(id, decision string) error {
-	_, err := d.db.Exec(`UPDATE runs SET decision = ? WHERE id = ?`, decision, id)
+	_, err := d.db.Exec(`UPDATE runs SET status = ?, output = ?, error_step = ?, error = ?, wait_until = ?, ended_at = ?, version = ?, scenario = ?, decision = ? WHERE id = ?`,
+		r.Status, out, r.ErrorStep, r.Error, wait, ended, r.Version, string(r.Scenario), r.Decision, r.ID)
 	return err
 }
 

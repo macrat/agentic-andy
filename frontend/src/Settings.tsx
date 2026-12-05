@@ -1,6 +1,6 @@
 // 設定と初回セットアップ。API キーと秘密情報の値は入力できるが、表示はしない。
 import { useEffect, useState } from "preact/hooks";
-import { api, errorText, useLive, type Connection, type Settings as S } from "./api";
+import { api, errorText, useAction, useLive, type Connection, type Settings as S } from "./api";
 
 const providerLabel: Record<string, string> = {
   openai: "OpenAI", anthropic: "Anthropic", google: "Google", "openai-compatible": "OpenAI 互換(Local LLM など)", typesafe: "TypeSafe AI(Jev)",
@@ -79,11 +79,10 @@ function Connections({ s, keys, onChange, onKey }: { s: S; keys: Record<string, 
 }
 
 function Secrets() {
-  const [list, , reload] = useLive(() => api.secrets(), ["settings"]);
+  const [list] = useLive(() => api.secrets(), ["settings"]);
   const [form, setForm] = useState({ origin: "", name: "", value: "" });
   const [editing, setEditing] = useState<string>();
-  const [error, setError] = useState<string>();
-  const act = (fn: () => Promise<unknown>) => fn().then(() => { setError(undefined); reload(); }, (e) => setError(errorText(e)));
+  const [error, , act] = useAction();
   return (
     <div class="secrets">
       <table>

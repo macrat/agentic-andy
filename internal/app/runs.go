@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/macrat/agentic-andy/internal/engine"
@@ -21,8 +22,6 @@ const (
 	FailureFix     = "fix"     // 修正
 	FailureSkip    = "skip"    // スキップ
 	FailureDisable = "disable" // タスクを無効化
-	// failureReported は、コーディネーターが頼んだ単発実行の失敗をコーディネーターに伝え終えた印。
-	failureReported = "reported"
 )
 
 // activeRun は、このプロセスが持っている実行。失敗や待機の間も、ブラウザなどを開いたまま持つ。
@@ -52,8 +51,29 @@ func (r *activeRun) running() bool {
 	return r.cancel != nil
 }
 
+// RunTrigger は実行を起動したきっかけ。シナリオの $trigger になる。
+type RunTrigger struct {
+	Type    string `json:"type"`
+	Time    string `json:"time,omitempty"`    // schedule の予定時刻
+	File    string `json:"file,omitempty"`    // folder のファイル(作業フォルダの中のパス)
+	Name    string `json:"name,omitempty"`    // folder のファイル名
+	Purpose string `json:"purpose,omitempty"` // oneshot の目的
+}
+
+// きっかけの種類のうち、トリガーでないもの。
+const (
+	TriggerManual  = "manual"  // 利用者かコーディネーターが実行した
+	TriggerOneShot = "oneshot" // コーディネーターが頼んだ単発実行
+)
+
+func (t RunTrigger) vars() map[string]any {
+	var v map[string]any
+	_ = json.Unmarshal(mustJSON(t), &v)
+	return map[string]any{scenario.TriggerVar: v}
+}
+
 // StartTask はタスクの有効なバージョンを実行する。file があれば作業フォルダの trigger/ に写して渡す。
-func (a *App) StartTask(taskID string, trigger map[string]any, file string) (*store.Run, error) {
+func (a *App) StartTask(taskID string, trigger RunTrigger, file string) (*store.Run, error) {
 	t, err := a.DB.Task(taskID)
 	if err != nil {
 		return nil, err
@@ -65,7 +85,12 @@ func (a *App) StartTask(taskID string, trigger map[string]any, file string) (*st
 	if err != nil {
 		return nil, err
 	}
-	s, err := scenario.Parse(v.Scenario)
+	return a.startRun(&store.Run{TaskID: taskID, Version: v.Version, Scenario: v.Scenario, BrowserVisible: t.BrowserVisible}, trigger, file)
+}
+
+// startRun は run(ID・状態・作業フォルダは入れる)を記録して実行を始める。
+func (a *App) startRun(run *store.Run, trigger RunTrigger, file string) (*store.Run, error) {
+	s, err := scenario.Parse(run.Scenario)
 	if err != nil {
 		return nil, err
 	}
@@ -79,15 +104,14 @@ func (a *App) StartTask(taskID string, trigger map[string]any, file string) (*st
 			os.RemoveAll(work)
 			return nil, fmt.Errorf("監視フォルダのファイルを受け取れません: %w", err)
 		}
-		trigger["file"], trigger["name"] = "trigger/"+name, name
+		trigger.File, trigger.Name = "trigger/"+name, name
 	}
-	run := &store.Run{ID: store.NewID("r"), TaskID: taskID, Version: v.Version, Scenario: v.Scenario,
-		Trigger: mustJSON(trigger), Status: store.RunRunning, BrowserVisible: t.BrowserVisible, WorkDir: work}
+	run.ID, run.Trigger, run.Status, run.WorkDir = store.NewID("r"), mustJSON(trigger), store.RunRunning, work
 	if err := a.DB.CreateRun(run); err != nil {
 		os.RemoveAll(work)
 		return nil, err
 	}
-	a.launch(run, s, engine.NewState(s, map[string]any{scenario.TriggerVar: trigger}), nil)
+	a.launch(run, s, engine.NewState(s, trigger.vars()), nil)
 	return run, nil
 }
 
@@ -113,70 +137,57 @@ func copyFile(src, dst string) error {
 
 // startOneShot はタスクにしないシナリオを 1 回実行する(コーディネーターが頼んだもの)。終わったらコーディネーターに伝える。
 func (a *App) startOneShot(raw json.RawMessage, purpose string) (*store.Run, error) {
-	return a.startScenario(raw, map[string]any{"type": triggerOneShot, "purpose": purpose})
+	return a.startRun(&store.Run{Scenario: raw}, RunTrigger{Type: TriggerOneShot, Purpose: purpose}, "")
 }
-
-// triggerOneShot は、コーディネーターが頼んだ単発実行の印。
-const triggerOneShot = "oneshot"
 
 // RunScenario は、利用者が渡したシナリオを 1 回実行し、終わるまで待つ(CLI の run)。
 func (a *App) RunScenario(ctx context.Context, raw json.RawMessage) (*store.Run, error) {
 	if _, rep := a.Check(raw, nil); !rep.OK() {
 		return nil, &ProblemsError{rep}
 	}
-	run, err := a.startScenario(raw, map[string]any{"type": "manual"})
-	if err != nil {
-		return nil, err
-	}
-	done := make(chan struct{}, 1)
+	changed := make(chan struct{}, 1)
+	var id atomic.Value
 	unsub := a.Bus.Subscribe(func(topic string, data any) {
-		if topic == TopicRuns && data == run.ID {
+		if topic == TopicRuns && data == id.Load() {
 			select {
-			case done <- struct{}{}:
+			case changed <- struct{}{}:
 			default:
 			}
 		}
 	})
 	defer unsub()
+	run, err := a.startRun(&store.Run{Scenario: raw}, RunTrigger{Type: TriggerManual}, "")
+	if err != nil {
+		return nil, err
+	}
+	id.Store(run.ID)
 	for {
 		r, err := a.DB.Run(run.ID)
 		if err != nil {
 			return nil, err
 		}
-		if r.EndedAt != nil && !a.activeRunningOf(run.ID) {
+		if r.EndedAt != nil && a.activeFor(run.ID, false) == nil {
 			return r, nil
 		}
 		select {
 		case <-ctx.Done():
 			_ = a.Cancel(run.ID)
 			return r, ctx.Err()
-		case <-done:
-		case <-time.After(time.Second):
+		case <-changed:
 		}
 	}
 }
 
-func (a *App) activeRunningOf(id string) bool {
-	ar := a.activeOf(id)
-	return ar != nil && ar.running()
-}
-
-func (a *App) startScenario(raw json.RawMessage, trigger map[string]any) (*store.Run, error) {
-	s, err := scenario.Parse(raw)
-	if err != nil {
-		return nil, err
+// activeFor はこのプロセスが持っている実行を返す。create なら、なければ作る。
+func (a *App) activeFor(runID string, create bool) *activeRun {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	ar := a.active[runID]
+	if ar == nil && create {
+		ar = &activeRun{}
+		a.active[runID] = ar
 	}
-	work, err := os.MkdirTemp("", "andy-run-")
-	if err != nil {
-		return nil, err
-	}
-	run := &store.Run{ID: store.NewID("r"), Scenario: raw, Trigger: mustJSON(trigger), Status: store.RunRunning, WorkDir: work}
-	if err := a.DB.CreateRun(run); err != nil {
-		os.RemoveAll(work)
-		return nil, err
-	}
-	a.launch(run, s, engine.NewState(s, map[string]any{scenario.TriggerVar: trigger}), nil)
-	return run, nil
+	return ar
 }
 
 // launch は実行を始める(再開も)。env が nil なら新しく作る。
@@ -185,13 +196,7 @@ func (a *App) launch(run *store.Run, s *scenario.Scenario, state *engine.State, 
 		env = &engine.Env{RunID: run.ID, TaskID: run.TaskID, WorkDir: run.WorkDir, BrowserVisible: run.BrowserVisible, Services: services{a}}
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
-	a.mu.Lock()
-	ar := a.active[run.ID]
-	if ar == nil {
-		ar = &activeRun{}
-		a.active[run.ID] = ar
-	}
-	a.mu.Unlock()
+	ar := a.activeFor(run.ID, true)
 	ar.mu.Lock()
 	ar.env, ar.cancel = env, cancel
 	if ar.timer != nil {
@@ -229,10 +234,7 @@ func (a *App) finish(ar *activeRun, run *store.Run, out engine.Outcome) {
 		w := out.WaitUntil
 		run.WaitUntil = &w
 	}
-	if out.Status == engine.Failed && run.TaskID == "" {
-		run.Decision = failureReported
-	}
-	if err := a.DB.FinishRun(run); err != nil {
+	if err := a.DB.UpdateRun(run); err != nil {
 		a.log.Error("実行の結果を保存できません", "run", run.ID, "err", err)
 	}
 	switch out.Status {
@@ -247,8 +249,8 @@ func (a *App) finish(ar *activeRun, run *store.Run, out engine.Outcome) {
 			a.goBackground(func(ctx context.Context) { a.investigate(ctx, run.ID) })
 		}
 	}
-	var trig struct{ Type string }
-	if json.Unmarshal(run.Trigger, &trig); trig.Type == triggerOneShot {
+	var trig RunTrigger
+	if json.Unmarshal(run.Trigger, &trig); trig.Type == TriggerOneShot {
 		a.reportOneShot(run, out)
 	}
 }
@@ -271,13 +273,7 @@ func (a *App) release(runID string, done bool) {
 
 // wakeAt は待機している実行を、時刻になったら再開する。
 func (a *App) wakeAt(runID string, at time.Time) {
-	a.mu.Lock()
-	ar := a.active[runID]
-	if ar == nil {
-		ar = &activeRun{}
-		a.active[runID] = ar
-	}
-	a.mu.Unlock()
+	ar := a.activeFor(runID, true)
 	ar.mu.Lock()
 	defer ar.mu.Unlock()
 	if ar.timer != nil {
@@ -295,9 +291,7 @@ func (a *App) Resume(runID string) error {
 	if a.ctx.Err() != nil {
 		return errors.New("終了しています")
 	}
-	a.mu.Lock()
-	ar := a.active[runID]
-	a.mu.Unlock()
+	ar := a.activeFor(runID, false)
 	if ar != nil && ar.running() {
 		return errors.New("この実行は動いています")
 	}
@@ -305,13 +299,7 @@ func (a *App) Resume(runID string) error {
 	if err != nil {
 		return err
 	}
-	switch run.Status {
-	case store.RunRunning, store.RunWaiting:
-	case store.RunFailed:
-		if run.Decision != "" && run.Decision != FailureFix {
-			return errors.New("この実行は終わっています")
-		}
-	default:
+	if run.EndedAt != nil {
 		return errors.New("この実行は終わっています")
 	}
 	raw := run.Scenario
@@ -332,18 +320,15 @@ func (a *App) Resume(runID string) error {
 	}
 	var state engine.State
 	if err := json.Unmarshal(run.State, &state); err != nil || len(state.Frames) == 0 {
-		var trig map[string]any
+		var trig RunTrigger
 		_ = json.Unmarshal(run.Trigger, &trig)
-		state = *engine.NewState(s, map[string]any{scenario.TriggerVar: trig})
+		state = *engine.NewState(s, trig.vars())
 	}
 	if err := os.MkdirAll(run.WorkDir, 0o700); err != nil {
 		return err
 	}
 	run.Scenario, run.Status, run.Error, run.ErrorStep, run.WaitUntil, run.Decision = raw, store.RunRunning, "", "", nil, ""
-	if err := a.DB.FinishRun(run); err != nil {
-		return err
-	}
-	if err := a.DB.SetDecision(run.ID, ""); err != nil {
+	if err := a.DB.UpdateRun(run); err != nil {
 		return err
 	}
 	var env *engine.Env
@@ -356,10 +341,7 @@ func (a *App) Resume(runID string) error {
 
 // Cancel は実行を中止する。
 func (a *App) Cancel(runID string) error {
-	a.mu.Lock()
-	ar := a.active[runID]
-	a.mu.Unlock()
-	if ar != nil && ar.running() {
+	if ar := a.activeFor(runID, false); ar != nil && ar.running() {
 		ar.stop(false)
 		return nil
 	}
@@ -375,26 +357,17 @@ func (a *App) Cancel(runID string) error {
 
 // endStopped は止まっている(待機中か失敗した)実行を終わらせる。
 func (a *App) endStopped(run *store.Run, status, decision string) error {
-	if ar := a.activeOf(run.ID); ar != nil {
+	if ar := a.activeFor(run.ID, false); ar != nil {
 		ar.stop(false)
 	}
 	run.Status, run.Decision = status, decision
-	if err := a.DB.SetDecision(run.ID, decision); err != nil {
-		return err
-	}
-	if err := a.DB.FinishRun(run); err != nil {
+	if err := a.DB.UpdateRun(run); err != nil {
 		return err
 	}
 	a.release(run.ID, true)
 	a.Bus.Publish(TopicRuns, run.ID)
 	a.Bus.Publish(TopicChat, nil)
 	return nil
-}
-
-func (a *App) activeOf(runID string) *activeRun {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.active[runID]
 }
 
 // DecideFailure は失敗カードのボタンを押したときの処理。
@@ -408,7 +381,8 @@ func (a *App) DecideFailure(runID, decision string) error {
 	}
 	switch decision {
 	case FailureFix:
-		if err := a.DB.SetDecision(runID, FailureFix); err != nil {
+		run.Decision = FailureFix
+		if err := a.DB.UpdateRun(run); err != nil {
 			return err
 		}
 		a.Bus.Publish(TopicChat, nil)
@@ -466,7 +440,7 @@ func (a *App) recoverRuns() error {
 		if err := a.Resume(r.ID); err != nil {
 			a.log.Error("前回の実行を再開できません", "run", r.ID, "err", err)
 			r.Status, r.Error = store.RunFailed, "前回の実行を再開できません: "+err.Error()
-			_ = a.DB.FinishRun(r)
+			_ = a.DB.UpdateRun(r)
 		}
 	}
 	waiting, err := a.DB.RunsByStatus(store.RunWaiting)
@@ -530,8 +504,11 @@ func (a *App) Runs(taskID string, limit int) ([]*store.Run, error) {
 // RunView は実行の詳細。
 type RunView struct {
 	*store.Run
-	TaskTitle string        `json:"taskTitle,omitempty"`
-	Events    []store.Event `json:"events"`
+	TaskTitle        string        `json:"taskTitle,omitempty"`
+	Events           []store.Event `json:"events"`
+	CanResume        bool          `json:"canResume"`
+	CanCancel        bool          `json:"canCancel"`
+	AwaitingDecision bool          `json:"awaitingDecision"` // 失敗カードで対応を選ぶのを待っている
 }
 
 func (a *App) RunView(id string) (*RunView, error) {
@@ -539,7 +516,8 @@ func (a *App) RunView(id string) (*RunView, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &RunView{Run: r}
+	v := &RunView{Run: r, CanCancel: r.EndedAt == nil, AwaitingDecision: r.Status == store.RunFailed && r.EndedAt == nil && r.Decision == ""}
+	v.CanResume = v.CanCancel && r.Status != store.RunRunning
 	if t, err := a.DB.Task(r.TaskID); err == nil {
 		v.TaskTitle = t.Title
 	}

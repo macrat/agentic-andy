@@ -29,7 +29,7 @@ export type Run = {
 export type RunStatus = "running" | "waiting" | "succeeded" | "failed" | "canceled";
 export type Investigation = { cause: string; confidence: string; fix: string };
 export type RunEvent = { seq: number; at: string; step: string; kind: string; message: string; data?: unknown };
-export type RunView = Run & { taskTitle?: string; events: RunEvent[] };
+export type RunView = Run & { taskTitle?: string; events: RunEvent[]; canResume: boolean; canCancel: boolean; awaitingDecision: boolean };
 export type TaskView = Task & {
   active?: Version; pending?: Version; approval?: string; nextRun?: string; lastRun?: Run;
   running: number; waiting: string[];
@@ -149,4 +149,15 @@ export function errorText(e: unknown): string {
   if (e instanceof Error) return e.message;
   if (typeof e === "object" && e && "message" in e) return String((e as { message: unknown }).message);
   return String(e);
+}
+
+// useAction はボタンの操作を 1 つずつ走らせ、失敗を error に出す。act は成功したかを返す。
+export function useAction(): [string | undefined, boolean, (fn: () => Promise<unknown>) => Promise<boolean>] {
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  return [error, busy, (fn) => {
+    setBusy(true);
+    setError(undefined);
+    return fn().then(() => true, (e) => { setError(errorText(e)); return false; }).finally(() => setBusy(false));
+  }];
 }

@@ -121,7 +121,7 @@ func (s *Service) DeleteTask(id string) error {
 }
 
 func (s *Service) RunTask(id string) (*store.Run, error) {
-	return s.a.StartTask(id, map[string]any{"type": "manual"}, "")
+	return s.a.StartTask(id, app.RunTrigger{Type: app.TriggerManual}, "")
 }
 
 // ExportTask はタスクをファイルに書き出す。選ぶのをやめたら false。

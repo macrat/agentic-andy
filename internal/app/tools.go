@@ -173,7 +173,7 @@ func (a *App) tools(r role) []*agent.Tool {
 				if err != nil {
 					return "", err
 				}
-				run, err := a.StartTask(args.ID, map[string]any{"type": "manual"}, "")
+				run, err := a.StartTask(args.ID, RunTrigger{Type: TriggerManual}, "")
 				if err != nil {
 					return "", err
 				}

@@ -72,7 +72,7 @@ func waitRun(t *testing.T, a *App, id string, statuses ...string) *store.Run {
 			t.Fatal(err)
 		}
 		for _, s := range statuses {
-			if r.Status == s && !a.activeRunningOf(id) {
+			if r.Status == s && !(a.activeFor(id, false) != nil && a.activeFor(id, false).running()) {
 				return r
 			}
 		}
@@ -108,7 +108,7 @@ func TestApprovalOfAIChanges(t *testing.T) {
 	if res.Approval == "" || res.Task.ActiveVersion != 0 {
 		t.Fatal("AI が登録したタスクは承認を待つ")
 	}
-	if _, err := a.StartTask(res.Task.ID, map[string]any{}, ""); err == nil {
+	if _, err := a.StartTask(res.Task.ID, RunTrigger{}, ""); err == nil {
 		t.Fatal("承認前のタスクを実行できてしまう")
 	}
 	if err := a.Decide(res.Approval, DecisionApprove); err != nil {
@@ -162,7 +162,7 @@ func TestRunTaskAndCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, err := a.StartTask(res.Task.ID, map[string]any{"type": "manual"}, "")
+	run, err := a.StartTask(res.Task.ID, RunTrigger{Type: TriggerManual}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestFailureInvestigationFixAndResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, _ := a.StartTask(res.Task.ID, map[string]any{"type": "manual"}, "")
+	run, _ := a.StartTask(res.Task.ID, RunTrigger{Type: TriggerManual}, "")
 	waitRun(t, a, run.ID, store.RunFailed)
 	waitFor(t, "失敗カードが出ない", func() bool {
 		msgs, _ := a.DB.Chat(0, 10)
@@ -287,7 +287,7 @@ func TestWaitSurvivesRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, _ := a.StartTask(res.Task.ID, map[string]any{"type": "manual"}, "")
+	run, _ := a.StartTask(res.Task.ID, RunTrigger{Type: TriggerManual}, "")
 	waitRun(t, a, run.ID, store.RunWaiting)
 	a.Close()
 	a = e.open()

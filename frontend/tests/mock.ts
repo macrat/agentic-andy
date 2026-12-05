@@ -51,7 +51,11 @@ export function installMock(initial: { setupNeeded?: boolean } = {}) {
   post({ role: "coordinator", text: "https://example.com で使う「token」を入力してください。", cardKind: "secret", cardRef: "s1" });
   post({ role: "coordinator", text: "タスク「応募の送信」の実行が失敗しました。", cardKind: "failure", cardRef: "r1" });
 
-  const runView = (id: string) => ({ ...s.runs.find((r: Any) => r.id === id), taskTitle: "応募の送信" });
+  const runView = (id: string) => {
+    const r = s.runs.find((r: Any) => r.id === id);
+    const open = !r.endedAt && !["skip", "disable"].includes(r.decision);
+    return { ...r, taskTitle: "応募の送信", canCancel: open, canResume: open && r.status !== "running", awaitingDecision: open && r.status === "failed" && !r.decision };
+  };
   const andy: Record<string, (...a: Any[]) => unknown> = {
     State: () => ({ setupNeeded: s.settings.coordinator === "", paused: s.settings.paused, thinking: s.thinking }),
     Settings: () => ({ ...s.settings, keys: s.keys, providers: ["openai", "anthropic", "google", "openai-compatible", "typesafe"] }),

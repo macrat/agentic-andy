@@ -63,7 +63,7 @@ func TestRunsAndEvents(t *testing.T) {
 		t.Fatalf("回数 %d", n)
 	}
 	r.Status, r.ErrorStep, r.Error = RunFailed, "s", "boom"
-	if err := d.FinishRun(r); err != nil {
+	if err := d.UpdateRun(r); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := d.Run("r1")
@@ -72,7 +72,7 @@ func TestRunsAndEvents(t *testing.T) {
 	}
 	r.Decision = "skip"
 	r.Status = RunCanceled
-	d.FinishRun(r)
+	d.UpdateRun(r)
 	if n, _ := d.DeleteRunsBefore(time.Now().Add(time.Second)); n != 1 {
 		t.Fatalf("消した数 %d", n)
 	}
