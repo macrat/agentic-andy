@@ -105,6 +105,9 @@ func launch(ctx context.Context, env *op.Env) (*session, error) {
 	if set.Executable != "" {
 		opts = append(opts, chromedp.ExecPath(set.Executable))
 	}
+	if v := utf8Locale(); v != "" {
+		opts = append(opts, chromedp.Env(v))
+	}
 	if os.Geteuid() == 0 {
 		// Chrome は root ではサンドボックスを使えず、外さないと起動しない。
 		opts = append(opts, chromedp.NoSandbox)
