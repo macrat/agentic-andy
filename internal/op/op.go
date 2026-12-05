@@ -387,6 +387,31 @@ func Session[T io.Closer](ctx context.Context, env *Env, key string, open func(c
 	return s.value.(T), nil
 }
 
+// ErrLoginRequired は、ブラウザのセッションが切れてログインのページが出ていること。
+// 実行器はシナリオの login の関数でログインし直し、操作をやり直す。
+var ErrLoginRequired = errors.New("ログインのページが出ています。セッションが切れたようです")
+
+// Login は、操作に伝える、ログインのページの見分け方。
+type Login struct {
+	// When はログインのページにだけある要素の CSS セレクタ。
+	When string
+	// Active なら、ログインし直している最中。ログインのページが出ていても ErrLoginRequired にしない。
+	Active bool
+}
+
+type loginKey struct{}
+
+// WithLogin は、ログインのページの見分け方を操作に伝える。
+func WithLogin(ctx context.Context, l Login) context.Context {
+	return context.WithValue(ctx, loginKey{}, l)
+}
+
+// LoginOf は WithLogin で伝えた見分け方を返す。伝えていなければ ok が false。
+func LoginOf(ctx context.Context) (l Login, ok bool) {
+	l, ok = ctx.Value(loginKey{}).(Login)
+	return l, ok
+}
+
 // Inspector は、実行が失敗したときに、調べる材料として今の状態を文章で書き出せるもの。Session で作るものが持つ。
 type Inspector interface {
 	Inspect(ctx context.Context) (string, error)

@@ -145,6 +145,11 @@ func Schema(catalog *op.Catalog) map[string]any {
 		"origins": obj{"type": "array", "items": obj{"type": "string", "format": "uri"},
 			"description": "ブラウザで開けるオリジン(例: https://example.com)。ブラウザ操作を使うなら必須"},
 		"functions": describe(names(strict(procedure, "steps")), "関数。外の名前は見えず、引数で受け取る。再帰はできない"),
+		"login": describe(strict(obj{
+			"when": obj{"type": "string", "minLength": 1, "description": "ログインのページにだけある要素の CSS セレクタ(例: パスワードの欄)"},
+			"call": describe(obj{"type": "string", "pattern": "^" + expr.NamePattern + "$"}, "ログインする関数の名前。引数を取らない。シナリオのほかの場所からは呼ばない"),
+		}, "when", "call"), "ブラウザのセッションが切れたときにログインだけやり直す方法。ブラウザ操作の前後にログインのページが出ていたら、call の関数でログインし、元のページに戻って操作をやり直す。"+
+			"書いたときは、最初のログインも call の関数に任せ、steps ではログインせずに目当てのページを開く"),
 	}
 	for k, v := range procedure {
 		scenario[k] = v

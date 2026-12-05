@@ -3,6 +3,10 @@
     "origins": [
       "https://example.com"
     ],
+    "login": {
+      "when": "#password",
+      "call": "login"
+    },
     "params": {
       "keyword": {
         "type": "string"
@@ -221,10 +225,6 @@
       }
     },
     "steps": [
-      {
-        "id": "login",
-        "call": "login"
-      },
       {
         "id": "search",
         "op": "browser.open",

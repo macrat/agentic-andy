@@ -13,7 +13,7 @@ import (
 // 出どころは `param:引数`・`secret:名前`・`操作名:ステップ`・`watch:見張るフォルダ`・`file:作業フォルダのパス` で表す。
 // 作業フォルダのファイルの中身を渡す引数(op.Arg.Reads)は、書いたままのパスなら `file:パス`、式なら `file:*` を足す。
 type Flow struct {
-	// Step は操作のステップ。関数の中なら `呼んだステップ.関数の中のステップ`。
+	// Step は操作のステップ。関数の中なら `呼んだステップ.関数の中のステップ`、ログインし直す関数の中なら `login.ステップ`。
 	Step string `json:"step"`
 	// Path はシナリオの中の操作のステップの位置。
 	Path string   `json:"path"`
@@ -164,6 +164,11 @@ func Flows(s *Scenario, origins map[string]string) []Flow {
 		e[name] = sources{src: true}
 	}
 	walk(s.Steps, e, sources{}, "")
+	if s.Login != nil {
+		if f, ok := s.Functions[s.Login.Call]; ok {
+			walk(f.Steps, env{}, sources{}, "login.")
+		}
+	}
 	flows := make([]Flow, len(order))
 	for i, key := range order {
 		flows[i] = *found[key]

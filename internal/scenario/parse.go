@@ -158,6 +158,13 @@ func (p *parser) scenario(v any) *Scenario {
 			s.Origins = append(s.Origins, p.origin(item, diag.Pointer(o.at("origins"), i)))
 		}
 	}
+	if lo := o.child("login", false); lo != nil {
+		s.Login = &Login{When: lo.str("when", true), Call: lo.name("call", true)}
+		if _, ok := lo.m["when"]; ok && s.Login.When == "" {
+			p.errs.Add(lo.at("when"), "空にはできない")
+		}
+		lo.done()
+	}
 	p.procedure(o, &s.Procedure)
 	if v, ok := o.get("functions", false); ok {
 		fo := p.object(v, o.at("functions"))

@@ -1,6 +1,8 @@
 // Package browser は OS に入っているブラウザ(Chrome、なければ Edge)を操作する。
 // 開けるのはシナリオの origins の中だけで、外へのページ遷移はポップアップのものも含めて送る前に止める。
 // 開いている URL と Cookie を実行ごとに保存し、再開時はそこから開き直す。
+// シナリオに login を書いたときは、操作の前後にログインのページが出ていたら op.ErrLoginRequired を返し、
+// 実行器がログインし直したあとは、セッションが切れたときのページを開き直してから操作をやり直す。
 // クリックと入力の前には、要素がただ 1 つに決まり、見えていて、有効で、(クリックなら)動いておらずほかの要素に覆われていないことを待つ。
 package browser
 
@@ -95,7 +97,8 @@ func open(ctx context.Context, c *op.Call) (any, error) {
 			}
 			u = base.ResolveReference(u)
 		}
-		return s.navigate(ctx, u.String())
+		s.next = u.String()
+		return s.navigate(ctx, s.next)
 	})
 }
 

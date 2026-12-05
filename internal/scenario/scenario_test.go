@@ -84,6 +84,10 @@ func TestLoadErrors(t *testing.T) {
 		{"origins", `{"steps":[{"id":"s","op":"browser.open","args":{"url":"https://a.example"}}]}`, "/steps/0/op", "origins が要る", false},
 		{"outside origin", `{"origins":["https://a.example"],"steps":[{"id":"s","op":"browser.open","args":{"url":"https://b.example/x"}}]}`, "/steps/0/args/url", "origins の外", false},
 		{"bad origin", `{"origins":["file:///x"],"steps":[]}`, "/origins/0", "http か https", false},
+		{"login function missing", `{"login":{"when":"#pw","call":"f"},"steps":[]}`, "/login/call", "関数 f がありません", false},
+		{"login function params", `{"login":{"when":"#pw","call":"f"},"functions":{"f":{"params":{"x":{}},"steps":[]}},"steps":[]}`, "/login/call", "引数を取れない", false},
+		{"login function called", `{"login":{"when":"#pw","call":"f"},"functions":{"f":{"steps":[]}},"steps":[{"id":"s","call":"f"}]}`, "/steps/0/call", "自動で呼ぶ", false},
+		{"login when empty", `{"login":{"when":"","call":"f"},"functions":{"f":{"steps":[]}},"steps":[]}`, "/login/when", "空", true},
 		{"browser in parallel", `{"origins":["https://a.example"],"functions":{"f":{"steps":[{"id":"s","op":"browser.read","args":{"selector":"a"}}]}},"steps":[{"id":"s","foreach":[1],"as":"x","concurrency":2,"steps":[{"id":"c","call":"f"}]}]}`, "/steps/0/concurrency", "ブラウザを使えない", false},
 	}
 	for _, tt := range tests {
@@ -213,6 +217,31 @@ func TestFlows(t *testing.T) {
 		{Step: "c.post", Path: "/functions/send/steps/0", To: "mcp:chat/post", From: []string{"browser.read:title", "param:to"}},
 	}
 	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Flows =\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+// ログインし直す関数の操作も承認画面に出し、読むためのものなら試しでも動かす。
+func TestFlowsShowLogin(t *testing.T) {
+	t.Parallel()
+	s, err := scenario.Load([]byte(`{
+		"origins": ["https://a.example"],
+		"login": {"when": "#pw", "call": "login"},
+		"functions": {"login": {"steps": [
+			{"id": "open", "op": "browser.open", "args": {"url": "https://a.example/login"}},
+			{"id": "submit", "op": "browser.click", "args": {"selector": "b", "navigate": true, "fill": [{"selector": "#pw", "value": {"$secret": "pw"}}]}}
+		]}},
+		"steps": [{"id": "page", "op": "browser.open", "args": {"url": "https://a.example/"}}]
+	}`), ops.Catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []scenario.Flow{
+		{Step: "page", Path: "/steps/0", To: "browser.open:https://a.example/", From: []string{}, Trial: true},
+		{Step: "login.open", Path: "/functions/login/steps/0", To: "browser.open:https://a.example/login", From: []string{}, Trial: true},
+		{Step: "login.submit", Path: "/functions/login/steps/1", To: "browser.click", From: []string{"secret:pw"}, Trial: true},
+	}
+	if got := scenario.Flows(s, nil); !reflect.DeepEqual(got, want) {
 		t.Errorf("Flows =\n%+v\nwant\n%+v", got, want)
 	}
 }
