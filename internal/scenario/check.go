@@ -697,9 +697,6 @@ type OpCheck struct {
 	outSources []string
 }
 
-// Step は手順の id。
-func (o *OpCheck) Step() string { return o.step.ID }
-
 // Lit は args に固定で書いた値。なければ nil。
 func (o *OpCheck) Lit(name string) any { return o.step.Args[name] }
 
