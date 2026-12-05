@@ -189,19 +189,6 @@ test("実行が残したアーティファクトを、実行とタスクから�
     .toBeVisible();
 });
 
-test("タスクに渡すファイルを置く", async ({ page }) => {
-  const state = await mockApi(page);
-  await page.goto("/#/tasks/daily-report");
-  await page.getByLabel("タスクに渡すファイル").setInputFiles({
-    name: "テンプレート.txt",
-    mimeType: "text/plain",
-    buffer: Buffer.from("こんにちは"),
-  });
-  await expect(page.getByRole("link", { name: "テンプレート.txt", exact: true }))
-    .toBeVisible();
-  expect(state.artifacts[0]).toMatchObject({ task: "daily-report", size: 15 });
-});
-
 test("残す日数を、既定値から変える", async ({ page }) => {
   const state = await mockApi(page);
   await page.goto("/#/settings");

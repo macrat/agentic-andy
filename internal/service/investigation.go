@@ -67,22 +67,6 @@ func (s *Service) Investigation(ctx context.Context, run string) (Investigation,
 	return investigation(v)
 }
 
-// Reinvestigate は、終わった調査を、失敗したときに集めた材料で調べ直す。
-func (s *Service) Reinvestigate(ctx context.Context, run string) error {
-	if !s.investigations.enabled() {
-		return fmt.Errorf("調査を使えません: %w", ErrConflict)
-	}
-	err := s.store.RetryInvestigation(ctx, run)
-	if errors.Is(err, store.ErrState) {
-		return fmt.Errorf("実行 %s は調べている最中です: %w", run, ErrConflict)
-	}
-	if err != nil {
-		return fmt.Errorf("実行 %s の調査が%w", run, err)
-	}
-	s.investigate(run)
-	return nil
-}
-
 // ApplyFix は、調査が出した直したタスクを、そのタスクの下書きとして置き、タスクの名前と下書きを返す。登録には承認が要る。
 func (s *Service) ApplyFix(ctx context.Context, run string) (string, *Revision, error) {
 	v, err := s.Investigation(ctx, run)

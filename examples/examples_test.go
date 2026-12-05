@@ -341,6 +341,36 @@ func (w *world) put(name, artifact string, data []byte) {
 	}
 }
 
+// openStore は、サービスと同じデータを直接開く。共有する値は外から触る API がないので、テストの準備と確かめに使う。
+func (w *world) openStore() *store.Store {
+	w.t.Helper()
+	st, err := store.Open(filepath.Join(w.dir, "andy.db"))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.t.Cleanup(func() { st.Close() })
+	return st
+}
+
+// setValue は共有する値を置く。
+func (w *world) setValue(name, key string, value any) {
+	w.t.Helper()
+	raw, _ := json.Marshal(value)
+	if err := w.openStore().SetValue(context.Background(), name, key, raw); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// values は共有する値の置き場 name の中身。
+func (w *world) values(name string) []store.Entry {
+	w.t.Helper()
+	list, err := w.openStore().Values(context.Background(), name)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return list
+}
+
 // readJSON は、タスク name のいちばん新しい artifact のアーティファクトを JSON として v に読む。
 func (w *world) readJSON(name, artifact string, v any) {
 	w.t.Helper()
@@ -469,9 +499,7 @@ func TestApplyListings(t *testing.T) {
 	w := newWorld(t, nil)
 	const name = "apply-listings"
 	w.put(name, "template.txt", []byte("貴社の求人に応募します"))
-	if err := w.svc.SetValue(context.Background(), "applied-listings", "A-101", "前回の応募"); err != nil {
-		t.Fatal(err)
-	}
+	w.setValue("applied-listings", "A-101", "前回の応募")
 	out := w.must(name, map[string]any{"keyword": "", "limit": 2})
 	equal(t, "output", out, map[string]any{"i": 4, "sent": 2, "errors": []any{}})
 	w.mu.Lock()
@@ -483,7 +511,7 @@ func TestApplyListings(t *testing.T) {
 		if !strings.Contains(message, "貴社の求人に応募します") || !strings.Contains(message, "勤務形態: フルリモート可") {
 			t.Errorf("%s: message = %q", id, message)
 		}
-		if sent, _ := w.svc.Values(context.Background(), "applied-listings"); !slices.ContainsFunc(sent, func(v service.Value) bool {
+		if sent := w.values("applied-listings"); !slices.ContainsFunc(sent, func(v store.Entry) bool {
 			return v.Key == id && string(v.Value) == strconv.Quote(message)
 		}) {
 			t.Errorf("applied-listings に %s の応募文がありません: %v", id, sent)
@@ -508,7 +536,7 @@ func TestApplyListingsTrial(t *testing.T) {
 	if len(w.applications) != 0 {
 		t.Errorf("applied = %v", w.applications)
 	}
-	if sent, _ := w.svc.Values(context.Background(), "applied-listings"); len(sent) != 0 {
+	if sent := w.values("applied-listings"); len(sent) != 0 {
 		t.Errorf("applied-listings = %v", sent)
 	}
 }

@@ -158,17 +158,6 @@ export async function mockApi(
         }\n\n`,
       });
     }
-    if ((m = key.match(/^PUT \/tasks\/([^/]+)\/artifacts\/(.+)$/))) {
-      const artifact: Artifact = {
-        run: "upload-1",
-        task: m[1],
-        name: decodeURIComponent(m[2]),
-        size: atob(body.content).length,
-        createdAt: "2026-12-04T01:00:00Z",
-      };
-      state.artifacts.unshift(artifact);
-      return json(artifact);
-    }
     if (key === "GET /artifacts") {
       const task = new URL(request.url()).searchParams.get("task");
       return json(state.artifacts.filter((a) => a.task === task));

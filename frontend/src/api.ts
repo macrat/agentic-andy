@@ -156,3 +156,12 @@ export async function api<T>(
 /** 画面に出す JSON。 */
 export const pretty = (value: unknown) =>
   value === undefined ? "" : JSON.stringify(value, null, 2);
+
+/** ファイルを Base64 にする(data: URL の後ろ半分)。 */
+export const base64 = (file: File) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve((reader.result as string).split(",")[1]);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });

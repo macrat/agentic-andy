@@ -143,7 +143,7 @@ func (s *Service) sweepArtifacts(ctx context.Context, days int) error {
 	}
 	var errs []error
 	for _, a := range expired {
-		if err := s.DeleteArtifact(ctx, a.Run, a.Name); err != nil && !errors.Is(err, ErrNotFound) {
+		if err := s.deleteArtifact(ctx, a.Run, a.Name); err != nil && !errors.Is(err, ErrNotFound) {
 			errs = append(errs, err)
 		}
 	}

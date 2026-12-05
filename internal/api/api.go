@@ -7,7 +7,6 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,7 +51,6 @@ func New(s *service.Service, c *coordinator.Coordinator, log *slog.Logger) http.
 			}
 		})
 	}
-	route("GET /api/schema", func(w http.ResponseWriter, r *http.Request) error { return ok(w, s.Schema(), nil) })
 	route("GET /api/tasks", func(w http.ResponseWriter, r *http.Request) error {
 		v, err := s.Tasks(r.Context())
 		return ok(w, v, err)
@@ -147,48 +145,7 @@ func New(s *service.Service, c *coordinator.Coordinator, log *slog.Logger) http.
 		v, err := s.Artifacts(r.Context(), service.ArtifactFilter{Run: q.Get("run"), Task: q.Get("task")})
 		return ok(w, v, err)
 	})
-	route("PUT /api/tasks/{name}/artifacts/{artifact}", func(w http.ResponseWriter, r *http.Request) error {
-		var body struct {
-			// Content はファイルの中身の Base64。
-			Content []byte `json:"content"`
-		}
-		if err := read(r, &body); err != nil {
-			return err
-		}
-		v, err := s.PutArtifact(r.Context(), r.PathValue("name"), r.PathValue("artifact"), bytes.NewReader(body.Content))
-		return ok(w, v, err)
-	})
 	route("GET /api/runs/{id}/artifacts/{name}", h.artifact)
-	route("GET /api/kv", func(w http.ResponseWriter, r *http.Request) error {
-		v, err := s.Values(r.Context(), r.URL.Query().Get("store"))
-		return ok(w, v, err)
-	})
-	route("PUT /api/kv/{store}/{key}", func(w http.ResponseWriter, r *http.Request) error {
-		var body struct {
-			Value any `json:"value"`
-		}
-		if err := read(r, &body); err != nil {
-			return err
-		}
-		return noContent(w, s.SetValue(r.Context(), r.PathValue("store"), r.PathValue("key"), body.Value))
-	})
-	route("DELETE /api/kv/{store}/{key}", func(w http.ResponseWriter, r *http.Request) error {
-		return noContent(w, s.DeleteValue(r.Context(), r.PathValue("store"), r.PathValue("key")))
-	})
-	route("DELETE /api/runs/{id}/artifacts/{name}", func(w http.ResponseWriter, r *http.Request) error {
-		return noContent(w, s.DeleteArtifact(r.Context(), r.PathValue("id"), r.PathValue("name")))
-	})
-	route("GET /api/runs/{id}/investigation", func(w http.ResponseWriter, r *http.Request) error {
-		v, err := s.Investigation(r.Context(), r.PathValue("id"))
-		return ok(w, v, err)
-	})
-	route("POST /api/runs/{id}/investigation", func(w http.ResponseWriter, r *http.Request) error {
-		return noContent(w, s.Reinvestigate(r.Context(), r.PathValue("id")))
-	})
-	route("POST /api/runs/{id}/investigation/fix", func(w http.ResponseWriter, r *http.Request) error {
-		_, v, err := s.ApplyFix(r.Context(), r.PathValue("id"))
-		return ok(w, v, err)
-	})
 	route("POST /api/runs/{id}/resume", func(w http.ResponseWriter, r *http.Request) error {
 		return noContent(w, s.Resume(r.Context(), r.PathValue("id")))
 	})

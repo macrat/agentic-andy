@@ -153,8 +153,8 @@ func (s *Service) OpenArtifact(ctx context.Context, run, name string) (*os.File,
 	return f, list[0], err
 }
 
-// DeleteArtifact はアーティファクトを消す。
-func (s *Service) DeleteArtifact(ctx context.Context, run, name string) error {
+// deleteArtifact はアーティファクトを消す。
+func (s *Service) deleteArtifact(ctx context.Context, run, name string) error {
 	if err := s.store.DeleteArtifact(ctx, run, name); err != nil {
 		return fmt.Errorf("アーティファクト %s が%w", name, err)
 	}

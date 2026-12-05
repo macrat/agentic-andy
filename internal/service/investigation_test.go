@@ -137,16 +137,11 @@ func TestFailedRunIsInvestigatedAndFixed(t *testing.T) {
 	}
 }
 
-func TestInvestigationFailureCanBeRetried(t *testing.T) {
+func TestInvestigationFailure(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	var fail atomic.Bool
-	fail.Store(true)
 	f := newFailing(t, func(ctx context.Context, in investigate.Input) (investigate.Report, error) {
-		if fail.Load() {
-			return investigate.Report{}, errors.New("LLM の設定がありません")
-		}
-		return investigate.Report{Cause: "原因", Fix: "動かし直す", Action: investigate.Retry, Proposal: json.RawMessage(fixedTask)}, nil
+		return investigate.Report{}, errors.New("LLM の設定がありません")
 	})
 	id := f.fail()
 	v := f.wait()
@@ -155,15 +150,6 @@ func TestInvestigationFailureCanBeRetried(t *testing.T) {
 	}
 	if _, _, err := f.s.ApplyFix(ctx, id); !errors.Is(err, ErrConflict) {
 		t.Errorf("ApplyFix without proposal: %v", err)
-	}
-	fail.Store(false)
-	if err := f.s.Reinvestigate(ctx, id); err != nil {
-		t.Fatal(err)
-	}
-	v = f.wait()
-	// Retry には直したタスクを付けない
-	if v.State != store.InvestigationDone || v.Action != investigate.Retry || v.Proposal != nil {
-		t.Errorf("retried = %+v", v)
 	}
 }
 
