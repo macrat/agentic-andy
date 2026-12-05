@@ -35,6 +35,16 @@ func strict(properties obj, required ...string) obj {
 	return s
 }
 
+// oneOfRequired は、keys のちょうど 1 つを持つことを s に足す。
+func oneOfRequired(s obj, keys ...string) obj {
+	var cases []any
+	for _, k := range keys {
+		cases = append(cases, obj{"required": []any{k}})
+	}
+	s["oneOf"] = cases
+	return s
+}
+
 func names(value obj) obj {
 	return obj{
 		"type":                 "object",
@@ -140,10 +150,16 @@ func Schema(catalog *op.Catalog) map[string]any {
 		scenario[k] = v
 	}
 	s := describe(strict(obj{
-		"trigger": describe(strict(obj{
+		"trigger": describe(oneOfRequired(strict(obj{
 			"schedule": obj{"type": "string", "description": "起動する日時の cron 式(分 時 日 月 曜日)。`CRON_TZ=Asia/Tokyo ` を前に付けるとその時間帯、なければ PC の時間帯"},
-			"args":     describe(names(ref("Json")), "起動するときにシナリオに渡す引数。シナリオの params と合わせる"),
-		}, "schedule"), "自動で起動するきっかけ。省くと手で起動するときだけ動く"),
+			"watch": describe(strict(obj{
+				"folder":  obj{"type": "string", "minLength": 1, "description": "見張るフォルダの絶対パス"},
+				"pattern": obj{"type": "string", "minLength": 1, "description": "folder からの glob(区切りは /)。** で下の階層まで見る"},
+				"param":   obj{"type": "string", "pattern": "^" + expr.NamePattern + "$", "description": "作業フォルダに写したファイルのパス(folder からと同じ相対パス)を渡す引数。シナリオの params に文字列として書く"},
+			}, "folder", "pattern", "param"), "folder に pattern に合うファイルが置かれるか変わり、書き込みが落ち着いたら、ファイルを作業フォルダに写して 1 ファイルにつき 1 回起動する。"+
+				"見張り始めたとき(承認・有効にしたとき)にあったファイルでは起動しない。止まっている間に置かれたファイルでは、次に動き出したときに起動する"),
+			"args": describe(names(ref("Json")), "起動するときにシナリオに渡す引数。シナリオの params と合わせる"),
+		}), "schedule", "watch"), "自動で起動するきっかけ。schedule と watch のどちらか 1 つを書く。省くと手で起動するときだけ動く"),
 		"scenario": ref("Scenario"),
 	}, "scenario"), "タスク。シナリオと、それを起動するきっかけの組")
 	s["$schema"] = "https://json-schema.org/draft/2020-12/schema"

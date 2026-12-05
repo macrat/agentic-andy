@@ -115,12 +115,23 @@ func TestTrigger(t *testing.T) {
 		{`{"trigger":{"schedule":"0 9 * * *"},"scenario":{"params":{"p":{"type":"string"}},"steps":[]}}`, "/trigger/args", "引数は p"},
 		{`{"trigger":{"schedule":"0 9 * * *","args":{"p":1}},"scenario":{"params":{"p":{"type":"string"}},"steps":[]}}`, "/trigger/args/p", ""},
 		{`{"trigger":{"schedule":"0 9 * * *"}}`, "", "scenario がありません"},
+		{`{"trigger":{},"scenario":{"steps":[]}}`, "/trigger", "どれか 1 つ"},
+		{`{"trigger":{"schedule":"0 9 * * *","watch":{"folder":"/in","pattern":"*","param":"f"}},"scenario":{"params":{"f":{"type":"string"}},"steps":[]}}`, "/trigger", "1 つだけ"},
+		{`{"trigger":{"watch":{"folder":"in","pattern":"*","param":"f"}},"scenario":{"params":{"f":{"type":"string"}},"steps":[]}}`, "/trigger/watch/folder", "絶対パス"},
+		{`{"trigger":{"watch":{"folder":"/in","pattern":"[","param":"f"}},"scenario":{"params":{"f":{"type":"string"}},"steps":[]}}`, "/trigger/watch/pattern", "glob"},
+		{`{"trigger":{"watch":{"folder":"/in","pattern":"*","param":"f"}},"scenario":{"steps":[]}}`, "/trigger/watch/param", "params にありません"},
+		{`{"trigger":{"watch":{"folder":"/in","pattern":"*","param":"f"}},"scenario":{"params":{"f":{"type":"integer"}},"steps":[]}}`, "/trigger/watch/param", "文字列"},
+		{`{"trigger":{"watch":{"folder":"/in","pattern":"*","param":"f"},"args":{"f":"x"}},"scenario":{"params":{"f":{"type":"string"}},"steps":[]}}`, "/trigger/args/f", "書けません"},
+		{`{"trigger":{"watch":{"folder":"/in","pattern":"*","param":"f"}},"scenario":{"params":{"f":{"type":"string"},"g":{}},"steps":[]}}`, "/trigger/args", "引数は"},
 	}
 	for _, tt := range tests {
 		_, err := scenario.LoadTask([]byte(tt.json), ops.Catalog)
 		errs := diag.From(err)
 		if err == nil || errs[0].Path != tt.path || !strings.Contains(errs[0].Message, tt.message) {
 			t.Errorf("%s: %v", tt.json, err)
+		}
+		if tt.path == "/trigger" && llmSchema.Validate(decode(t, tt.json), "") == nil {
+			t.Errorf("%s: JSON Schema accepts", tt.json)
 		}
 	}
 	task, err := scenario.LoadTask([]byte(`{"trigger":{"schedule":"CRON_TZ=UTC 0 9 * * *","args":{"p":"x"}},"scenario":{"params":{"p":{"type":"string"}},"steps":[]}}`), ops.Catalog)
@@ -129,6 +140,30 @@ func TestTrigger(t *testing.T) {
 	}
 	if got := task.Trigger.Next(time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)); !got.Equal(time.Date(2026, 1, 2, 9, 0, 0, 0, time.UTC)) {
 		t.Errorf("Next = %v", got)
+	}
+
+	raw := `{"trigger":{"watch":{"folder":"/in","pattern":"**/*.pdf","param":"f"},"args":{"to":"a@example.com"}},"scenario":{
+		"params":{"f":{"type":"string"},"to":{"type":"string"}},
+		"steps":[
+			{"id":"text","op":"pdf.text","args":{"path":{"$ref":"f"}}},
+			{"id":"post","op":"mcp","args":{"server":"mail","tool":"send","args":{"to":{"$ref":"to"},"text":{"$ref":"text"}}}}
+		]}}`
+	if err := llmSchema.Validate(decode(t, raw), ""); err != nil {
+		t.Errorf("JSON Schema rejects watch: %v", err)
+	}
+	task, err = scenario.LoadTask([]byte(raw), ops.Catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !task.Trigger.Next(time.Now()).IsZero() {
+		t.Error("watch has Next")
+	}
+	want := []scenario.Flow{
+		{Step: "text", Path: "/steps/0", To: "pdf.text", From: []string{"watch:/in"}, Trial: true},
+		{Step: "post", Path: "/steps/1", To: "mcp:mail/send", From: []string{"param:to", "pdf.text:text", "watch:/in"}},
+	}
+	if got := task.Flows(); !reflect.DeepEqual(got, want) {
+		t.Errorf("Flows =\n%+v\nwant\n%+v", got, want)
 	}
 }
 
@@ -170,7 +205,7 @@ func TestFlows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := scenario.Flows(s)
+	got := scenario.Flows(s, nil)
 	want := []scenario.Flow{
 		{Step: "page", Path: "/steps/0", To: "browser.open:https://a.example/", From: []string{}, Trial: true},
 		{Step: "login", Path: "/steps/1", To: "browser.click", From: []string{"secret:pw"}, Trial: true},

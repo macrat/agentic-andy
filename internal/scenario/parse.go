@@ -115,6 +115,25 @@ func (o *object) steps(key string) []Step {
 	return o.p.steps(v, o.at(key))
 }
 
+// oneOf は keys のうち書いてあるただ 1 つのキーを返す。ないか 2 つ以上なら誤りにして空を返す。
+func (o *object) oneOf(keys ...string) string {
+	var found []string
+	for _, k := range keys {
+		if _, ok := o.m[k]; ok {
+			found = append(found, k)
+		}
+	}
+	switch len(found) {
+	case 0:
+		o.p.errs.Add(o.path, "%s のどれか 1 つのキーが要る", strings.Join(keys, "・"))
+		return ""
+	case 1:
+		return found[0]
+	}
+	o.p.errs.Add(o.path, "%s は 1 つだけ書く", strings.Join(found, "・"))
+	return ""
+}
+
 // done は読まなかったキーを誤りにする。
 func (o *object) done() {
 	for _, k := range sortedKeys(o.m) {
@@ -230,23 +249,13 @@ func (p *parser) step(v any, path string) Step {
 	if o == nil {
 		return nil
 	}
-	var found []string
-	for _, k := range kinds {
-		if _, ok := o.m[k]; ok {
-			found = append(found, k)
-		}
-	}
-	if len(found) != 1 {
-		if len(found) == 0 {
-			p.errs.Add(path, "ステップには %s のどれか 1 つのキーが要る", strings.Join(kinds, "・"))
-		} else {
-			p.errs.Add(path, "ステップの種類を決めるキー %s は 1 つだけ書く", strings.Join(found, "・"))
-		}
+	kind := o.oneOf(kinds...)
+	if kind == "" {
 		return nil
 	}
 	b := Base{ID: o.name("id", true), Path: path}
 	var s Step
-	switch found[0] {
+	switch kind {
 	case "op":
 		s = p.opStep(o, b)
 	case "if":

@@ -20,6 +20,7 @@ import {
   PauseToggle,
   RunLink,
   RunResult,
+  TriggerLabel,
 } from "./ui.tsx";
 
 /**
@@ -168,7 +169,7 @@ export function TaskList() {
                     {t.pending && <VscodeBadge>承認待ち</VscodeBadge>}
                   </td>
                   <td>
-                    {t.trigger ? <code>{t.trigger.schedule}</code> : "頼んだとき"}
+                    <TriggerLabel trigger={t.trigger} />
                   </td>
                   <td>{when(t.next)}</td>
                   <td>{t.last && <RunLink run={t.last} />}</td>

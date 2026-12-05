@@ -49,7 +49,7 @@ export const useSettingsSchema = () =>
     queryFn: () => api<Schema>("/settings/schema"),
     staleTime: Infinity,
   });
-/** 定期起動の一時停止。トレイから切り替えたときは useLiveUpdates が読み直す。 */
+/** 自動の起動の一時停止。トレイから切り替えたときは useLiveUpdates が読み直す。 */
 export const useScheduler = () =>
   useQuery({
     queryKey: ["scheduler"],
@@ -70,7 +70,7 @@ export const useSettings = () =>
 
 /**
  * すべての実行の経過を受け、状態が変わった実行と、そのタスクと一覧を読み直す。失敗の調査が終わったら会話を読み直す。
- * 定期起動で始まった実行もここで拾うので、画面は読み直しを待たずに今の状態を出す。
+ * 自動で始まった実行もここで拾うので、画面は読み直しを待たずに今の状態を出す。
  * ステップごとの経過は実行の詳細が自分で受けるので、ここでは読み直さない。
  */
 export function useLiveUpdates() {

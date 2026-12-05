@@ -408,7 +408,7 @@ func (h *handler) runEvents(w http.ResponseWriter, r *http.Request) error {
 }
 
 // allEvents はすべての実行の新しい経過を Server-Sent Events で送る。data は {seq, run, task, event}。
-// 定期起動の一時停止が切り替わったら、event: scheduler で {paused} を送る。
+// 自動の起動の一時停止が切り替わったら、event: scheduler で {paused} を送る。
 // つなぎ直すときは Last-Event-ID から続ける。
 func (h *handler) allEvents(w http.ResponseWriter, r *http.Request) error {
 	from, err := h.s.LastEventSeq(r.Context())

@@ -121,6 +121,13 @@ var migrations = []string{
 		name TEXT PRIMARY KEY,
 		value INTEGER NOT NULL
 	);`,
+	`CREATE TABLE watched_files (
+		task TEXT NOT NULL,
+		path TEXT NOT NULL,
+		size INTEGER NOT NULL,
+		modified INTEGER NOT NULL,
+		PRIMARY KEY (task, path)
+	);`,
 }
 
 // Open は path の SQLite ファイルを開き、スキーマを最新にする。
@@ -269,16 +276,21 @@ func (s *Store) Documents(ctx context.Context, t Table) ([]Document, error) {
 	return out, rows.Err()
 }
 
-// DeleteDocument は名前のタスクを消す。
+// DeleteDocument は名前のタスクを消す。承認済みのタスクなら、見張るファイルの記録も消す。
 func (s *Store) DeleteDocument(ctx context.Context, t Table, name string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM `+string(t)+` WHERE name = ?`, name)
-	if err != nil {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM `+string(t)+` WHERE name = ?`, name)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		if t == Tasks {
+			_, err = tx.ExecContext(ctx, `DELETE FROM watched_files WHERE task = ?`, name)
+		}
 		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	})
 }
 
 // PutDraft は下書きを置く。同じ名前の下書きは置き換える。
@@ -357,12 +369,84 @@ const (
 	Cancelled State = "cancelled"
 )
 
+// execer は *sql.DB と *sql.Tx の、書き込みに使うところ。
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
 // CreateRun は実行を running で置く。
-func (s *Store) CreateRun(ctx context.Context, r Run) error {
+func (s *Store) CreateRun(ctx context.Context, r Run) error { return createRun(ctx, s.db, r) }
+
+func createRun(ctx context.Context, db execer, r Run) error {
 	t := now()
-	_, err := s.db.ExecContext(ctx,
+	_, err := db.ExecContext(ctx,
 		`INSERT INTO runs (id, task, body, params, trial, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.Task, string(r.Body), string(r.Params), r.Trial, string(Running), t, t)
+	return err
+}
+
+// Stamp は、ファイルが変わったかを見分ける大きさと更新日時(Unix 時間のナノ秒)。== で比べられる。
+type Stamp struct {
+	Size     int64
+	Modified int64
+}
+
+// WatchedFiles は、タスクが見張るファイルのうち、起動を済ませたか見張り始めたときにあったもの。キーはパス。
+func (s *Store) WatchedFiles(ctx context.Context, task string) (map[string]Stamp, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT path, size, modified FROM watched_files WHERE task = ?`, task)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]Stamp{}
+	for rows.Next() {
+		var path string
+		var st Stamp
+		if err := rows.Scan(&path, &st.Size, &st.Modified); err != nil {
+			return nil, err
+		}
+		out[path] = st
+	}
+	return out, rows.Err()
+}
+
+// ResetWatchedFiles は、タスクが見張るファイルの記録を files に置き換える。
+func (s *Store) ResetWatchedFiles(ctx context.Context, task string, files map[string]Stamp) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM watched_files WHERE task = ?`, task); err != nil {
+			return err
+		}
+		for path, st := range files {
+			if err := putWatchedFile(ctx, tx, task, path, st); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// ForgetWatchedFile は、なくなったファイルの記録を消す。
+func (s *Store) ForgetWatchedFile(ctx context.Context, task, path string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM watched_files WHERE task = ? AND path = ?`, task, path)
+	return err
+}
+
+// CreateWatchedRun は、見張るファイルで起動した実行を置き、そのファイルの起動を済ませたと記録する。
+// 同じトランザクションで行うので、止まっても起動を二重にも漏らしもしない。
+func (s *Store) CreateWatchedRun(ctx context.Context, r Run, path string, st Stamp) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if err := createRun(ctx, tx, r); err != nil {
+			return err
+		}
+		return putWatchedFile(ctx, tx, r.Task, path, st)
+	})
+}
+
+func putWatchedFile(ctx context.Context, db execer, task, path string, st Stamp) error {
+	_, err := db.ExecContext(ctx,
+		`INSERT INTO watched_files (task, path, size, modified) VALUES (?, ?, ?, ?)
+		ON CONFLICT (task, path) DO UPDATE SET size = excluded.size, modified = excluded.modified`,
+		task, path, st.Size, st.Modified)
 	return err
 }
 

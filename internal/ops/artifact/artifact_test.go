@@ -102,7 +102,7 @@ func TestFlows(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got []string
-	for _, f := range scenario.Flows(s) {
+	for _, f := range scenario.Flows(s, nil) {
 		got = append(got, f.To)
 	}
 	want := []string{"artifact.save:report.csv", "artifact.save:x.pdf", "artifact.save"}

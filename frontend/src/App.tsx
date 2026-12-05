@@ -51,7 +51,7 @@ function StatusBar() {
         )}
       {paused && (
         <Link href="/tasks">
-          <Icon name="debug-pause" /> 定期起動を一時停止中
+          <Icon name="debug-pause" /> 自動の起動を一時停止中
         </Link>
       )}
     </footer>

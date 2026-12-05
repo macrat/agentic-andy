@@ -2,7 +2,7 @@ import { VscodeCheckbox } from "@vscode-elements/react-elements";
 import type { UseMutationResult } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "wouter";
-import { problemsOf, type RunSummary } from "./api.ts";
+import { problemsOf, type RunSummary, type Trigger } from "./api.ts";
 import {
   runLabel,
   states,
@@ -27,6 +27,19 @@ export const Failure = ({ error }: { error: unknown }) =>
       </p>
     ))
     : null;
+
+/** 自動で起動するきっかけ。なければ頼んだときだけ動く。 */
+export const TriggerLabel = ({ trigger }: { trigger?: Trigger }) =>
+  trigger?.watch
+    ? (
+      <>
+        フォルダ <code>{trigger.watch.folder}</code> に <code>{trigger.watch.pattern}</code>{" "}
+        が置かれるか変わったとき
+      </>
+    )
+    : trigger?.schedule
+    ? <>スケジュール <code>{trigger.schedule}</code></>
+    : <>頼んだとき</>;
 
 /** 画面の見出し。actions は右端に並べる。 */
 export const Header = (
@@ -101,7 +114,7 @@ export function EnabledToggle(
   );
 }
 
-/** すべてのタスクの定期起動を一時停止するスイッチ。動いている実行と、手で動かす実行は止めない。 */
+/** すべてのタスクの自動の起動を一時停止するスイッチ。動いている実行と、手で動かす実行は止めない。 */
 export function PauseToggle() {
   const paused = useScheduler().data?.paused;
   const set = useSetPaused();

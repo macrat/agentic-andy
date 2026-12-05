@@ -433,6 +433,19 @@ func MkdirParent(root *os.Root, p string) error {
 	return nil
 }
 
+// CopyIn は r の中身を作業フォルダ root の p に書く。フォルダがなければ作る。
+func CopyIn(root *os.Root, p string, r io.Reader) error {
+	if err := MkdirParent(root, p); err != nil {
+		return err
+	}
+	out, err := root.Create(p)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, r)
+	return errors.Join(err, out.Close())
+}
+
 // Settings は設定の節を読む。節がなければ T のゼロ値を返す。
 func Settings[T any](env *Env, section string) (T, error) {
 	var v T

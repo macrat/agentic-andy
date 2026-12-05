@@ -448,7 +448,7 @@ func sleepUntil(ctx context.Context, until time.Time) error {
 // trialSteps は、試しに動かすときも動かす操作のステップの位置を返す。関数の中のステップは、どこから呼んでも動かすものに限る。
 func trialSteps(s *scenario.Scenario) map[string]bool {
 	out := map[string]bool{}
-	for _, f := range scenario.Flows(s) {
+	for _, f := range scenario.Flows(s, nil) {
 		if v, seen := out[f.Path]; !seen || v {
 			out[f.Path] = f.Trial
 		}

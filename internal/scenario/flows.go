@@ -10,7 +10,7 @@ import (
 
 // Flow は、承認画面に出す、どの操作がどこへ、どこから来たデータを渡すか。
 // 出どころは参照・関数・foreach・while・try を辿った推移的なもので、条件分岐や繰り返しの条件の出どころも含める。
-// 出どころは `param:引数`・`secret:名前`・`操作名:ステップ` で表す。
+// 出どころは `param:引数`・`secret:名前`・`操作名:ステップ`・`watch:見張るフォルダ` で表す。
 type Flow struct {
 	// Step は操作のステップ。関数の中なら `呼んだステップ.関数の中のステップ`。
 	Step string `json:"step"`
@@ -48,8 +48,8 @@ type env map[string]sources
 
 func (e env) clone() env { return maps.Clone(e) }
 
-// Flows はシナリオのデータの流れを返す。
-func Flows(s *Scenario) []Flow {
+// Flows はシナリオのデータの流れを返す。origins は引数の名前ごとの出どころで、ない引数は `param:引数`。
+func Flows(s *Scenario, origins map[string]string) []Flow {
 	found := map[string]*Flow{}
 	var order []string
 	var walk func(steps []Step, e env, context sources, prefix string)
@@ -149,7 +149,11 @@ func Flows(s *Scenario) []Flow {
 	}
 	e := env{}
 	for name := range s.Params {
-		e[name] = sources{"param:" + name: true}
+		src, ok := origins[name]
+		if !ok {
+			src = "param:" + name
+		}
+		e[name] = sources{src: true}
 	}
 	walk(s.Steps, e, sources{}, "")
 	flows := make([]Flow, len(order))

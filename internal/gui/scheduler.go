@@ -2,7 +2,7 @@ package gui
 
 import "context"
 
-// Scheduler はトレイから切り替える定期起動の一時停止。
+// Scheduler はトレイから切り替える自動の起動の一時停止。
 type Scheduler interface {
 	SchedulerPaused() bool
 	SetSchedulerPaused(ctx context.Context, paused bool) error

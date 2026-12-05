@@ -46,7 +46,14 @@ test("チャットで頼んだタスクを、その場のカードで承認す�
         approved: false,
         enabled: false,
         pending: true,
-        draft: { ...state.tasks["daily-report"].current!, version: "v9" },
+        draft: {
+          ...state.tasks["daily-report"].current!,
+          version: "v9",
+          trigger: {
+            watch: { folder: "C:\\Invoices", pattern: "*.pdf", param: "keyword" },
+          },
+          flows: [{ step: "post", path: "/steps/1", to: "browser.click:https://example.com", from: ["watch:C:\\Invoices"], trial: false }],
+        },
       };
       return [{ kind: "task", id: "invoice-inbox" }];
     },
@@ -56,8 +63,8 @@ test("チャットで頼んだタスクを、その場のカードで承認す�
   await expect(chat.locator(".message.user", { hasText: "請求書をまとめたい" }))
     .toBeVisible();
   const card = chat.getByRole("region", { name: "invoice-inbox の承認" });
-  await expect(card.getByText("スケジュール 0 9 * * 1-5")).toBeVisible();
-  await expect(card.getByText("引数 keyword")).toBeVisible();
+  await expect(card.getByText("フォルダ C:\\Invoices に *.pdf が置かれるか変わったとき")).toBeVisible();
+  await expect(card.getByText("フォルダ C:\\Invoices に置かれたファイル")).toBeVisible();
   await card.getByRole("button", { name: "承認する" }).click();
 
   await expect(chat.getByRole("link", { name: "invoice-inbox" })).toBeVisible();
@@ -222,10 +229,10 @@ test("承認の前に、外へ送らずに試しに動かして結果を見る",
   expect(state.tasks["daily-report"].approved).toBe(true);
 });
 
-test("すべての定期起動を一時停止し、状態を下に出す", async ({ page }) => {
+test("すべての自動の起動を一時停止し、状態を下に出す", async ({ page }) => {
   const state = await mockApi(page);
   await page.goto("/#/tasks");
   await page.getByText("すべて一時停止").click();
   await expect.poll(() => state.paused).toBe(true);
-  await expect(page.getByRole("link", { name: "定期起動を一時停止中" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "自動の起動を一時停止中" })).toBeVisible();
 });
