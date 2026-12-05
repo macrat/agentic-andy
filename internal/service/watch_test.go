@@ -20,15 +20,15 @@ import (
 func TestWatchStartsRunPerFile(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	dir, folder := t.TempDir(), t.TempDir()
-	catalog := op.NewCatalog(op.Family{Specs: []*op.Spec{
+	dir, tmp, folder := t.TempDir(), t.TempDir(), t.TempDir()
+	family := op.Family{Specs: []*op.Spec{
 		{Name: "t.read", Args: []*op.Arg{{Name: "path"}}, Run: func(_ context.Context, c *op.Call) (any, error) {
 			b, err := c.Env.Workdir.ReadFile(c.String("path"))
 			return string(b), err
 		}},
-	}})
+	}}
 	open := func() *Service {
-		s, err := Open(Options{Dir: dir, Secrets: &secrets.Memory{}, Catalog: catalog, WatchInterval: 5 * time.Millisecond,
+		s, err := Open(Options{Dir: dir, TempDir: tmp, Secrets: &secrets.Memory{}, Families: []op.Family{family}, WatchInterval: 5 * time.Millisecond,
 			Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 		if err != nil {
 			t.Fatal(err)
@@ -89,7 +89,7 @@ func TestWatchStartsRunPerFile(t *testing.T) {
 	}
 	runs := func(s *Service) int {
 		t.Helper()
-		list, err := s.Runs(ctx)
+		list, err := s.Runs(ctx, "")
 		if err != nil {
 			t.Fatal(err)
 		}

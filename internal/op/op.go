@@ -259,6 +259,25 @@ func (c *Call) String(name string) string {
 	return expr.Text(c.Args[name])
 }
 
+// Artifacts は実行のアーティファクトの保存先と、同じタスクのアーティファクトの読み出し元。
+type Artifacts interface {
+	// Save は content を name のアーティファクトとして置く。同じ実行の同じ名前は置き換える。
+	Save(ctx context.Context, name string, content io.Reader) error
+	// Find は、同じタスクのアーティファクトのうち、名前が pattern(path.Match)に合うものの名前を返す。
+	Find(ctx context.Context, pattern string) ([]string, error)
+	// Open は、同じタスクの name のアーティファクトのうち、いちばん新しいものを開く。
+	Open(ctx context.Context, name string) (io.ReadCloser, error)
+}
+
+// Values は、タスクや実行をまたいで共有する値の置き場。store は置き場の名前。
+type Values interface {
+	// Get は値を返す。なければ ok が false。
+	Get(ctx context.Context, store, key string) (value any, ok bool, err error)
+	Set(ctx context.Context, store, key string, value any) error
+	// Delete は値を消す。なくてもよい。
+	Delete(ctx context.Context, store, key string) error
+}
+
 // Env は 1 回の実行の中で操作が共有するもの。
 type Env struct {
 	RunID string
@@ -271,6 +290,10 @@ type Env struct {
 	Settings map[string]json.RawMessage
 	// StateDir は、この実行が再開のために状態(ブラウザの Cookie など)を置くフォルダ。
 	StateDir string
+	// Artifacts は、この実行のアーティファクトの保存先。作業フォルダは実行が終わると消えるので、残すものはここに置く。
+	Artifacts Artifacts
+	// Values は、タスクや実行をまたいで共有する値の置き場。
+	Values Values
 
 	mu       sync.Mutex
 	sessions map[string]*session

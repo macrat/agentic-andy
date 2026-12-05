@@ -73,24 +73,23 @@
           },
           {
             "id": "done",
-            "op": "file.exists",
+            "op": "kv.get",
             "args": {
-              "path": {
-                "$concat": [
-                  "sent-",
-                  {
-                    "$ref": "listing"
-                  }
-                ]
+              "store": "applied-listings",
+              "key": {
+                "$ref": "listing"
               }
             }
           },
           {
             "id": "new",
             "if": {
-              "$not": {
-                "$ref": "done"
-              }
+              "$eq": [
+                {
+                  "$ref": "done"
+                },
+                null
+              ]
             },
             "then": {
               "steps": [
@@ -185,17 +184,13 @@
                       },
                       {
                         "id": "mark",
-                        "op": "file.write",
+                        "op": "kv.set",
                         "args": {
-                          "path": {
-                            "$concat": [
-                              "sent-",
-                              {
-                                "$ref": "listing"
-                              }
-                            ]
+                          "store": "applied-listings",
+                          "key": {
+                            "$ref": "listing"
                           },
-                          "content": {
+                          "value": {
                             "$ref": "message"
                           }
                         }
@@ -252,6 +247,13 @@
           "selector": ".result a",
           "attribute": "href",
           "all": true
+        }
+      },
+      {
+        "id": "input",
+        "op": "artifact.load",
+        "args": {
+          "pattern": "template.txt"
         }
       },
       {

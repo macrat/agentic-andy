@@ -137,7 +137,7 @@ func (w *watcher) start(ctx context.Context, p string, st store.Stamp) error {
 	if err != nil {
 		return err
 	}
-	if err := copyIn(watch.Folder, p, st, w.s.workdir(r)); err != nil {
+	if err := copyIn(watch.Folder, p, st, w.s.workdir(r.ID)); err != nil {
 		return err
 	}
 	if err := w.s.store.CreateWatchedRun(ctx, r, p, st); err != nil {

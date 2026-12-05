@@ -1,0 +1,177 @@
+import { VscodeButton } from "@vscode-elements/react-elements";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { api, type Flow, pretty, type Revision, type Task } from "./api.ts";
+import { JsonEditor } from "./JsonEditor.tsx";
+import { when } from "./queries.ts";
+import { Failure, Icon } from "./ui.tsx";
+
+const families: Record<string, string> = {
+  browser: "ブラウザ",
+  file: "ファイル",
+  llm: "LLM",
+  jev: "Jev",
+  mcp: "MCP",
+  pdf: "PDF",
+};
+/** 操作の名前(browser.open など)を、人が読む種類の名前にする。 */
+const family = (op: string) => families[op.split(".")[0]] ?? op;
+
+/** 送り先(`操作:URL` か `操作`)。 */
+function Destination({ to }: { to: string }) {
+  const [op, target] = to.split(/:(.*)/);
+  return (
+    <>
+      {family(op)} <code>{target || op}</code>
+    </>
+  );
+}
+
+/**
+ * 渡すデータの出どころ(`param:引数`・`secret:名前`・`操作:ステップ`)。
+ * 引数と秘密情報は名前で、操作で得たものは操作の種類ごとにまとめて出す。
+ */
+function sources(from: string[]) {
+  const named: string[] = [];
+  const families = new Set<string>();
+  for (const s of from) {
+    const [kind, name] = s.split(/:(.*)/);
+    if (kind === "param") named.push(`引数 ${name}`);
+    else if (kind === "secret") named.push(`秘密情報 ${name}`);
+    else families.add(family(kind));
+  }
+  if (families.size) named.push(`${[...families].join("・")}で得た内容`);
+  return named.join("、") || "決まった値だけ";
+}
+
+const key = (f: Flow) => JSON.stringify([f.to, f.from]);
+
+/**
+ * 版が何を読み、どこへ何を渡すか。承認の根拠として、人が読む言葉で出す。
+ * base(今の版)を渡すと、そこから変わったところに印を付ける。
+ */
+export function Facts(
+  { revision, base, next }: {
+    revision: Revision;
+    base?: Revision;
+    next?: string;
+  },
+) {
+  const { trigger, scenario, flows } = revision;
+  const before = useMemo(() => new Set(base?.flows.map(key)), [base]);
+  const changed = (a: unknown, b: unknown) =>
+    base && pretty(a) !== pretty(b) && <span className="changed">変更</span>;
+  const secrets = [
+    ...new Set(
+      flows.flatMap((f) => f.from.filter((s) => s.startsWith("secret:"))),
+    ),
+  ];
+  const params = Object.keys(scenario.params ?? {});
+  return (
+    <>
+      <dl className="facts">
+        <dt>起動 {changed(trigger, base?.trigger)}</dt>
+        <dd>
+          {trigger
+            ? (
+              <>
+                スケジュール <code>{trigger.schedule}</code>
+                {next && ` · 次回 ${when(next)}`}
+              </>
+            )
+            : "頼んだときだけ動きます"}
+        </dd>
+        <dt>アクセスするサイト {changed(scenario.origins, base?.scenario.origins)}</dt>
+        <dd>
+          {scenario.origins?.length
+            ? scenario.origins.map((o) => <code key={o}>{o}</code>)
+            : "ありません"}
+        </dd>
+        <dt>使う秘密情報</dt>
+        <dd>
+          {secrets.length
+            ? secrets.map((s) => <code key={s}>{s.slice(7)}</code>)
+            : "ありません"}
+        </dd>
+        {params.length > 0 && (
+          <>
+            <dt>引数</dt>
+            <dd>{params.map((p) => <code key={p}>{p}</code>)}</dd>
+          </>
+        )}
+      </dl>
+      <h3>外へ渡すデータ</h3>
+      {flows.length
+        ? (
+          <table className="grid">
+            <thead>
+              <tr>
+                <th>渡す先</th>
+                <th>渡すデータ</th>
+              </tr>
+            </thead>
+            <tbody>
+              {flows.map((f) => (
+                <tr key={f.path + f.to}>
+                  <td>
+                    {base && !before.has(key(f)) && (
+                      <span className="changed">新しい</span>
+                    )}
+                    <Destination to={f.to} />
+                  </td>
+                  <td>{sources(f.from)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )
+        : <p className="empty">外へデータを渡す操作はありません。</p>}
+      <details className="scenario">
+        <summary>シナリオの中身</summary>
+        <div className="scenario-editor">
+          <JsonEditor path={`${revision.version}.json`} value={pretty(scenario)} />
+        </div>
+      </details>
+    </>
+  );
+}
+
+/** 承認を待つ下書きと、承認するかやめるかのボタン。承認では見せた版を送り、見せた後に変わっていれば断られる。 */
+export function Approval({ task }: { task: Task & { draft: Revision } }) {
+  const client = useQueryClient();
+  const done = () => client.invalidateQueries({ queryKey: ["tasks"] });
+  const approve = useMutation({
+    mutationFn: () =>
+      api(`/tasks/${task.name}/approve`, "POST", {
+        version: task.draft.version,
+      }),
+    onSuccess: done,
+  });
+  const discard = useMutation({
+    mutationFn: () => api(`/tasks/${task.name}/draft`, "DELETE"),
+    onSuccess: done,
+  });
+  const pending = approve.isPending || discard.isPending;
+  return (
+    <section className="approval" aria-label={`${task.name} の承認`}>
+      <h2>
+        <Icon name="shield" />
+        {task.current ? "変更の承認を待っています" : "承認を待っています"}
+      </h2>
+      <Facts revision={task.draft} base={task.current} />
+      <div className="buttons">
+        <VscodeButton disabled={pending} onClick={() => approve.mutate()}>
+          承認する
+        </VscodeButton>
+        <VscodeButton
+          secondary
+          disabled={pending}
+          onClick={() => discard.mutate()}
+        >
+          やめる
+        </VscodeButton>
+      </div>
+      <Failure error={approve.error ?? discard.error} />
+    </section>
+  );
+}

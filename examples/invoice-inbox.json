@@ -2,6 +2,14 @@
   "scenario": {
     "steps": [
       {
+        "id": "inbox",
+        "op": "artifact.load",
+        "args": {
+          "pattern": "*.pdf",
+          "dir": "inbox"
+        }
+      },
+      {
         "id": "files",
         "op": "file.list",
         "args": {
@@ -92,6 +100,13 @@
           "content": {
             "$ref": "bills"
           }
+        }
+      },
+      {
+        "id": "keep",
+        "op": "artifact.save",
+        "args": {
+          "path": "processed.json"
         }
       }
     ]
