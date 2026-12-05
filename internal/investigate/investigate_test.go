@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 func input() Input {
@@ -17,6 +18,10 @@ func input() Input {
 		Error:    json.RawMessage(`{"path":"/steps/0","message":"#old がありません"}`),
 		Journal: map[string]json.RawMessage{
 			"a": json.RawMessage(`"` + strings.Repeat("x", journalValue+10) + `"`),
+		},
+		Files: fstest.MapFS{
+			"out/a.txt": {Data: []byte("あいう")},
+			"doc.pdf":   {Data: []byte("%PDF\x00\x01")},
 		},
 		Events:  []json.RawMessage{json.RawMessage(`{"type":"error","path":"/steps/0"}`)},
 		Pages:   map[string]string{"browser": "URL: https://example.com/\n" + strings.Repeat("p", chunk+5)},
@@ -119,6 +124,10 @@ func TestReadLongValues(t *testing.T) {
 		{"read_page", `{"name":"browser","offset":20000}`},
 		{"read_page", `{"name":"nothing"}`},
 		{"read_journal", `{"key":"a","offset":2000}`},
+		{"list_files", `{}`},
+		{"read_file", `{"path":"out/a.txt","offset":1}`},
+		{"read_file", `{"path":"doc.pdf"}`},
+		{"read_file", `{"path":"../x"}`},
 		{"report", `{"cause":"c","fix":"f","action":"manual"}`},
 	}, &results)
 	if _, err := (Investigator{}).Run(context.Background(), input()); err != nil {
@@ -133,6 +142,10 @@ func TestReadLongValues(t *testing.T) {
 	}
 	if results[2] != strings.Repeat("x", 11)+`"` {
 		t.Errorf("journal = %q", results[2])
+	}
+	if results[3] != "doc.pdf\t6\nout/a.txt\t9\n" || results[4] != "いう" ||
+		!strings.Contains(results[5], "文章ではない") || !strings.HasPrefix(results[6], "error: ") {
+		t.Errorf("files = %q", results[3:7])
 	}
 }
 

@@ -108,7 +108,7 @@ func TestFailedRunIsInvestigatedAndFixed(t *testing.T) {
 		t.Fatalf("investigation = %+v", v)
 	}
 	if got.Task != "a" || got.Run != id || !strings.Contains(string(got.Error), "見つかりません") ||
-		!strings.Contains(string(got.Error), `"/steps/0"`) || got.Current == nil || got.Schema == nil || len(got.Events) == 0 {
+		!strings.Contains(string(got.Error), `"/steps/0"`) || got.Current == nil || got.Schema == nil || len(got.Events) == 0 || got.Files == nil {
 		t.Errorf("input = %+v", got)
 	}
 	if stored, err := f.s.Investigation(ctx, id); err != nil || stored.Cause != "原因" {

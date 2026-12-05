@@ -1,10 +1,13 @@
 package investigate
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"maps"
 	"slices"
 	"strings"
@@ -30,7 +33,7 @@ const system = `あなたは Agentic Andy の調査係です。Agentic Andy は�
 シナリオの実行が失敗したので、原因を調べ、直し方を決めてください。シナリオを見ているのは、プログラムを書かない人です。
 
 材料: 失敗したタスクのシナリオと引数、エラー(path はシナリオの中で止まったステップの位置)、ステップごとの結果の記録、経過、失敗したときに開いていたページ。
-長い値は途中で切ってあります。続きは read_page と read_journal で読めます。
+長い値は途中で切ってあります。続きは read_page と read_journal で読めます。実行の作業フォルダのファイルは list_files と read_file で読めます。
 
 調べ終えたら、report を 1 度だけ呼んで結果を渡してください。action は次のどれかです。
 - edit: タスクを直せば直る(例: サイトの作りが変わってセレクタが合わなくなった、シナリオの論理の誤り)。proposal に直したタスク全体({"trigger"?, "scenario"})を入れる。
@@ -93,6 +96,26 @@ func (i Investigator) Run(ctx context.Context, in Input) (Report, error) {
 					return nil, fmt.Errorf("%s はありません。あるのは %s です", name, strings.Join(slices.Sorted(maps.Keys(in.Pages)), ", "))
 				}
 				return slice(page, offset), nil
+			},
+		},
+		{
+			Name:        "list_files",
+			Description: "実行の作業フォルダのファイルを、パスと大きさ(バイト)で並べる",
+			Schema:      map[string]any{"type": "object", "properties": map[string]any{}},
+			Run: func(ctx context.Context, args json.RawMessage) (any, error) {
+				return listFiles(in.Files)
+			},
+		},
+		{
+			Name:        "read_file",
+			Description: fmt.Sprintf("実行の作業フォルダのファイル(path)を、文章として offset 文字目から %d 文字読む", chunk),
+			Schema:      pagingSchema("path"),
+			Run: func(ctx context.Context, args json.RawMessage) (any, error) {
+				name, offset, err := paging(args, "path")
+				if err != nil {
+					return nil, err
+				}
+				return readFile(in.Files, name, offset)
 			},
 		},
 		{
@@ -254,4 +277,65 @@ func indent(raw json.RawMessage) string {
 		return string(raw)
 	}
 	return string(out)
+}
+
+// maxFiles は list_files で並べるファイルの数の上限。
+const maxFiles = 200
+
+// maxRead は read_file で読むファイルの大きさの上限(バイト)。
+const maxRead = 1 << 20
+
+func listFiles(files fs.FS) (string, error) {
+	if files == nil {
+		return "作業フォルダはありません", nil
+	}
+	var b strings.Builder
+	n := 0
+	err := fs.WalkDir(files, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if n++; n > maxFiles {
+			return fs.SkipAll
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&b, "%s\t%d\n", p, info.Size())
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if n > maxFiles {
+		fmt.Fprintf(&b, "(ほかにもあります。先頭 %d 件)\n", maxFiles)
+	}
+	if n == 0 {
+		return "作業フォルダは空です", nil
+	}
+	return b.String(), nil
+}
+
+func readFile(files fs.FS, name string, offset int) (string, error) {
+	if files == nil {
+		return "", errors.New("作業フォルダはありません")
+	}
+	f, err := files.Open(name)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxRead+1))
+	if err != nil {
+		return "", err
+	}
+	note := ""
+	if len(data) > maxRead {
+		data, note = data[:maxRead], fmt.Sprintf("(先頭 %d バイトだけを読んでいます)\n", maxRead)
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		return fmt.Sprintf("文章ではないファイルです(先頭: %q)", data[:min(len(data), 16)]), nil
+	}
+	return note + slice(strings.ToValidUTF8(string(data), ""), offset), nil
 }

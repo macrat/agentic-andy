@@ -3,6 +3,7 @@ package investigate
 
 import (
 	"encoding/json"
+	"io/fs"
 )
 
 // Input は調査の材料。
@@ -20,6 +21,8 @@ type Input struct {
 	Events []json.RawMessage
 	// Pages は失敗したときに開いていたものの様子(ブラウザのページなど)。
 	Pages map[string]string
+	// Files は実行の作業フォルダ。なければ nil。
+	Files fs.FS
 	// Current は今の承認済みのタスク({trigger?, scenario})。消されていれば nil で、直したタスクは出せない。
 	Current json.RawMessage
 	// Schema はタスクの JSON Schema。

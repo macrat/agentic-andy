@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"time"
 
 	"github.com/macrat/agentic-andy/internal/investigate"
@@ -185,13 +187,18 @@ func (s *Service) runInvestigation(ctx context.Context, run string) (investigate
 	if err != nil {
 		return report, err
 	}
+	var files fs.FS
+	if root, err := os.OpenRoot(s.workdir(run)); err == nil {
+		defer root.Close()
+		files = root.FS()
+	}
 	check := func(task []byte) error {
 		_, err := scenario.LoadTask(task, s.catalog)
 		return err
 	}
 	report, err = s.investigator(ctx, investigate.Input{
 		Task: r.Task, Run: run, Scenario: r.Body, Params: r.Params, Error: r.Error,
-		Journal: journal.Entries(), Events: events, Pages: ev.Pages,
+		Journal: journal.Entries(), Events: events, Pages: ev.Pages, Files: files,
 		Current: current, Schema: s.schema, Check: check, Settings: settings,
 	})
 	if err != nil {
