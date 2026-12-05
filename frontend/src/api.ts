@@ -109,10 +109,14 @@ export type Ref =
   | { kind: "deletion"; id: string }
   | ({ kind: "secret" } & Secret);
 
+/** 発言に添えたファイル。中身はアーティファクトとして残す。 */
+export type Attachment = { run: string; name: string; size: number };
+
 export type ChatMessage = {
   role: "user" | "assistant";
   text: string;
   refs?: Ref[];
+  files?: Attachment[];
 };
 
 export type Settings = Record<string, unknown> & {

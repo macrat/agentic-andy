@@ -1,6 +1,8 @@
 package coordinator
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -70,6 +72,21 @@ func (t *turnState) tools() []llm.Tool {
 				}
 				t.attach(Ref{Kind: KindDeletion, ID: in.Name})
 				return "確認を添えました", nil
+			}),
+		llm.NewTool("give_file_to_task",
+			"利用者がチャットに添えたファイル(テンプレートや名簿など)を、タスクのアーティファクトとして置く。シナリオは artifact.load で作業フォルダに読み出して使う。"+
+				"同じ名前は、いちばん新しく添えたものを置く。タスクを承認する前に置いてもよい",
+			llm.Object([]any{"file", "task"}, map[string]any{
+				"file": map[string]any{"type": "string", "description": "添えたファイルの名前"},
+				"task": taskName,
+				"name": map[string]any{"type": "string", "description": "アーティファクトの名前。省くとファイルの名前"},
+			}),
+			func(ctx context.Context, in struct{ File, Task, Name string }) (any, error) {
+				content, err := t.file(ctx, in.File)
+				if err != nil {
+					return nil, err
+				}
+				return s.PutArtifact(ctx, in.Task, cmp.Or(in.Name, in.File), bytes.NewReader(content))
 			}),
 		llm.NewTool("start_task", "承認済みのタスクを今すぐ動かす。利用者が動かすよう頼んだときだけ使う。実行のカードを利用者に見せ、実行 ID を返す",
 			llm.Object([]any{"name"}, map[string]any{

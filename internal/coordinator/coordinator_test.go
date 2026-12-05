@@ -77,7 +77,7 @@ func TestSendDraftsTaskAndFixesErrors(t *testing.T) {
 		return fakeai.Reply{Text: "毎朝 8 時に out.txt へ書くタスクを作りました。カードで確かめて承認してください。"}
 	})
 	ctx := context.Background()
-	got, err := c.Send(ctx, "毎朝あいさつをファイルに書いて", nil)
+	got, err := c.Send(ctx, "毎朝あいさつをファイルに書いて", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestSendKeepsHistoryAndRequestsSecret(t *testing.T) {
 	if err := c.Post(ctx, "実行が失敗しました", []Ref{{Kind: "run", ID: "r1"}}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := c.Send(ctx, "ログインして", nil)
+	got, err := c.Send(ctx, "ログインして", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,16 +149,16 @@ func TestSendFailureLeavesNoMessage(t *testing.T) {
 	if err := svc.PutSettings(ctx, map[string]json.RawMessage{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Send(ctx, "こんにちは", nil); err == nil || !strings.Contains(err.Error(), "既定のモデル") {
+	if _, err := c.Send(ctx, "こんにちは", nil, nil); err == nil || !strings.Contains(err.Error(), "既定のモデル") {
 		t.Errorf("err = %v", err)
 	}
 	if got, err := c.Messages(ctx); err != nil || len(got) != 0 {
 		t.Errorf("Messages = %+v, %v", got, err)
 	}
-	if _, err := c.Send(ctx, " ", nil); err == nil {
+	if _, err := c.Send(ctx, " ", nil, nil); err == nil {
 		t.Error("空の発言を受けました")
 	}
-	if _, err := c.Send(ctx, "x", []Ref{{Kind: "other"}}); err == nil {
+	if _, err := c.Send(ctx, "x", []Ref{{Kind: "other"}}, nil); err == nil {
 		t.Error("知らないカードを受けました")
 	}
 }
@@ -181,7 +181,7 @@ func TestDeleteTaskAsksForConfirmation(t *testing.T) {
 	if err := svc.Approve(ctx, "greet", rev.Version); err != nil {
 		t.Fatal(err)
 	}
-	got, err := c.Send(ctx, "greet を消して", nil)
+	got, err := c.Send(ctx, "greet を消して", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,5 +206,58 @@ func TestReport(t *testing.T) {
 	}
 	if want := (Message{Role: "assistant", Text: "タスク greet が終わりました。", Refs: []Ref{{Kind: KindRun, ID: "r1"}}}); !reflect.DeepEqual(m, want) {
 		t.Errorf("Report = %+v", m)
+	}
+}
+
+// 添えたファイルは LLM に見せ(PDF はそのまま、テキストは本文に入れ)、頼めばタスクに渡す。答えたらファイルを会話に残す。
+func TestSendWithFiles(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var seen [][]fakeai.Message
+	c, svc := setup(t, func(messages []fakeai.Message) fakeai.Reply {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, messages)
+		if len(seen) == 1 {
+			return call("give_file_to_task", map[string]any{"file": "template.txt", "task": "greet"})
+		}
+		return fakeai.Reply{Text: "テンプレートをタスクに渡しました"}
+	})
+	ctx := context.Background()
+	pdf := []byte("%PDF-1.4 x")
+	got, err := c.Send(ctx, "このテンプレートで返信して", nil, []Upload{
+		{Name: "template.txt", Content: []byte("拝啓 {name} 様")},
+		{Name: "invoice.pdf", Content: pdf},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := seen[0][len(seen[0])-1].Text
+	for _, want := range []string{"拝啓 {name} 様", fakeai.Attachment("application/pdf", len(pdf)), "(添えたファイル: template.txt、invoice.pdf)"} {
+		if !strings.Contains(first, want) {
+			t.Errorf("LLM に渡した発言に %q がありません:\n%s", want, first)
+		}
+	}
+	files := got[0].Files
+	if len(files) != 2 || files[0].Name != "template.txt" || files[0].Size != int64(len("拝啓 {name} 様")) || !strings.HasPrefix(files[0].Run, "chat-") {
+		t.Fatalf("Files = %+v", files)
+	}
+	artifacts, err := svc.Artifacts(ctx, service.ArtifactFilter{Task: "greet"})
+	if err != nil || len(artifacts) != 1 || artifacts[0].Name != "template.txt" {
+		t.Errorf("タスクのアーティファクト = %+v, %v", artifacts, err)
+	}
+
+	// 後の発言でも、前に添えたファイルを名前でタスクに渡せる
+	mu.Lock()
+	seen = nil
+	mu.Unlock()
+	if _, err := c.Send(ctx, "もう一度渡して", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if artifacts, _ := svc.Artifacts(ctx, service.ArtifactFilter{Task: "greet"}); len(artifacts) != 2 {
+		t.Errorf("タスクのアーティファクト = %+v", artifacts)
+	}
+	if _, err := c.Send(ctx, "", nil, []Upload{{Name: "../x", Content: []byte("x")}}); err == nil {
+		t.Error("フォルダを含む名前を受けました")
 	}
 }

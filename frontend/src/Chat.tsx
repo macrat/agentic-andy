@@ -3,7 +3,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { memo, useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import { Link } from "wouter";
-import { api, type ChatMessage, pretty, type Ref, type Secret } from "./api.ts";
+import {
+  api,
+  base64,
+  type ChatMessage,
+  pretty,
+  type Ref,
+  type Secret,
+} from "./api.ts";
 import { Artifacts } from "./Artifacts.tsx";
 import { Approval } from "./Review.tsx";
 import { SecretForm } from "./Settings.tsx";
@@ -23,8 +30,15 @@ import { EnabledToggle, Failure, Icon, RunLink } from "./ui.tsx";
 function useSend() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (message: { text: string; refs?: Ref[] }) =>
-      api<ChatMessage[]>("/chat", "POST", message),
+    mutationFn: async (
+      { files = [], ...message }: { text: string; refs?: Ref[]; files?: File[] },
+    ) =>
+      api<ChatMessage[]>("/chat", "POST", {
+        ...message,
+        files: await Promise.all(
+          files.map(async (f) => ({ name: f.name, content: await base64(f) })),
+        ),
+      }),
     onSuccess: (messages) => {
       client.setQueryData(["chat"], messages);
       // コーディネーターがタスクを作ったり変えたりしたかもしれない
@@ -193,7 +207,7 @@ const speakers = {
 
 /** 打鍵のたびに会話全体の Markdown を描き直さないよう、発言ごとに覚えておく。 */
 const Message = memo((
-  { role, text, refs, focused }: ChatMessage & { focused?: boolean },
+  { role, text, refs, files, focused }: ChatMessage & { focused?: boolean },
 ) => (
   <div className={`message ${role}${focused ? " focused" : ""}`}>
     <div className="who">
@@ -202,21 +216,58 @@ const Message = memo((
     </div>
     <div className="text">
       <Markdown>{text}</Markdown>
+      {files && files.length > 0 && (
+        <ul className="attachments" aria-label="添えたファイル">
+          {files.map((f) => (
+            <li key={f.run + f.name}>
+              <Icon name="file" />
+              <a href={`/api/runs/${f.run}/artifacts/${encodeURIComponent(f.name)}`} target="_blank">
+                {f.name}
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
     {refs?.map((target, i) => <Card key={i} target={target} />)}
   </div>
 ));
 
-/** 送る文を書く欄。 */
+/** 送る文を書く欄。ファイルを添えられる。 */
 function Compose() {
   const [text, setText] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
+  const input = useRef<HTMLInputElement>(null);
   const send = useSend();
   const submit = () =>
-    text.trim() && !send.isPending &&
-    send.mutate({ text }, { onSuccess: () => setText("") });
+    (text.trim() || files.length) && !send.isPending &&
+    send.mutate({ text, files }, {
+      onSuccess: () => {
+        setText("");
+        setFiles([]);
+      },
+    });
   return (
     <div className="compose">
       <Failure error={send.error} />
+      {files.length > 0 && (
+        <ul className="attachments" aria-label="添えるファイル">
+          {files.map((f, i) => (
+            <li key={i}>
+              <Icon name="file" />
+              {f.name}
+              <button
+                type="button"
+                className="link"
+                aria-label={`${f.name} を外す`}
+                onClick={() => setFiles(files.filter((_, j) => j !== i))}
+              >
+                <Icon name="close" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       <VscodeTextarea
         rows={3}
         placeholder="やりたいことを書いてください(Enter で送信、Shift+Enter で改行)"
@@ -229,9 +280,30 @@ function Compose() {
           }
         }}
       />
-      <VscodeButton disabled={send.isPending} onClick={submit}>
-        <Icon name="send" slot="content-before" /> 送る
-      </VscodeButton>
+      <input
+        ref={input}
+        type="file"
+        multiple
+        hidden
+        aria-label="添えるファイルを選ぶ"
+        onChange={(e) => {
+          setFiles([...files, ...(e.target.files ?? [])]);
+          e.target.value = "";
+        }}
+      />
+      <div className="buttons">
+        <VscodeButton
+          secondary
+          title="ファイルを添える(PDF・画像・テキストなど)"
+          disabled={send.isPending}
+          onClick={() => input.current?.click()}
+        >
+          <Icon name="attach" slot="content-before" /> 添える
+        </VscodeButton>
+        <VscodeButton disabled={send.isPending} onClick={submit}>
+          <Icon name="send" slot="content-before" /> 送る
+        </VscodeButton>
+      </div>
     </div>
   );
 }

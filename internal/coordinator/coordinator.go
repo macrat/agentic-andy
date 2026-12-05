@@ -4,12 +4,15 @@
 package coordinator
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/macrat/agentic-andy/internal/diag"
 	"github.com/macrat/agentic-andy/internal/llm"
@@ -54,12 +57,29 @@ type Ref struct {
 	Name   string `json:"name,omitempty"`
 }
 
-// Message は会話の 1 つの発言。
+// Message は会話の 1 つの発言。Files は利用者が添えたファイル。
 type Message struct {
-	Role llm.Role `json:"role"`
-	Text string   `json:"text"`
-	Refs []Ref    `json:"refs,omitempty"`
+	Role  llm.Role     `json:"role"`
+	Text  string       `json:"text"`
+	Refs  []Ref        `json:"refs,omitempty"`
+	Files []Attachment `json:"files,omitempty"`
 }
+
+// Attachment は発言に添えたファイル。中身はアーティファクト(Run の Name)として置いてある。
+type Attachment struct {
+	Run  string `json:"run"`
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+}
+
+// Upload は利用者が発言に添えて送るファイル。
+type Upload struct {
+	Name    string `json:"name"`
+	Content []byte `json:"content"`
+}
+
+// maxInlineText は、添えたテキストのファイルを発言の文に入れて LLM に見せる大きさの上限。
+const maxInlineText = 200 << 10
 
 // historyLimit は LLM に渡す会話の発言の数の上限。古いものから落とす。
 const historyLimit = 100
@@ -95,11 +115,19 @@ func (c *Coordinator) Messages(ctx context.Context) ([]Message, error) {
 	return out, nil
 }
 
-// Send は利用者の発言に答え、答えを足した会話を返す。
-// 答えられなければ、利用者の発言も残さずにエラーを返す(同じ発言を送り直せる)。
-func (c *Coordinator) Send(ctx context.Context, text string, refs []Ref) ([]Message, error) {
+// Send は利用者の発言に答え、答えを足した会話を返す。files は発言に添えたファイルで、答えられたらアーティファクトとして残す。
+// 答えられなければ、利用者の発言も添えたファイルも残さずにエラーを返す(同じ発言を送り直せる)。
+func (c *Coordinator) Send(ctx context.Context, text string, refs []Ref, files []Upload) ([]Message, error) {
 	if strings.TrimSpace(text) == "" {
-		return nil, diag.List{{Path: "/text", Message: "発言が空です"}}
+		if len(files) == 0 {
+			return nil, diag.List{{Path: "/text", Message: "発言が空です"}}
+		}
+		text = "(ファイルを添えました)"
+	}
+	for i, f := range files {
+		if f.Name == "" || strings.ContainsAny(f.Name, `/\`) || f.Name == "." || f.Name == ".." {
+			return nil, diag.List{{Path: diag.Pointer("/files", i, "name"), Message: "ファイルの名前にフォルダは含められません: " + f.Name}}
+		}
 	}
 	for i, r := range refs {
 		if r.describe() == "" {
@@ -113,21 +141,32 @@ func (c *Coordinator) Send(ctx context.Context, text string, refs []Ref) ([]Mess
 		return nil, err
 	}
 	user := Message{Role: llm.User, Text: text, Refs: refs}
+	for _, f := range files {
+		user.Files = append(user.Files, Attachment{Name: f.Name, Size: int64(len(f.Content))})
+	}
 	turns := make([]llm.Turn, 0, historyLimit)
-	for _, m := range append(history[max(0, len(history)+1-historyLimit):], user) {
+	for _, m := range history[max(0, len(history)+1-historyLimit):] {
 		turns = append(turns, turn(m))
 	}
+	turns = append(turns, withContents(turn(user), files))
 	settings, err := c.svc.Settings(ctx)
 	if err != nil {
 		return nil, err
 	}
-	t := &turnState{svc: c.svc}
+	t := &turnState{svc: c.svc, uploads: files, history: history}
 	agent := llm.Agent{Settings: settings, Secrets: c.secrets}
 	answer, err := agent.Run(ctx, c.system(), turns, t.tools())
 	if err != nil {
 		return nil, fmt.Errorf("コーディネーターが答えられませんでした: %w", err)
 	}
 	reply := Message{Role: llm.Assistant, Text: answer, Refs: t.refs}
+	for i, f := range files {
+		a, err := c.svc.SaveAttachment(ctx, f.Name, bytes.NewReader(f.Content))
+		if err != nil {
+			return nil, err
+		}
+		user.Files[i].Run = a.Run
+	}
 	if err := c.add(ctx, user, reply); err != nil {
 		return nil, err
 	}
@@ -152,7 +191,7 @@ func (c *Coordinator) add(ctx context.Context, messages ...Message) error {
 	return c.svc.AddChat(ctx, bodies...)
 }
 
-// turn は発言を LLM に渡す形にする。指すものは本文の後ろに書き添える。
+// turn は発言を LLM に渡す形にする。指すものと添えたファイルの名前は本文の後ろに書き添える。
 func turn(m Message) llm.Turn {
 	text := m.Text
 	if len(m.Refs) > 0 {
@@ -162,13 +201,61 @@ func turn(m Message) llm.Turn {
 		}
 		text += "\n\n(添えたカード: " + strings.Join(refs, "、") + ")"
 	}
+	if len(m.Files) > 0 {
+		names := make([]string, len(m.Files))
+		for i, f := range m.Files {
+			names[i] = f.Name
+		}
+		text += "\n\n(添えたファイル: " + strings.Join(names, "、") + ")"
+	}
 	return llm.Turn{Role: m.Role, Text: text}
 }
 
-// turnState は 1 回の答えの間に、ツールが添えたカード。
+// withContents は、いま送られた発言に、添えたファイルの中身を付ける。PDF と画像は LLM に直接見せ、
+// テキストは本文に入れる。どちらでもないものは名前だけを伝える。
+func withContents(t llm.Turn, files []Upload) llm.Turn {
+	for _, f := range files {
+		if file, err := llm.NewFile(f.Name, f.Content); err == nil {
+			t.Files = append(t.Files, file)
+			continue
+		}
+		if len(f.Content) <= maxInlineText && utf8.Valid(f.Content) && !bytes.ContainsRune(f.Content, 0) {
+			t.Text += fmt.Sprintf("\n\n添えたファイル %s の中身:\n```\n%s\n```", f.Name, f.Content)
+		}
+	}
+	return t
+}
+
+// turnState は 1 回の答えの間の状態。refs はツールが添えたカード。
 type turnState struct {
 	svc  *service.Service
 	refs []Ref
+	// uploads はいま送られた発言に添えたファイル、history はそれまでの会話。ツールが添えたファイルを探すのに使う。
+	uploads []Upload
+	history []Message
+}
+
+// file は、添えたファイルのうち名前が name のいちばん新しいものの中身を返す。
+func (t *turnState) file(ctx context.Context, name string) ([]byte, error) {
+	for _, f := range slices.Backward(t.uploads) {
+		if f.Name == name {
+			return f.Content, nil
+		}
+	}
+	for _, m := range slices.Backward(t.history) {
+		for _, f := range m.Files {
+			if f.Name != name || f.Run == "" {
+				continue
+			}
+			r, _, err := t.svc.OpenArtifact(ctx, f.Run, f.Name)
+			if err != nil {
+				return nil, fmt.Errorf("添えたファイル %s は残っていません(保持期間を過ぎたかもしれません): %w", name, err)
+			}
+			defer r.Close()
+			return io.ReadAll(r)
+		}
+	}
+	return nil, fmt.Errorf("添えたファイル %s がありません: %w", name, service.ErrNotFound)
 }
 
 func (t *turnState) attach(r Ref) {

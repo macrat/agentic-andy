@@ -19,7 +19,7 @@ import (
 	"github.com/macrat/agentic-andy/internal/store"
 )
 
-// Artifact はアーティファクト。Run は作った実行の ID で、API で置いたものは upload- で始まる。
+// Artifact はアーティファクト。Run は作った実行の ID で、タスクに渡したものは upload-、チャットに添えたものは chat- で始まる。
 // Expires は今の保持期間の設定で消える時刻。
 type Artifact struct {
 	Run     string    `json:"run"`
@@ -99,14 +99,23 @@ func (a runArtifacts) Open(ctx context.Context, name string) (io.ReadCloser, err
 	return f, err
 }
 
-// PutArtifact は、外から渡すファイルをタスクのアーティファクトとして置く。シナリオは artifact.load で読み出す。
-// タスクを登録する前に置いてもよい。
-// 実行の ID の代わりに upload- で始まる ID を付ける。
+// PutArtifact は、外から渡すファイル(チャットに添えたテンプレートなど)をタスクのアーティファクトとして置く。
+// シナリオは artifact.load で読み出す。タスクを登録する前に置いてもよい。実行の ID の代わりに upload- で始まる ID を付ける。
 func (s *Service) PutArtifact(ctx context.Context, task, name string, content io.Reader) (Artifact, error) {
+	return s.putArtifact(ctx, "upload-", task, name, content)
+}
+
+// SaveAttachment は、チャットに添えたファイルを、どのタスクにも属さないアーティファクトとして置く。
+// 実行の ID の代わりに chat- で始まる ID を付ける。保持期間が過ぎれば、ほかのアーティファクトと同じく消える。
+func (s *Service) SaveAttachment(ctx context.Context, name string, content io.Reader) (Artifact, error) {
+	return s.putArtifact(ctx, "chat-", "", name, content)
+}
+
+func (s *Service) putArtifact(ctx context.Context, prefix, task, name string, content io.Reader) (Artifact, error) {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
 		return Artifact{}, diag.List{{Path: "/name", Message: "アーティファクトの名前にフォルダは含められません: " + name}}
 	}
-	run := "upload-" + rand.Text()
+	run := prefix + rand.Text()
 	if err := (runArtifacts{s: s, run: run, task: task}).Save(ctx, name, content); err != nil {
 		return Artifact{}, err
 	}

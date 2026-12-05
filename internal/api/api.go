@@ -33,7 +33,8 @@ func IsLocalHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-const maxBody = 10 << 20
+// maxBody は要求の本文の大きさの上限。チャットに添えるファイル(LLM に見せられる 20 MB まで)を Base64 で受けられる大きさにする。
+const maxBody = 32 << 20
 
 type handler struct {
 	s   *service.Service
@@ -218,11 +219,13 @@ func New(s *service.Service, c *coordinator.Coordinator, log *slog.Logger) http.
 		var body struct {
 			Text string            `json:"text"`
 			Refs []coordinator.Ref `json:"refs"`
+			// Files は添えたファイル。中身は Base64。
+			Files []coordinator.Upload `json:"files"`
 		}
 		if err := read(r, &body); err != nil {
 			return err
 		}
-		v, err := c.Send(r.Context(), body.Text, body.Refs)
+		v, err := c.Send(r.Context(), body.Text, body.Refs, body.Files)
 		return ok(w, v, err)
 	})
 	route("/api/", func(w http.ResponseWriter, r *http.Request) error {

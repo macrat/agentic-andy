@@ -300,3 +300,21 @@ test("通知で開いた失敗は、チャットのそのカードに印を付�
   await expect(focused.getByRole("button", { name: "直してもらう" })).toBeVisible();
   await expect(page.getByRole("link", { name: "チャット" })).toHaveAttribute("aria-current", "page");
 });
+
+test("チャットにファイルを添えて送る", async ({ page }) => {
+  const state = await mockApi(page);
+  await page.goto("/");
+  const chat = page.getByRole("region", { name: "コーディネーター" });
+  await page.getByLabel("添えるファイルを選ぶ").setInputFiles([
+    { name: "テンプレート.txt", mimeType: "text/plain", buffer: Buffer.from("こんにちは") },
+    { name: "請求書.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF") },
+  ]);
+  await page.getByRole("button", { name: "請求書.pdf を外す" }).click();
+  await expect(chat.getByLabel("添えるファイル", { exact: true }).getByText("テンプレート.txt")).toBeVisible();
+  await say(page, "このテンプレートで返信して");
+  const sent = chat.locator(".message.user").getByLabel("添えたファイル");
+  await expect(sent.getByRole("link", { name: "テンプレート.txt" }))
+    .toHaveAttribute("href", `/api/runs/chat-0-0/artifacts/${encodeURIComponent("テンプレート.txt")}`);
+  await expect(chat.getByLabel("添えるファイル", { exact: true })).toHaveCount(0);
+  expect(state.chat[0].files).toEqual([{ run: "chat-0-0", name: "テンプレート.txt", size: 15 }]);
+});

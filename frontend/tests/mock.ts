@@ -179,8 +179,13 @@ export async function mockApi(
     }
     if (key === "GET /chat") return json(state.chat);
     if (key === "POST /chat") {
+      const files = (body.files ?? []).map((f: { name: string; content: string }, i: number) => ({
+        run: `chat-${state.chat.length}-${i}`,
+        name: f.name,
+        size: atob(f.content).length,
+      }));
       state.chat.push(
-        { role: "user", text: body.text, refs: body.refs },
+        { role: "user", text: body.text, refs: body.refs, ...(files.length ? { files } : {}) },
         { role: "assistant", text: `**${body.text}** を受けました。`, refs: reply(body.text) },
       );
       return json(state.chat);

@@ -158,6 +158,9 @@ table.grid th { font-weight: 600; color: var(--vscode-descriptionForeground); }
 .message.focused { outline: 1px solid var(--vscode-focusBorder); outline-offset: 4px; border-radius: 4px; }
 .compose { padding: 12px; display: flex; flex-direction: column; gap: 6px; }
 .compose vscode-textarea { width: 100%; }
+.compose .buttons { justify-content: flex-end; }
+.attachments { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.attachments li { display: flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid var(--vscode-panel-border); border-radius: 4px; }
 
 .statusbar {
   grid-column: 1 / -1;

@@ -97,7 +97,7 @@ func TestFailureIsInvestigatedAndFixedThroughChat(t *testing.T) {
 		t.Errorf("Investigation = %+v, %v", v, err)
 	}
 
-	got, err := coord.Send(ctx, "直して", nil)
+	got, err := coord.Send(ctx, "直して", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
