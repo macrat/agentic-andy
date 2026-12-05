@@ -1,6 +1,7 @@
 package scenario_test
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -123,6 +124,36 @@ func TestFunctionsCarrySources(t *testing.T) {
 	}
 }
 
+// 再帰する関数でも、再帰呼び出しに渡した引数の出どころと、戻り値の型が求まること。
+func TestRecursiveFunctions(t *testing.T) {
+	r := check(t, `{
+		"functions": {
+			"pass": {"params": ["s", "n"], "steps": [
+				{"id": "c", "if": "$n > 0", "then": [
+					{"id": "a", "op": "artifact.read", "args": {"name": "x"}, "as": "x"},
+					{"id": "p", "call": "pass", "with": {"s": "$x", "n": "$n - 1"}}
+				], "else": [
+					{"id": "w", "op": "store.set", "args": {"key": "k"}, "with": {"value": "$s"}}
+				]}
+			]},
+			"count": {"params": ["n"], "steps": [
+				{"id": "z", "if": "$n <= 0", "then": [{"id": "r0", "return": "0"}]},
+				{"id": "m", "call": "count", "with": {"n": "$n - 1"}, "as": "m"},
+				{"id": "r1", "return": "$m + 1"}
+			]}
+		},
+		"steps": [
+			{"id": "go", "call": "pass", "with": {"s": "\"x\"", "n": "2"}},
+			{"id": "k", "call": "count", "with": {"n": "3"}, "as": "k"}
+		], "output": "$k"}`)
+	if !r.OK() {
+		t.Fatal(r.Err())
+	}
+	if !contains(sendsFor(r, "store"), "artifact") || r.Output.String() != "number" {
+		t.Fatalf("%+v %v", r.Sends, r.Output)
+	}
+}
+
 func TestStructuralErrors(t *testing.T) {
 	cases := map[string]string{
 		`{"steps": [{"id": "a", "set": {"x": "1"}}, {"id": "a", "set": {"y": "1"}}]}`:                       "重複",
@@ -156,26 +187,136 @@ func TestSignatureIgnoresStepIDsButNotFlows(t *testing.T) {
 	}
 }
 
+var inferEnv = map[string]any{
+	"o":  map[string]any{"a": 1.0, "b": []any{"x", "y"}, "c": map[string]any{"d": true}},
+	"xs": []any{map[string]any{"name": "p", "n": 1.0}, map[string]any{"name": "q", "n": 2.0}},
+	"s":  "ab",
+}
+
+func inferTypes() map[string]*scenario.Type {
+	env := map[string]*scenario.Type{}
+	for k, v := range inferEnv {
+		env[k] = scenario.TypeOf(v)
+	}
+	return env
+}
+
+// jq の式の型を、ユーザー定義の関数・パターン・reduce・foreach・代入・組み込み関数まで含めて推論できること。
 func TestInferTypes(t *testing.T) {
 	cases := map[string]string{
-		`{name: "a", n: 1}`:           `{n: number, name: string}`,
-		`[1, 2] | map(. * 2)`:         `number[]`,
-		`"x" | length`:                `number`,
-		`if true then 1 else "a" end`: `number | string`,
-		`{a: 1} | .a`:                 `number`,
-		`[{a: 1}, {a: "x"}] | .[0].a`: `null | number | string`,
-		`"a,b" | split(",")`:          `string[]`,
-		`getpath(["a"])`:              `不定`,
+		`{name: "a", n: 1}`:             `{n: number, name: string}`,
+		`[1, 2] | map(. * 2)`:           `number[]`,
+		`if true then 1 else "a" end`:   `number | string`,
+		`[{a: 1}, {a: "x"}] | .[0].a`:   `null | number | string`,
+		`getpath(["a"])`:                `null`,
+		`$o | getpath(["c", "d"])`:      `boolean`,
+		`def f($x): $x + 1; f(2)`:       `number`,
+		`def f(g): [g]; $o | f(.a, .b)`: `(number | string[])[]`,
+		`def fac: if . <= 1 then 1 else . * (. - 1 | fac) end; 5 | fac`: `number`,
+		`$o as {c: {d: $d}} | $d`:                   `boolean`,
+		`$xs as [$first] | $first.name`:             `null | string`,
+		`reduce $xs[] as $x (0; . + $x.n)`:          `number`,
+		`[foreach $xs[] as $x (0; . + 1; $x.name)]`: `string[]`,
+		`$o | .a |= tostring`:                       `{a: string, b: string[], c: {d: boolean}}`,
+		`$o | .c.d = 1`:                             `{a: number, b: string[], c: {d: number}}`,
+		`$o | .z //= 3`:                             `{a: number, b: string[], c: {d: boolean}, z: number}`,
+		`$o | del(.a)`:                              `{b: string[], c: {d: boolean}}`,
+		`$o | .b[] |= length`:                       `{a: number, b: number[], c: {d: boolean}}`,
+		`$o * {c: {e: 1}}`:                          `{a: number, b: string[], c: {d: boolean, e: number}}`,
+		`$o | map_values(tostring)`:                 `{a: string, b: string, c: string}`,
+		`$o | with_entries(.value |= tostring)`:     `{[string]: string}`,
+		`$xs | INDEX(.name)`:                        `{[string]: {n: number, name: string}}`,
+		`[[1, [2]], ["a"]] | flatten`:               `(number | string)[]`,
+		`$s | capture("(?<y>a)(?<z>b)?")`:           `{y: null | string, z: null | string}`,
+		`$s | [scan("a")]`:                          `string[]`,
+		`[$s, 1, null] | .[] | values`:              `number | string`,
+		`[$s, 1] | .[] | select(type == "number")`:  `number`,
+		`try error({code: 1}) catch .`:              `string | {code: number}`,
+		`$s | gmtime`:                               `number[]`,
+		`$s | fromjson`:                             `不定`,
 	}
 	for src, want := range cases {
-		e, err := scenario.CompileExpr(src, nil)
+		e, err := scenario.CompileExpr(src, []string{"o", "xs", "s"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := e.Infer(nil).String(); got != want {
+		if got := e.Infer(inferTypes()).String(); got != want {
 			t.Errorf("%s: %s を期待しましたが %s", src, want, got)
 		}
 	}
+}
+
+// 推論した型が、実際に評価した値の型を必ず含むこと。
+func TestInferredTypeContainsValue(t *testing.T) {
+	for _, src := range []string{
+		`$o | getpath([$s])`, `def r: [.[]? | r]; $o.b | r`, `$o as {a: $n, $b} | [$n, $b]`,
+		`reduce $xs[] as {name: $k} ({}; .[$k] = 1)`, `[foreach $xs[] as $x (0; . + 1; [., $x.name])]`,
+		`[$o | ..]`, `$o | .a = "x"`, `$o | .a += 1`, `$o | .b[0] = 1`, `$o + {z: 1}`, `$o[$s[0:1]]`,
+		`$o | keys`, `$xs | from_entries`, `$o | to_entries`, `[[1, [2]], ["a"]] | flatten(1)`,
+		`$s | match("a(?<x>b)")`, `$s | [scan("(a)")]`, `$o | [paths]`, `[1, 2] | add`, `[] | add`,
+		`$xs | map(.n) | add`, `$xs | group_by(.name)`, `[[1], [2]] | transpose`, `[[1, 2], [3]] | [combinations]`,
+		`$o | walk(if type == "number" then tostring else . end)`, `[$o | tostream]`, `[limit(2; $xs[])]`,
+		`$xs | first`, `[range(3)]`, `$o.b | min`, `[label $f | 1, break $f]`, `try error("x") catch .`,
+		`$s | .[1:]`, `$o | pick(.a)`, `$o | setpath(["c", "e"]; 1)`, `{($s): 1}`, `$s * 2`, `$s * 0`,
+		`null | .[2] = 1`, `$o | .. |= .`, `[2 | recurse(if . < 10 then . * 2 else empty end)]`,
+		`$o | to_entries | from_entries`, `$xs | sort_by(.n) | reverse`, `$o | [.[]]`, `$o | del(.c.d)`,
+		`$xs | map(select(.n > 1)) | .[0].name`, `$o | .c |= with_entries(.key |= ascii_upcase)`,
+		`$s | [splits("a")]`, `$s | ltrimstr("a")`, `[$xs[] | .name] | join(",")`,
+		`$o | .b as [$x, $y] | {$x, $y}`, `$o | . as {b: [$x]} ?// [$x] | $x`, `$xs | [.[] | to_entries[]]`,
+		`[$o | paths(type == "boolean")]`, `$o | getpath(["b", 1])`, `$o | delpaths([["a"]])`,
+		`[$xs[] | {(.name): .n}] | add`, `$o | .b |= map(length)`, `[$o | .b[], .c[]]`,
+	} {
+		e, err := scenario.CompileExpr(src, []string{"o", "xs", "s"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		inferred := e.Infer(inferTypes())
+		v, err := e.Eval(context.Background(), inferEnv)
+		if err != nil {
+			t.Fatalf("%s: %v", src, err)
+		}
+		if !containsType(inferred, scenario.TypeOf(v)) {
+			t.Errorf("%s: 推論した型 %s は値 %v (%s) を含みません", src, inferred, v, scenario.TypeOf(v))
+		}
+	}
+}
+
+// containsType は、型 v の値が必ず型 t に当てはまるかを返す。
+func containsType(t, v *scenario.Type) bool {
+	if t.Unknown {
+		return true
+	}
+	if v.Unknown || v.Kinds&^t.Kinds != 0 {
+		return false
+	}
+	if v.Kinds&scenario.KArray != 0 && v.Elem != nil && (t.Elem == nil || !containsType(t.Elem, v.Elem)) {
+		return false
+	}
+	if v.Kinds&scenario.KObject != 0 {
+		if t.Fields == nil {
+			if t.Rest == nil {
+				return true
+			}
+			for _, f := range v.Fields {
+				if !containsType(t.Rest, f) {
+					return false
+				}
+			}
+			return true
+		}
+		for k, f := range v.Fields {
+			tf, ok := t.Fields[k]
+			if !ok || !containsType(tf, f) {
+				return false
+			}
+		}
+		for k, tf := range t.Fields {
+			if _, ok := v.Fields[k]; !ok && !tf.Has(scenario.KNull) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // 引数をそのまま返す操作では、返した値の出どころに引数の出どころが残ること。

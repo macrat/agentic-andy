@@ -184,7 +184,7 @@ const TriggerVar = "trigger"
 // Check はシナリオの誤りを探し、読むもの・送るものを洗い出す。
 func Check(s *Scenario, cat Catalog, opts CheckOptions) *Report {
 	c := &checker{s: s, cat: cat, opts: opts, report: &Report{}, reads: map[string]*Type{}, sends: map[string][]Value{},
-		secrets: map[SecretUse]bool{}, exprs: map[string]*Expr{}, analyzing: map[string]bool{}, limits: map[string]LimitUse{}}
+		secrets: map[SecretUse]bool{}, exprs: map[string]*Expr{}, calls: map[string]*assumption{}, limits: map[string]LimitUse{}}
 	c.structure()
 	if !c.report.OK() {
 		return c.finish()
@@ -208,16 +208,17 @@ func Check(s *Scenario, cat Catalog, opts CheckOptions) *Report {
 }
 
 type checker struct {
-	s         *Scenario
-	cat       Catalog
-	opts      CheckOptions
-	report    *Report
-	reads     map[string]*Type
-	sends     map[string][]Value
-	secrets   map[SecretUse]bool
-	exprs     map[string]*Expr
-	analyzing map[string]bool
-	limits    map[string]LimitUse
+	s       *Scenario
+	cat     Catalog
+	opts    CheckOptions
+	report  *Report
+	reads   map[string]*Type
+	sends   map[string][]Value
+	secrets map[SecretUse]bool
+	exprs   map[string]*Expr
+	// calls は調べている途中の関数についての仮定。
+	calls  map[string]*assumption
+	limits map[string]LimitUse
 }
 
 type state struct {
@@ -271,8 +272,12 @@ type frame struct {
 	ret   Value
 }
 
+// errorf は誤りを記録する。繰り返しや再帰で同じステップを何度も調べるので、同じ誤りは 1 つにまとめる。
 func (c *checker) errorf(step, format string, args ...any) {
-	c.report.Errors = append(c.report.Errors, Problem{Step: step, Message: fmt.Sprintf(format, args...)})
+	p := Problem{Step: step, Message: fmt.Sprintf(format, args...)}
+	if !slices.Contains(c.report.Errors, p) {
+		c.report.Errors = append(c.report.Errors, p)
+	}
 }
 
 // structure は値の流れに関係しない形の誤りを探す。
@@ -608,6 +613,47 @@ func (c *checker) loop(s *Step, st *state, fr *frame, enter func(*state) *state)
 	return join(cur, c.block(s.Do, enter(cur), fr))
 }
 
+// callResult は関数の戻り値と、呼んだあとの状態を求める。再帰する関数は、
+// 再帰呼び出しに渡す引数と戻り値が収束するまで調べ直す。再帰呼び出しの中では、
+// 仮定している戻り値を返し、状態は nil にする。
+func (c *checker) callResult(name string, f *Function, inner *state) (Value, *state) {
+	if a, ok := c.calls[name]; ok {
+		a.args = join(a.args, inner)
+		return a.ret, nil
+	}
+	defer delete(c.calls, name)
+	a := &assumption{ret: Value{Type: never}}
+	c.calls[name] = a
+	for range maxLoopPasses {
+		args := join(inner, a.args)
+		ret := a.ret
+		ffr := &frame{scope: FuncScope(f)}
+		out := c.block(f.Steps, args, ffr)
+		if ffr.ret.Type == nil {
+			ffr.ret = Value{Type: TNull}
+		}
+		a.ret = joinValues(a.ret, ffr.ret)
+		if a.ret.Type.String() == ret.Type.String() && slices.Equal(a.ret.Sources, ret.Sources) && join(inner, a.args).equal(args) {
+			return a.ret, out
+		}
+	}
+	// 決まらないときは、引数と戻り値の型を不定にして打ち切る。
+	args := join(inner, a.args).clone()
+	for k, v := range args.vars {
+		args.vars[k] = Value{Type: TUnknown, Sources: v.Sources}
+	}
+	a.ret = Value{Type: TUnknown, Sources: a.ret.Sources}
+	ffr := &frame{scope: FuncScope(f)}
+	out := c.block(f.Steps, args, ffr)
+	return Value{Type: TUnknown, Sources: unionSources(a.ret.Sources, ffr.ret.Sources)}, out
+}
+
+// assumption は、調べている途中の関数について仮定している戻り値と、再帰呼び出しに渡された引数。
+type assumption struct {
+	ret  Value
+	args *state
+}
+
 func (c *checker) call(s *Step, st *state, fr *frame) *state {
 	f := c.s.Functions[s.Call]
 	inner := &state{vars: map[string]Value{}, pools: st.pools}
@@ -622,23 +668,8 @@ func (c *checker) call(s *Step, st *state, fr *frame) *state {
 	if cond, ok := st.vars["\x00cond"]; ok {
 		inner = taintAll(inner, cond.Sources)
 	}
-	var ret Value
-	if c.analyzing[s.Call] {
-		// 再帰呼び出し。引数の出どころをすべて引き継いだ不定の値とみなす。
-		var srcs []string
-		for _, v := range inner.vars {
-			srcs = unionSources(srcs, v.Sources)
-		}
-		ret = Value{Type: TUnknown, Sources: srcs}
-	} else {
-		c.analyzing[s.Call] = true
-		ffr := &frame{scope: FuncScope(f)}
-		out := c.block(f.Steps, inner, ffr)
-		c.analyzing[s.Call] = false
-		if ffr.ret.Type == nil {
-			ffr.ret = Value{Type: TNull}
-		}
-		ret = ffr.ret
+	ret, out := c.callResult(s.Call, f, inner)
+	if out != nil {
 		st = st.clone()
 		st.pools = out.pools
 	}

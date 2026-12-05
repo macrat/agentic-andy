@@ -118,7 +118,7 @@ func (t *Type) valueType() *Type {
 	return u
 }
 
-// Field はオブジェクトのキー key を引いた結果の型。オブジェクトでなければ null を含む。
+// Field はオブジェクトのキー key を引いた結果の型。null から引くと null、ほかの種類から引くとエラー(never)。
 func (t *Type) Field(key string) *Type {
 	if t.Unknown {
 		return TUnknown
@@ -142,7 +142,7 @@ func (t *Type) Field(key string) *Type {
 		r = Union(r, TNull)
 	}
 	if r == nil {
-		return TNull
+		return never
 	}
 	return r
 }
@@ -163,29 +163,25 @@ func (t *Type) Index() *Type {
 		r = Union(r, TNull)
 	}
 	if r == nil {
-		return TNull
+		return never
 	}
 	return r
 }
 
-// Iter は .[] で取り出せる値の型。
+// Iter は .[] で取り出せる値の型。何も取り出せなければ never。
 func (t *Type) Iter() *Type {
 	if t.Unknown {
 		return TUnknown
 	}
 	var r *Type
-	if t.Kinds&KArray != 0 {
-		if t.Elem == nil {
-			r = TNull
-		} else {
-			r = t.Elem
-		}
+	if t.Kinds&KArray != 0 && t.Elem != nil {
+		r = t.Elem
 	}
-	if t.Kinds&KObject != 0 {
+	if t.Kinds&KObject != 0 && (t.Fields == nil || len(t.Fields) > 0) {
 		r = Union(r, t.valueType())
 	}
 	if r == nil {
-		return TUnknown
+		return never
 	}
 	return r
 }
