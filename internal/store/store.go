@@ -364,10 +364,10 @@ type Run struct {
 	State     State
 	// WaitUntil は、待つステップで待っているときの待ち終わる日時。待っていなければゼロ。
 	WaitUntil time.Time
-	Output  json.RawMessage
-	Error   json.RawMessage
-	Created time.Time
-	Updated time.Time
+	Output    json.RawMessage
+	Error     json.RawMessage
+	Created   time.Time
+	Updated   time.Time
 }
 
 // State は実行の状態。
@@ -539,7 +539,9 @@ func (s *Store) Run(ctx context.Context, id string) (Run, error) {
 }
 
 // RunState は実行の状態だけを返す。
-func (s *Store) RunState(ctx context.Context, id string) (State, error) { return runState(ctx, s.db, id) }
+func (s *Store) RunState(ctx context.Context, id string) (State, error) {
+	return runState(ctx, s.db, id)
+}
 
 func runState(ctx context.Context, q querier, id string) (State, error) {
 	var state string
