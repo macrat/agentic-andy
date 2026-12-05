@@ -1,7 +1,7 @@
 import { VscodeCheckbox } from "@vscode-elements/react-elements";
 import type { ReactNode } from "react";
 import { Link } from "wouter";
-import { problemsOf, type RunSummary } from "./api.ts";
+import { problemsOf, type RunSummary, type Trigger } from "./api.ts";
 import { states, useSetEnabled, when } from "./queries.ts";
 
 export const Icon = ({ name, slot }: { name: string; slot?: string }) => (
@@ -19,6 +19,19 @@ export const Failure = ({ error }: { error: unknown }) =>
       </p>
     ))
     : null;
+
+/** 自動で起動するきっかけ。なければ頼んだときだけ動く。 */
+export const TriggerLabel = ({ trigger }: { trigger?: Trigger }) =>
+  trigger?.watch
+    ? (
+      <>
+        フォルダ <code>{trigger.watch.folder}</code> に <code>{trigger.watch.pattern}</code>{" "}
+        が置かれるか変わったとき
+      </>
+    )
+    : trigger?.schedule
+    ? <>スケジュール <code>{trigger.schedule}</code></>
+    : <>頼んだとき</>;
 
 /** 画面の見出し。actions は右端に並べる。 */
 export const Header = (

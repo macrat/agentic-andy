@@ -8,7 +8,13 @@ export type Scenario = {
   params?: Record<string, unknown>;
 } & Record<string, unknown>;
 
-export type Trigger = { schedule: string; args?: Record<string, unknown> };
+/** 自動で起動するきっかけ。schedule と watch のどちらか 1 つを持つ。 */
+export type Trigger = {
+  schedule?: string;
+  /** folder に pattern に合うファイルが置かれるか変わったら、そのファイルを引数 param に渡して起動する。 */
+  watch?: { folder: string; pattern: string; param: string };
+  args?: Record<string, unknown>;
+};
 
 /** タスクの書き出しと読み込みに使う形。PUT /tasks/{name}/draft の本文と同じ。 */
 export type TaskDocument = { trigger?: Trigger; scenario: Scenario };

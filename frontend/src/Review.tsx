@@ -4,7 +4,7 @@ import { useMemo } from "react";
 import { api, type Flow, pretty, type Revision, type Task } from "./api.ts";
 import { JsonEditor } from "./JsonEditor.tsx";
 import { when } from "./queries.ts";
-import { Failure, Icon } from "./ui.tsx";
+import { Failure, Icon, TriggerLabel } from "./ui.tsx";
 
 const families: Record<string, string> = {
   browser: "ブラウザ",
@@ -28,8 +28,8 @@ function Destination({ to }: { to: string }) {
 }
 
 /**
- * 渡すデータの出どころ(`param:引数`・`secret:名前`・`操作:ステップ`)。
- * 引数と秘密情報は名前で、操作で得たものは操作の種類ごとにまとめて出す。
+ * 渡すデータの出どころ(`param:引数`・`secret:名前`・`watch:フォルダ`・`操作:ステップ`)。
+ * 引数・秘密情報・見張るフォルダは名前で、操作で得たものは操作の種類ごとにまとめて出す。
  */
 function sources(from: string[]) {
   const named: string[] = [];
@@ -38,6 +38,7 @@ function sources(from: string[]) {
     const [kind, name] = s.split(/:(.*)/);
     if (kind === "param") named.push(`引数 ${name}`);
     else if (kind === "secret") named.push(`秘密情報 ${name}`);
+    else if (kind === "watch") named.push(`フォルダ ${name} に置かれたファイル`);
     else families.add(family(kind));
   }
   if (families.size) named.push(`${[...families].join("・")}で得た内容`);
@@ -72,14 +73,8 @@ export function Facts(
       <dl className="facts">
         <dt>起動 {changed(trigger, base?.trigger)}</dt>
         <dd>
-          {trigger
-            ? (
-              <>
-                スケジュール <code>{trigger.schedule}</code>
-                {next && ` · 次回 ${when(next)}`}
-              </>
-            )
-            : "頼んだときだけ動きます"}
+          <TriggerLabel trigger={trigger} />
+          {next && ` · 次回 ${when(next)}`}
         </dd>
         <dt>アクセスするサイト {changed(scenario.origins, base?.scenario.origins)}</dt>
         <dd>

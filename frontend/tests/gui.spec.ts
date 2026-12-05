@@ -46,7 +46,14 @@ test("チャットで頼んだタスクを、その場のカードで承認す�
         approved: false,
         enabled: false,
         pending: true,
-        draft: { ...state.tasks["daily-report"].current!, version: "v9" },
+        draft: {
+          ...state.tasks["daily-report"].current!,
+          version: "v9",
+          trigger: {
+            watch: { folder: "C:\\Invoices", pattern: "*.pdf", param: "keyword" },
+          },
+          flows: [{ step: "post", path: "/steps/1", to: "browser.click:https://example.com", from: ["watch:C:\\Invoices"] }],
+        },
       };
       return [{ kind: "task", id: "invoice-inbox" }];
     },
@@ -56,8 +63,8 @@ test("チャットで頼んだタスクを、その場のカードで承認す�
   await expect(chat.locator(".message.user", { hasText: "請求書をまとめたい" }))
     .toBeVisible();
   const card = chat.getByRole("region", { name: "invoice-inbox の承認" });
-  await expect(card.getByText("スケジュール 0 9 * * 1-5")).toBeVisible();
-  await expect(card.getByText("引数 keyword")).toBeVisible();
+  await expect(card.getByText("フォルダ C:\\Invoices に *.pdf が置かれるか変わったとき")).toBeVisible();
+  await expect(card.getByText("フォルダ C:\\Invoices に置かれたファイル")).toBeVisible();
   await card.getByRole("button", { name: "承認する" }).click();
 
   await expect(chat.getByRole("link", { name: "invoice-inbox" })).toBeVisible();

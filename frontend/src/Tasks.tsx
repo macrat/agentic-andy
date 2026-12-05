@@ -12,7 +12,7 @@ import {
   useTasks,
   when,
 } from "./queries.ts";
-import { EnabledToggle, Failure, Header, Icon, RunLink } from "./ui.tsx";
+import { EnabledToggle, Failure, Header, Icon, RunLink, TriggerLabel } from "./ui.tsx";
 
 /**
  * タスクを JSON のファイルから読み込む。ファイル名がタスクの名前になり、下書きとして置くので、
@@ -159,7 +159,7 @@ export function TaskList() {
                     {t.pending && <VscodeBadge>承認待ち</VscodeBadge>}
                   </td>
                   <td>
-                    {t.trigger ? <code>{t.trigger.schedule}</code> : "頼んだとき"}
+                    <TriggerLabel trigger={t.trigger} />
                   </td>
                   <td>{when(t.next)}</td>
                   <td>{t.last && <RunLink run={t.last} />}</td>
