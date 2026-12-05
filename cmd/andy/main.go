@@ -5,6 +5,7 @@
 //	andy schema                                         タスクを書くための JSON Schema を出す
 //
 // どちらの常駐でも、手元からだけ使える HTTP で画面と API(/api)を出す。
+// ログは標準エラーと、データのフォルダの logs/andy.log に出す。
 package main
 
 //go:generate go tool go-winres make --in winres/winres.json --arch amd64,arm64
@@ -15,6 +16,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -24,6 +26,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"gopkg.in/natefinch/lumberjack.v2"
 
 	"github.com/macrat/agentic-andy/frontend"
 	"github.com/macrat/agentic-andy/internal/api"
@@ -42,13 +46,12 @@ func main() {
 }
 
 func run(args []string) error {
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return desktop(args, log)
+		return desktop(args)
 	}
 	switch args[0] {
 	case "serve":
-		return serve(args[1:], log)
+		return serve(args[1:])
 	case "schema":
 		e := json.NewEncoder(os.Stdout)
 		e.SetIndent("", "  ")
@@ -67,26 +70,55 @@ type server struct {
 	errc chan error
 }
 
-// start はフラグを読み、HTTP で待ち受けてサービスを開く。
-func start(name string, args []string, log *slog.Logger) (*server, error) {
+// config は常駐のフラグ。
+type config struct {
+	addr string
+	dir  string
+}
+
+// boot はフラグを読み、ログを開く。ログは終わるときに閉じる。
+func boot(name string, args []string) (config, *slog.Logger, io.Closer, error) {
+	var c config
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	addr := fs.String("addr", "127.0.0.1:7391", "待ち受けるアドレス。手元のアドレスだけ")
-	dir := fs.String("data", defaultDataDir(), "データを置くフォルダ")
+	fs.StringVar(&c.addr, "addr", "127.0.0.1:7391", "待ち受けるアドレス。手元のアドレスだけ")
+	fs.StringVar(&c.dir, "data", defaultDataDir(), "データを置くフォルダ")
 	if err := fs.Parse(args); err != nil {
-		return nil, err
+		return c, nil, nil, err
 	}
-	host, _, err := net.SplitHostPort(*addr)
+	log, file, err := openLog(c.dir)
+	return c, log, file, err
+}
+
+// openLog は、標準エラーと、データのフォルダの logs/andy.log に出すログを作る。
+// トレイに常駐する Windows の画面のアプリには標準エラーがないので、ファイルにも残す。ファイルは大きくなると切り替え、古いものは消す。
+func openLog(dir string) (*slog.Logger, io.Closer, error) {
+	logs := filepath.Join(dir, "logs")
+	if err := os.MkdirAll(logs, 0o700); err != nil {
+		return nil, nil, err
+	}
+	file := &lumberjack.Logger{
+		Filename:   filepath.Join(logs, "andy.log"),
+		MaxSize:    10, // MB
+		MaxBackups: 5,
+		MaxAge:     30, // 日
+	}
+	return slog.New(slog.NewMultiHandler(slog.NewTextHandler(file, nil), slog.NewTextHandler(os.Stderr, nil))), file, nil
+}
+
+// start は HTTP で待ち受けてサービスを開く。
+func start(c config, log *slog.Logger) (*server, error) {
+	host, _, err := net.SplitHostPort(c.addr)
 	if err != nil {
 		return nil, err
 	}
 	if !api.IsLocalHost(host) {
-		return nil, fmt.Errorf("手元のアドレスでだけ待ち受けます: %s", *addr)
+		return nil, fmt.Errorf("手元のアドレスでだけ待ち受けます: %s", c.addr)
 	}
-	l, err := net.Listen("tcp", *addr)
+	l, err := net.Listen("tcp", c.addr)
 	if err != nil {
 		return nil, err
 	}
-	svc, err := service.Open(service.Options{Dir: *dir, Secrets: secrets.Keyring{}, Catalog: ops.Catalog, Logger: log})
+	svc, err := service.Open(service.Options{Dir: c.dir, Secrets: secrets.Keyring{}, Families: ops.Families, Logger: log})
 	if err != nil {
 		l.Close()
 		return nil, err
@@ -101,7 +133,7 @@ func start(name string, args []string, log *slog.Logger) (*server, error) {
 		errc: make(chan error, 1),
 	}
 	go func() { s.errc <- s.srv.Serve(l) }()
-	log.Info("待ち受けています", "url", s.url, "data", *dir)
+	log.Info("待ち受けています", "url", s.url, "data", c.dir)
 	return s, nil
 }
 
@@ -111,8 +143,13 @@ func (s *server) close() error {
 	return errors.Join(s.srv.Shutdown(ctx), s.svc.Close())
 }
 
-func serve(args []string, log *slog.Logger) error {
-	s, err := start("serve", args, log)
+func serve(args []string) error {
+	c, log, file, err := boot("serve", args)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	s, err := start(c, log)
 	if err != nil {
 		return err
 	}
@@ -126,12 +163,17 @@ func serve(args []string, log *slog.Logger) error {
 	}
 }
 
-func desktop(args []string, log *slog.Logger) error {
+func desktop(args []string) error {
+	c, log, file, err := boot("andy", args)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
 	app, err := gui.New(log)
 	if err != nil {
 		return err
 	}
-	s, err := start("andy", args, log)
+	s, err := start(c, log)
 	if err != nil {
 		return err
 	}

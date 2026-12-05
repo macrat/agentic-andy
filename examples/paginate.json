@@ -71,6 +71,13 @@
             "$ref": "pages.rows"
           }
         }
+      },
+      {
+        "id": "keep",
+        "op": "artifact.save",
+        "args": {
+          "path": "names.json"
+        }
       }
     ],
     "output": {

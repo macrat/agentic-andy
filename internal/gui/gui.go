@@ -4,8 +4,14 @@
 package gui
 
 import (
+	"crypto/rand"
 	_ "embed"
+	"errors"
+	"io/fs"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -23,6 +29,12 @@ type App struct {
 // New はアプリを作る。すでに動いていれば、そちらの窓を前に出してこのプロセスを終える。
 func New(log *slog.Logger) (*App, error) {
 	a := &App{}
+	// 画面は手元の API を開くだけで残すべきものはないので、WebView2 のデータはキャッシュのフォルダに置き、起動のたびに消す。
+	// Wails は WebView2 の InPrivate を選べない。
+	var webview string
+	if dir, err := os.UserCacheDir(); err == nil && runtime.GOOS == "windows" {
+		webview = filepath.Join(dir, "agentic-andy", "webview2")
+	}
 	a.app = application.New(application.Options{
 		Name:   "Agentic Andy",
 		Logger: log,
@@ -30,8 +42,27 @@ func New(log *slog.Logger) (*App, error) {
 			UniqueID:               "com.github.macrat.agentic-andy",
 			OnSecondInstanceLaunch: func(application.SecondInstanceData) { a.show() },
 		},
-		Mac: application.MacOptions{ActivationPolicy: application.ActivationPolicyAccessory},
+		Mac:     application.MacOptions{ActivationPolicy: application.ActivationPolicyAccessory},
+		Windows: application.WindowsOptions{WebviewUserDataPath: webview},
 	})
+	// 2 つ目の起動は application.New で終わるので、ここに来るのは 1 つ目だけ。まだ WebView2 は動いていない。
+	// 前回のものは脇へ移し、消すのは窓を出すのを待たせずに裏で行う
+	if webview != "" {
+		if err := os.Rename(webview, webview+".old-"+rand.Text()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		if err := os.MkdirAll(webview, 0o700); err != nil {
+			return nil, err
+		}
+		go func() {
+			old, _ := filepath.Glob(webview + ".old-*")
+			for _, d := range old {
+				if err := os.RemoveAll(d); err != nil {
+					log.Warn("前回の画面のデータを消せません", "path", d, "error", err)
+				}
+			}
+		}()
+	}
 	return a, nil
 }
 

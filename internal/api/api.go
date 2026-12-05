@@ -7,6 +7,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -115,6 +117,45 @@ func New(s *service.Service, log *slog.Logger) http.Handler {
 	})
 	route("GET /api/runs/{id}/events", h.runEvents)
 	route("GET /api/events", h.allEvents)
+	route("DELETE /api/runs/{id}", func(w http.ResponseWriter, r *http.Request) error {
+		return noContent(w, s.DeleteRun(r.Context(), r.PathValue("id")))
+	})
+	route("GET /api/artifacts", func(w http.ResponseWriter, r *http.Request) error {
+		q := r.URL.Query()
+		v, err := s.Artifacts(r.Context(), service.ArtifactFilter{Run: q.Get("run"), Task: q.Get("task")})
+		return ok(w, v, err)
+	})
+	route("PUT /api/tasks/{name}/artifacts/{artifact}", func(w http.ResponseWriter, r *http.Request) error {
+		var body struct {
+			// Content はファイルの中身の Base64。
+			Content []byte `json:"content"`
+		}
+		if err := read(r, &body); err != nil {
+			return err
+		}
+		v, err := s.PutArtifact(r.Context(), r.PathValue("name"), r.PathValue("artifact"), bytes.NewReader(body.Content))
+		return ok(w, v, err)
+	})
+	route("GET /api/runs/{id}/artifacts/{name}", h.artifact)
+	route("GET /api/kv", func(w http.ResponseWriter, r *http.Request) error {
+		v, err := s.Values(r.Context(), r.URL.Query().Get("store"))
+		return ok(w, v, err)
+	})
+	route("PUT /api/kv/{store}/{key}", func(w http.ResponseWriter, r *http.Request) error {
+		var body struct {
+			Value any `json:"value"`
+		}
+		if err := read(r, &body); err != nil {
+			return err
+		}
+		return noContent(w, s.SetValue(r.Context(), r.PathValue("store"), r.PathValue("key"), body.Value))
+	})
+	route("DELETE /api/kv/{store}/{key}", func(w http.ResponseWriter, r *http.Request) error {
+		return noContent(w, s.DeleteValue(r.Context(), r.PathValue("store"), r.PathValue("key")))
+	})
+	route("DELETE /api/runs/{id}/artifacts/{name}", func(w http.ResponseWriter, r *http.Request) error {
+		return noContent(w, s.DeleteArtifact(r.Context(), r.PathValue("id"), r.PathValue("name")))
+	})
 	route("POST /api/runs/{id}/resume", func(w http.ResponseWriter, r *http.Request) error {
 		return noContent(w, s.Resume(r.Context(), r.PathValue("id")))
 	})
@@ -180,6 +221,41 @@ func New(s *service.Service, log *slog.Logger) http.Handler {
 		return status(http.StatusNotFound, diag.List{{Message: "ない API です: " + r.Method + " " + r.URL.Path}})
 	})
 	return h.guard(mux)
+}
+
+// inline は、その場で開いてもスクリプトが動かない種類。ほかはダウンロードさせる。
+// アーティファクトは外のサイトから来たものでありうるので、API と同じオリジンで HTML などを開かせない。
+var inline = map[string]bool{
+	"application/pdf": true, "application/json": true, "text/plain": true, "text/csv": true,
+	"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true,
+}
+
+// artifact はアーティファクトの中身を返す。?download=1 か、その場で開くと危ない種類ならダウンロードさせる。
+func (h *handler) artifact(w http.ResponseWriter, r *http.Request) error {
+	f, a, err := h.s.OpenArtifact(r.Context(), r.PathValue("id"), r.PathValue("name"))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	ctype := mime.TypeByExtension(filepath.Ext(a.Name))
+	if ctype == "" {
+		head := make([]byte, 512)
+		n, _ := io.ReadFull(f, head)
+		ctype = http.DetectContentType(head[:n])
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+	}
+	media, _, _ := mime.ParseMediaType(ctype)
+	disposition := "inline"
+	if r.URL.Query().Get("download") == "1" || !inline[media] {
+		disposition = "attachment"
+	}
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": a.Name}))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, a.Name, a.Created, f)
+	return nil
 }
 
 type secretBody struct {
