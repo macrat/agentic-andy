@@ -129,8 +129,11 @@ func (d *DB) RunsByStatus(status string) ([]*Run, error) {
 	return d.queryRuns(`SELECT `+runCols+` FROM runs WHERE status = ? ORDER BY started_at`, status)
 }
 
-// OpenRuns はタスクの終わっていない実行(シナリオと途中の状態は省く)。
+// OpenRuns はタスクの終わっていない実行(シナリオと途中の状態は省く)。taskID が空ならすべてのタスクの。
 func (d *DB) OpenRuns(taskID string) ([]*Run, error) {
+	if taskID == "" {
+		return d.queryRuns(`SELECT ` + runListCols + ` FROM runs WHERE task_id IS NOT NULL AND ended_at IS NULL ORDER BY started_at`)
+	}
 	return d.queryRuns(`SELECT `+runListCols+` FROM runs WHERE task_id = ? AND ended_at IS NULL ORDER BY started_at`, taskID)
 }
 

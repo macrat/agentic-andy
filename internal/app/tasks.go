@@ -232,16 +232,44 @@ func (a *App) DeleteTask(author, id string) (approval string, err error) {
 	return "", nil
 }
 
-// TaskView は画面や CLI に出すタスクの姿。
+// TaskProgress はタスクの次の実行と、動いている実行。
+type TaskProgress struct {
+	NextRun *time.Time  `json:"nextRun,omitempty"`
+	Running int         `json:"running"`
+	Waiting []time.Time `json:"waiting"` // 待機中の実行が再開する時刻
+}
+
+func progress(t *store.Task, triggers []Trigger, open []*store.Run) TaskProgress {
+	p := TaskProgress{Waiting: []time.Time{}}
+	if t.Enabled && t.ActiveVersion > 0 {
+		now := time.Now()
+		for _, tr := range triggers {
+			if n, ok := tr.Next(now); ok && (p.NextRun == nil || n.Before(*p.NextRun)) {
+				p.NextRun = &n
+			}
+		}
+	}
+	for _, r := range open {
+		switch r.Status {
+		case store.RunRunning:
+			p.Running++
+		case store.RunWaiting:
+			if r.WaitUntil != nil {
+				p.Waiting = append(p.Waiting, *r.WaitUntil)
+			}
+		}
+	}
+	return p
+}
+
+// TaskView はタスクの詳細。
 type TaskView struct {
 	*store.Task
+	TaskProgress
 	Active   *VersionView `json:"active,omitempty"`
 	Pending  *VersionView `json:"pending,omitempty"`
 	Approval string       `json:"approval,omitempty"`
-	NextRun  *time.Time   `json:"nextRun,omitempty"`
 	LastRun  *store.Run   `json:"lastRun,omitempty"`
-	Running  int          `json:"running"`
-	Waiting  []time.Time  `json:"waiting"`
 }
 
 // VersionView はバージョンと、その静的チェックの結果。
@@ -264,21 +292,15 @@ func (a *App) TaskView(id string) (*TaskView, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &TaskView{Task: t, Waiting: []time.Time{}}
+	v := &TaskView{Task: t}
+	var triggers []Trigger
 	if t.ActiveVersion > 0 {
 		av, err := a.DB.Version(id, t.ActiveVersion)
 		if err != nil {
 			return nil, err
 		}
 		v.Active = versionView(av)
-		if t.Enabled {
-			now := time.Now()
-			for _, tr := range v.Active.Triggers {
-				if n, ok := tr.Next(now); ok && (v.NextRun == nil || n.Before(*v.NextRun)) {
-					v.NextRun = &n
-				}
-			}
-		}
+		triggers = v.Active.Triggers
 	}
 	pv, err := a.DB.PendingVersion(id)
 	if err != nil {
@@ -299,31 +321,39 @@ func (a *App) TaskView(id string) (*TaskView, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range open {
-		switch r.Status {
-		case store.RunRunning:
-			v.Running++
-		case store.RunWaiting:
-			if r.WaitUntil != nil {
-				v.Waiting = append(v.Waiting, *r.WaitUntil)
-			}
-		}
-	}
+	v.TaskProgress = progress(t, triggers, open)
 	return v, nil
 }
 
-func (a *App) TaskViews() ([]*TaskView, error) {
-	ts, err := a.DB.Tasks()
+// TaskRow はタスクの一覧の 1 行。
+type TaskRow struct {
+	*store.Task
+	TaskProgress
+	Triggers   []Trigger `json:"triggers"`
+	Pending    bool      `json:"pending"`              // 承認待ちのバージョンがある
+	LastStatus string    `json:"lastStatus,omitempty"` // 最後の実行の状態
+}
+
+// TaskRows はタスクの一覧を作った順に返す。
+func (a *App) TaskRows() ([]*TaskRow, error) {
+	ss, err := a.DB.TaskSummaries()
 	if err != nil {
 		return nil, err
 	}
-	out := []*TaskView{}
-	for _, t := range ts {
-		v, err := a.TaskView(t.ID)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, v)
+	open, err := a.DB.OpenRuns("")
+	if err != nil {
+		return nil, err
+	}
+	byTask := map[string][]*store.Run{}
+	for _, r := range open {
+		byTask[r.TaskID] = append(byTask[r.TaskID], r)
+	}
+	out := make([]*TaskRow, len(ss))
+	for i, s := range ss {
+		row := &TaskRow{Task: s.Task, Pending: s.Pending, LastStatus: s.LastStatus, Triggers: []Trigger{}}
+		_ = json.Unmarshal(s.Triggers, &row.Triggers)
+		row.TaskProgress = progress(s.Task, row.Triggers, byTask[s.ID])
+		out[i] = row
 	}
 	return out, nil
 }

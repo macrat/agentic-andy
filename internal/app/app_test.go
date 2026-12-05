@@ -245,8 +245,8 @@ func TestCoordinatorAddsTaskWithApproval(t *testing.T) {
 	if msgs[1].CardKind != "approval" || msgs[2].Text != "登録しました。承認をお願いします。" {
 		t.Fatalf("%+v %+v", msgs[1], msgs[2])
 	}
-	tasks, _ := a.TaskViews()
-	if len(tasks) != 1 || tasks[0].Pending == nil || tasks[0].NextRun != nil {
+	tasks, _ := a.TaskRows()
+	if len(tasks) != 1 || !tasks[0].Pending || tasks[0].NextRun != nil {
 		t.Fatal("承認待ちのタスクに次の実行がある", tasks)
 	}
 	if h, _ := a.DB.History(); len(h) != 6 {

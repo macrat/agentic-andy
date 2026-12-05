@@ -81,7 +81,7 @@ func (s *Service) SetSecret(origin, name, value string) error {
 }
 func (s *Service) DeleteSecret(origin, name string) error { return s.a.DeleteSecret(origin, name) }
 
-func (s *Service) Tasks() ([]*app.TaskView, error)       { return s.a.TaskViews() }
+func (s *Service) Tasks() ([]*app.TaskRow, error)        { return s.a.TaskRows() }
 func (s *Service) Task(id string) (*app.TaskView, error) { return s.a.TaskView(id) }
 
 // Check はシナリオを確かめる(編集中に誤りを示すため)。

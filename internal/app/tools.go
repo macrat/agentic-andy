@@ -55,24 +55,8 @@ func (a *App) tools(r role) []*agent.Tool {
 		&agent.Tool{Name: "list_tasks", Summary: "タスクの一覧", Description: "タスクの ID・タイトル・有効か・次の実行・最後の結果・承認待ちかを返す。",
 			Schema: agent.Schema(map[string]any{}),
 			Run: func(ctx context.Context, _ json.RawMessage) (string, error) {
-				vs, err := a.TaskViews()
-				if err != nil {
-					return "", err
-				}
-				type row struct {
-					ID, Title, LastStatus string
-					Enabled, Pending      bool
-					NextRun               any
-				}
-				out := []row{}
-				for _, v := range vs {
-					rw := row{ID: v.ID, Title: v.Title, Enabled: v.Enabled, Pending: v.Pending != nil, NextRun: v.NextRun}
-					if v.LastRun != nil {
-						rw.LastStatus = v.LastRun.Status
-					}
-					out = append(out, rw)
-				}
-				return agent.JSON(out), nil
+				rows, err := a.TaskRows()
+				return agent.JSON(rows), err
 			}},
 		&agent.Tool{Name: "get_task", Summary: "タスクの詳細(シナリオ・起動のきっかけ・読むもの送るもの)", Description: "id のタスクの、有効なバージョンと承認待ちのバージョンを返す。",
 			Schema: agent.Schema(map[string]any{"id": strProp}, "id"),

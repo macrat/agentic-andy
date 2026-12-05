@@ -74,7 +74,7 @@ export function installMock(initial: { setupNeeded?: boolean } = {}) {
       emit("settings");
     },
     DeleteSecret: (origin: string, name: string) => { s.secrets = s.secrets.filter((x: Any) => !(x.origin === origin && x.name === name)); emit("settings"); },
-    Tasks: () => s.tasks,
+    Tasks: () => s.tasks.map((t: Any) => ({ ...t, triggers: t.active?.triggers ?? [], pending: !!t.pending, lastStatus: t.lastRun?.status })),
     Task: (id: string) => { const t = s.tasks.find((x: Any) => x.id === id); if (!t) throw new Error("見つかりません"); return t; },
     Check: (v: Any) => {
       const errors: Any[] = [];

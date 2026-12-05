@@ -119,7 +119,7 @@ func NewMCPServer(a *app.App) *mcp.Server {
 		r.Scenario = nil
 		return r, nil
 	})
-	tool(s, "task_list", "タスクの一覧", func(ctx context.Context, _ struct{}) (any, error) { return a.TaskViews() })
+	tool(s, "task_list", "タスクの一覧", func(ctx context.Context, _ struct{}) (any, error) { return a.TaskRows() })
 	tool(s, "task_get", "タスクの詳細", func(ctx context.Context, in idArg) (any, error) { return a.TaskView(in.ID) })
 	tool(s, "task_add", "タスクを追加する", func(ctx context.Context, in taskArg) (any, error) {
 		spec, err := in.spec()

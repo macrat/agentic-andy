@@ -31,10 +31,9 @@ export type RunStatus = "running" | "waiting" | "succeeded" | "failed" | "cancel
 export type Investigation = { cause: string; confidence: string; fix: string };
 export type RunEvent = { seq: number; at: string; step: string; kind: string; message: string; data?: unknown };
 export type RunView = Run & { taskTitle?: string; events: RunEvent[]; canResume: boolean; canCancel: boolean; awaitingDecision: boolean };
-export type TaskView = Task & {
-  active?: Version; pending?: Version; approval?: string; nextRun?: string; lastRun?: Run;
-  running: number; waiting: string[];
-};
+export type TaskProgress = { nextRun?: string; running: number; waiting: string[] };
+export type TaskView = Task & TaskProgress & { active?: Version; pending?: Version; approval?: string; lastRun?: Run };
+export type TaskRow = Task & TaskProgress & { triggers: Trigger[]; pending: boolean; lastStatus?: RunStatus };
 export type ChatMessage = {
   id: number; at: string; role: "user" | "coordinator"; text: string;
   cardKind?: "approval" | "secret" | "failure"; cardRef?: string; attachments?: string[];
@@ -85,7 +84,7 @@ export const api = {
   secrets: () => call<SecretRef[]>("Secrets"),
   setSecret: (origin: string, name: string, value: string) => call<void>("SetSecret", origin, name, value),
   deleteSecret: (origin: string, name: string) => call<void>("DeleteSecret", origin, name),
-  tasks: () => call<TaskView[]>("Tasks"),
+  tasks: () => call<TaskRow[]>("Tasks"),
   task: (id: string) => call<TaskView>("Task", id),
   check: (scenario: Scenario, triggers: Trigger[]) => call<Report>("Check", scenario, triggers),
   saveTask: (id: string, spec: TaskSpec) => call<SaveTaskResult>("SaveTask", id, spec),

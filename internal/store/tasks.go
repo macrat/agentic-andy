@@ -225,3 +225,39 @@ func (d *DB) ActiveTriggers() (map[string]json.RawMessage, error) {
 	}
 	return out, rows.Err()
 }
+
+// TaskSummary はタスクの一覧の 1 行。シナリオと静的チェックの結果は読まない。
+type TaskSummary struct {
+	*Task
+	Triggers   json.RawMessage // 有効なバージョンの起動のきっかけ
+	Pending    bool            // 承認待ちのバージョンがある
+	LastStatus string          // 最後の実行の状態
+}
+
+// TaskSummaries はタスクの一覧を作った順に返す。
+func (d *DB) TaskSummaries() ([]*TaskSummary, error) {
+	rows, err := d.db.Query(`SELECT t.id, t.title, t.description, t.enabled, t.browser_visible, COALESCE(t.active_version, 0), t.created_at, t.updated_at,
+		COALESCE(v.triggers, '[]'),
+		EXISTS(SELECT 1 FROM task_versions p WHERE p.task_id = t.id AND p.status = ?),
+		COALESCE((SELECT r.status FROM runs r WHERE r.task_id = t.id ORDER BY r.started_at DESC LIMIT 1), '')
+		FROM tasks t LEFT JOIN task_versions v ON v.task_id = t.id AND v.version = t.active_version
+		ORDER BY t.created_at`, VersionPending)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*TaskSummary{}
+	for rows.Next() {
+		var s TaskSummary
+		var t Task
+		var c, u int64
+		var trig string
+		if err := rows.Scan(&t.ID, &t.Title, &t.Description, &t.Enabled, &t.BrowserVisible, &t.ActiveVersion, &c, &u, &trig, &s.Pending, &s.LastStatus); err != nil {
+			return nil, err
+		}
+		t.CreatedAt, t.UpdatedAt = Time(c), Time(u)
+		s.Task, s.Triggers = &t, json.RawMessage(trig)
+		out = append(out, &s)
+	}
+	return out, rows.Err()
+}

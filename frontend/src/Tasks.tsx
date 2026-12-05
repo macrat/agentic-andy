@@ -1,6 +1,6 @@
 // タスクの一覧と詳細。詳細ではシナリオをフローで示し、その場で編集できる。
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { api, errorText, useLive, type Report, type Scenario, type TaskSpec, type TaskView, type Trigger } from "./api";
+import { api, errorText, useLive, type Report, type Scenario, type TaskRow, type TaskSpec, type TaskView, type Trigger } from "./api";
 import { DataFlow } from "./DataFlow";
 import { errorMarks, Flow } from "./Flow";
 import { authorLabel, StatusIcon, statusLabel, timeText, triggerKind, triggerText } from "./labels";
@@ -22,26 +22,25 @@ export function TaskList({ selected }: { selected?: string }) {
       {(error || importError) && <div class="error-text">{error ?? importError}</div>}
       {tasks?.length === 0 && <div class="muted pad">タスクはまだありません。チャットで頼むか、+ で作ってください。</div>}
       <div class="task-list">
-        {tasks?.map((t) => <TaskRow key={t.id} t={t} selected={t.id === selected} />)}
+        {tasks?.map((t) => <Row key={t.id} t={t} selected={t.id === selected} />)}
       </div>
     </div>
   );
 }
 
-function TaskRow({ t, selected }: { t: TaskView; selected: boolean }) {
-  const triggers = t.active?.triggers ?? [];
+function Row({ t, selected }: { t: TaskRow; selected: boolean }) {
   return (
     <div class={`task-row${selected ? " selected" : ""}${t.enabled ? "" : " disabled"}`} onClick={() => navigate(`/tasks/${t.id}`)}>
       <div class="task-row-title">
         {t.running > 0 ? <i class="codicon codicon-sync codicon-modifier-spin" title="実行中" />
-          : t.lastRun ? <StatusIcon status={t.lastRun.status} title={`前回: ${statusLabel[t.lastRun.status]}`} />
+          : t.lastStatus ? <StatusIcon status={t.lastStatus} title={`前回: ${statusLabel[t.lastStatus]}`} />
           : <i class="codicon codicon-circle-large-outline" />}
         <span>{t.title}</span>
         {t.pending && <span class="badge warn">承認待ち</span>}
         {!t.enabled && <span class="badge">無効</span>}
       </div>
       <div class="task-row-sub">
-        {triggers.map(triggerText).join("、") || "手動"}
+        {t.triggers.map(triggerText).join("、") || "手動"}
         {t.nextRun && ` ・ 次回 ${timeText(t.nextRun)}`}
         {t.waiting.length > 0 && ` ・ 待機中(${t.waiting.map(timeText).join("、")} に再開)`}
       </div>

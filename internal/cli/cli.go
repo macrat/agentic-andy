@@ -210,7 +210,7 @@ func (c *cmdCtx) task(args []string) error {
 	sub, args := args[0], args[1:]
 	switch sub {
 	case "list":
-		vs, err := c.a.TaskViews()
+		vs, err := c.a.TaskRows()
 		if err != nil {
 			return err
 		}
