@@ -1,0 +1,138 @@
+// Package llm は、OpenAI・Anthropic・Google・OpenAI 互換サーバーの LLM を同じ形で呼ぶ。
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+)
+
+// Image は会話に添える画像。MIME は image/png か image/jpeg。
+type Image struct {
+	MIME string
+	Data []byte
+}
+
+// ToolCall はモデルが求めたツールの呼び出し。Args は引数の JSON。
+type ToolCall struct {
+	ID   string
+	Name string
+	Args json.RawMessage
+}
+
+// Message は会話の 1 つの発言。
+type Message struct {
+	Role       string // "user" | "assistant" | "tool"
+	Text       string
+	Images     []Image    // user のときだけ使う
+	ToolCalls  []ToolCall // assistant のときに使う
+	ToolCallID string     // tool のとき、どの呼び出しへの答えか
+	ToolName   string     // tool のとき、ツールの名前 (Google が必要とする)
+}
+
+// Tool はモデルに使わせるツール。Schema は引数 (object) の JSON Schema。
+type Tool struct {
+	Name, Description string
+	Schema            map[string]any
+}
+
+type Request struct {
+	Model    string
+	System   string
+	Messages []Message
+	Tools    []Tool
+	// JSONSchema があるときは、この形の JSON で答えさせる。答えの JSON は Response.Text に入る。
+	JSONSchema map[string]any
+	// MaxTokens は答えの長さの上限。0 ならプロバイダーの既定値 (Anthropic は必須なので 8192)。
+	MaxTokens int
+}
+
+type Response struct {
+	Text      string
+	ToolCalls []ToolCall
+}
+
+type Client interface {
+	Chat(ctx context.Context, req Request) (*Response, error)
+}
+
+// Providers は New に渡せるプロバイダーの名前。
+var Providers = []string{"openai", "anthropic", "google", "openai-compatible"}
+
+// maxRetries は、混んでいる(429)ときやサーバーの誤り(5xx)のときにやり直す回数。
+const maxRetries = 2
+
+// New はプロバイダーのクライアントを作る。
+// baseURL は openai-compatible では必須、ほかは空なら公式の URL を使う。httpClient が nil なら既定のものを使う。
+func New(provider, baseURL, apiKey string, httpClient *http.Client) (Client, error) {
+	switch provider {
+	case "openai":
+		return newOpenAI(baseURL, apiKey, httpClient, false), nil
+	case "openai-compatible":
+		if baseURL == "" {
+			return nil, fmt.Errorf("openai-compatible にはベース URL が必要です")
+		}
+		return newOpenAI(baseURL, apiKey, httpClient, true), nil
+	case "anthropic":
+		return newAnthropic(baseURL, apiKey, httpClient), nil
+	case "google":
+		return newGoogle(baseURL, apiKey, httpClient)
+	default:
+		return nil, fmt.Errorf("知らないプロバイダーです: %q (使えるもの: %s)", provider, strings.Join(Providers, ", "))
+	}
+}
+
+// checkMessages は、どのプロバイダーでも送れない会話をはじく。
+func checkMessages(msgs []Message) error {
+	for i, m := range msgs {
+		switch m.Role {
+		case "user":
+		case "assistant":
+			if len(m.Images) > 0 {
+				return fmt.Errorf("%d 番目の発言: 画像は user の発言にだけ付けられます", i)
+			}
+		case "tool":
+			if m.ToolCallID == "" {
+				return fmt.Errorf("%d 番目の発言: tool の発言に ToolCallID がありません", i)
+			}
+			if len(m.Images) > 0 {
+				return fmt.Errorf("%d 番目の発言: 画像は user の発言にだけ付けられます", i)
+			}
+		default:
+			return fmt.Errorf("%d 番目の発言: 知らない役割です: %q", i, m.Role)
+		}
+	}
+	return nil
+}
+
+// argsJSON は送るためのツール引数。空なら {} にする。
+func argsJSON(args json.RawMessage) json.RawMessage {
+	if len(args) == 0 {
+		return json.RawMessage("{}")
+	}
+	return args
+}
+
+// parseArgs はモデルが返した引数の文字列を JSON にする。
+// JSON として読めないときは、その文字列を JSON の文字列にして返す。
+// こうすると呼ぶ側の引数の検査で誤りになり、モデルに直させられる。
+func parseArgs(s string) json.RawMessage {
+	if strings.TrimSpace(s) == "" {
+		return json.RawMessage("{}")
+	}
+	if json.Valid([]byte(s)) {
+		return json.RawMessage(s)
+	}
+	b, _ := json.Marshal(s)
+	return b
+}
+
+// toolSchema はツールの引数の JSON Schema。無ければ引数なしの object にする。
+func toolSchema(t Tool) map[string]any {
+	if t.Schema == nil {
+		return map[string]any{"type": "object", "properties": map[string]any{}}
+	}
+	return t.Schema
+}

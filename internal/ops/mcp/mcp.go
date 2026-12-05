@@ -1,0 +1,247 @@
+// Package mcp はシナリオで定義した MCP サーバーのツールを呼ぶ操作。
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/macrat/agentic-andy/internal/engine"
+	. "github.com/macrat/agentic-andy/internal/scenario"
+)
+
+const (
+	// connectTimeout は接続して最初のやりとりを終えるまで待つ時間。
+	connectTimeout = time.Minute
+	// callTimeout はツール 1 回の呼び出しを待つ時間。
+	callTimeout = 5 * time.Minute
+)
+
+// Ops は MCP の操作。
+func Ops() []*engine.Op {
+	return []*engine.Op{call}
+}
+
+var call = &engine.Op{
+	OpSpec: &OpSpec{
+		Name:    "mcp.call",
+		Summary: "MCP サーバーのツールを呼ぶ",
+		Doc: `server はシナリオの "mcp" に書いたサーバーの名前。tool はツールの名前、arguments はツールに渡す引数のオブジェクト。` +
+			"結果は、ツールが構造のある値を返せばその値、なければ文字列。",
+		Args: []ArgSpec{
+			{Name: "server", Type: TString, Required: true, Literal: true, Doc: `シナリオの "mcp" に書いたサーバーの名前`},
+			{Name: "tool", Type: TString, Required: true, Literal: true, Doc: "ツールの名前"},
+			{Name: "arguments", Type: TMap(TUnknown), Doc: "ツールに渡す引数"},
+		},
+		Output: TUnknown,
+		Analyze: func(c *OpCheck) *Type {
+			name, _ := c.LitString("server")
+			s := c.MCP(name)
+			if s == nil {
+				c.Errorf("MCP サーバー %q はシナリオの mcp に書かれていません", name)
+				return TUnknown
+			}
+			if s.URL != "" && s.Secret != "" {
+				if origin, err := OriginOf(s.URL); err == nil {
+					c.Secret(origin, s.Secret)
+				}
+			}
+			c.Send(DestMCP(name), c.Args("tool", "arguments"))
+			c.Read(SrcMCP(name), TUnknown)
+			return TUnknown
+		},
+	},
+	Sends: true,
+	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+		server, err := engine.ArgString(args, "server")
+		if err != nil {
+			return nil, err
+		}
+		tool, err := engine.ArgString(args, "tool")
+		if err != nil {
+			return nil, err
+		}
+		if tool == "" {
+			return nil, errors.New("tool が空です")
+		}
+		arguments, ok := args["arguments"].(map[string]any)
+		if !ok && args["arguments"] != nil {
+			return nil, fmt.Errorf("引数 arguments はオブジェクトでなければなりません(%s)", TypeOf(args["arguments"]))
+		}
+		if arguments == nil {
+			arguments = map[string]any{}
+		}
+		cs, err := session(ctx, c, server)
+		if err != nil {
+			return nil, err
+		}
+		cctx, cancel := context.WithTimeout(ctx, callTimeout)
+		defer cancel()
+		res, err := cs.CallTool(cctx, &mcp.CallToolParams{Name: tool, Arguments: arguments})
+		// 返事がなくても、相手に届いているかもしれないので送ったものとして残す。
+		c.Sent(DestMCP(server), "ツール "+tool+" を呼び出しました")
+		if err != nil {
+			dropIfBroken(c, server, err)
+			return nil, fmt.Errorf("MCP サーバー %s のツール %s を呼べませんでした: %w", server, tool, err)
+		}
+		return result(res)
+	},
+}
+
+// result はツールの結果をシナリオの値にする。
+func result(res *mcp.CallToolResult) (any, error) {
+	var texts []string
+	for _, ct := range res.Content {
+		if t, ok := ct.(*mcp.TextContent); ok {
+			texts = append(texts, t.Text)
+		}
+	}
+	text := strings.Join(texts, "\n")
+	if res.IsError {
+		if text == "" {
+			text = "理由は書かれていません"
+		}
+		return nil, fmt.Errorf("ツールが失敗しました: %s", text)
+	}
+	if res.StructuredContent != nil {
+		return plain(res.StructuredContent)
+	}
+	return text, nil
+}
+
+// plain は値を JSON にしてから読み直し、シナリオで扱う形(数は float64 など)にそろえる。
+func plain(v any) (any, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, fmt.Errorf("ツールの結果を読めません: %w", err)
+	}
+	var out any
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, fmt.Errorf("ツールの結果を読めません: %w", err)
+	}
+	return out, nil
+}
+
+// ToolInfo は MCP サーバーのツールの説明。
+type ToolInfo struct {
+	Name        string
+	Description string
+	InputSchema any
+}
+
+// ListTools は MCP サーバーのツールの一覧を返す。接続は mcp.call と同じものを使う。
+func ListTools(ctx context.Context, c *engine.Call, server string) ([]ToolInfo, error) {
+	cs, err := session(ctx, c, server)
+	if err != nil {
+		return nil, err
+	}
+	lctx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	var tools []ToolInfo
+	for t, err := range cs.Tools(lctx, nil) {
+		if err != nil {
+			dropIfBroken(c, server, err)
+			return nil, fmt.Errorf("MCP サーバー %s のツールの一覧を読めませんでした: %w", server, err)
+		}
+		schema, err := plain(t.InputSchema)
+		if err != nil {
+			return nil, err
+		}
+		tools = append(tools, ToolInfo{Name: t.Name, Description: t.Description, InputSchema: schema})
+	}
+	return tools, nil
+}
+
+func resourceKey(server string) string { return "mcp:" + server }
+
+// dropIfBroken は、接続が切れていたら閉じて、次の呼び出しで開き直させる。
+func dropIfBroken(c *engine.Call, server string, err error) {
+	if errors.Is(err, mcp.ErrConnectionClosed) || errors.Is(err, mcp.ErrSessionMissing) {
+		c.Env.DropResource(resourceKey(server))
+	}
+}
+
+// session は MCP サーバーとの接続を返す。1 つの実行の間は同じ接続を使い、実行の終わりに閉じる。
+func session(ctx context.Context, c *engine.Call, server string) (*mcp.ClientSession, error) {
+	if c.Scenario == nil || c.Scenario.MCP[server] == nil {
+		return nil, fmt.Errorf("MCP サーバー %q はシナリオの mcp に書かれていません", server)
+	}
+	s := c.Scenario.MCP[server]
+	r, err := c.Env.Resource(resourceKey(server), func() (io.Closer, error) {
+		t, err := transport(c, s)
+		if err != nil {
+			return nil, err
+		}
+		cctx, cancel := context.WithTimeout(ctx, connectTimeout)
+		defer cancel()
+		client := mcp.NewClient(&mcp.Implementation{Name: "agentic-andy", Version: "1"}, nil)
+		cs, err := client.Connect(cctx, t, nil)
+		if err != nil {
+			return nil, err
+		}
+		return cs, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("MCP サーバー %s に接続できませんでした: %w", server, err)
+	}
+	return r.(*mcp.ClientSession), nil
+}
+
+func transport(c *engine.Call, s *MCPServer) (mcp.Transport, error) {
+	switch {
+	case len(s.Command) > 0 && s.URL == "":
+		cmd := exec.Command(s.Command[0], s.Command[1:]...)
+		cmd.Dir = c.Env.WorkDir
+		return &mcp.CommandTransport{Command: cmd}, nil
+	case s.URL != "" && len(s.Command) == 0:
+		origin, err := OriginOf(s.URL)
+		if err != nil {
+			return nil, err
+		}
+		var rt http.RoundTripper = http.DefaultTransport
+		if s.Secret != "" {
+			token, err := c.Env.Services.Secret(origin, s.Secret)
+			if err != nil {
+				return nil, err
+			}
+			rt = &bearer{origin: origin, token: token, next: rt}
+		}
+		hc := &http.Client{
+			Transport: rt,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if o, err := OriginOf(req.URL.String()); err != nil || o != origin {
+					return fmt.Errorf("別のオリジン %s への転送には従いません", req.URL.Redacted())
+				}
+				if len(via) >= 10 {
+					return errors.New("転送が多すぎます")
+				}
+				return nil
+			},
+		}
+		return &mcp.StreamableClientTransport{Endpoint: s.URL, HTTPClient: hc}, nil
+	}
+	return nil, errors.New("MCP サーバーには command か url のどちらか一方を書いてください")
+}
+
+// bearer は、サーバーと同じオリジンへのリクエストにだけ Authorization: Bearer を付ける。
+type bearer struct {
+	origin string
+	token  string
+	next   http.RoundTripper
+}
+
+func (b *bearer) RoundTrip(req *http.Request) (*http.Response, error) {
+	if o, err := OriginOf(req.URL.String()); err == nil && o == b.origin {
+		req = req.Clone(req.Context())
+		req.Header.Set("Authorization", "Bearer "+b.token)
+	}
+	return b.next.RoundTrip(req)
+}
