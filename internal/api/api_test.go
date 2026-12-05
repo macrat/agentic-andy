@@ -346,6 +346,29 @@ func TestCancelResumeAndResolveEffect(t *testing.T) {
 	if done := e.waitState(started.ID, "done"); done["output"] != 2.0 {
 		t.Errorf("output = %v", done["output"])
 	}
+	// 終わった実行は見送れない
+	if code := e.do("POST", "/api/runs/"+started.ID+"/skip", "", nil); code != 409 {
+		t.Errorf("skip done: %d", code)
+	}
+}
+
+// 止めた実行を見送ると、続けられなくなる。
+func TestSkip(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	e.approve(taskJSON)
+	var started struct{ ID string }
+	e.do("POST", "/api/tasks/demo/runs", `{"params":{"n":1}}`, &started)
+	e.waitStateJournal(started.ID)
+	e.do("POST", "/api/runs/"+started.ID+"/cancel", "", nil)
+	e.waitState(started.ID, "cancelled")
+	if code := e.do("POST", "/api/runs/"+started.ID+"/skip", "", nil); code != 204 {
+		t.Fatalf("skip: %d", code)
+	}
+	e.waitState(started.ID, "skipped")
+	if code := e.do("POST", "/api/runs/"+started.ID+"/resume", "", nil); code != 409 {
+		t.Errorf("resume skipped: %d", code)
+	}
 }
 
 // waitStateJournal は t.block が始まるまで待つ。

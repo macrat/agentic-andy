@@ -60,6 +60,17 @@ func (t *turnState) tools() []llm.Tool {
 			func(ctx context.Context, in nameInput) (any, error) {
 				return "消しました", s.DeleteDraft(ctx, in.Name)
 			}),
+		llm.NewTool("confirm_delete_task",
+			"登録済みのタスク(と承認待ちの下書き)を消すかの確認を、この答えに添えて利用者に見せる。利用者が消すよう頼んだときだけ使う。"+
+				"消すのは利用者がカードで確かめてからで、あなたは消せない。消すと自動の起動も止まる。動いている実行と実行の記録は残る",
+			byName,
+			func(ctx context.Context, in nameInput) (any, error) {
+				if _, err := s.Task(ctx, in.Name); err != nil {
+					return nil, err
+				}
+				t.attach(Ref{Kind: KindDeletion, ID: in.Name})
+				return "確認を添えました", nil
+			}),
 		llm.NewTool("start_task", "承認済みのタスクを今すぐ動かす。利用者が動かすよう頼んだときだけ使う。実行のカードを利用者に見せ、実行 ID を返す",
 			llm.Object([]any{"name"}, map[string]any{
 				"name":   taskName,
@@ -103,6 +114,14 @@ func (t *turnState) tools() []llm.Tool {
 				}
 				t.attach(Ref{Kind: KindRun, ID: in.ID})
 				return "続きから動かし始めました", nil
+			}),
+		llm.NewTool("skip_run", "失敗したか止めた実行を、続けずに見送る。続きは動かせなくなる。利用者が見送るよう頼んだときだけ使う", byID,
+			func(ctx context.Context, in idInput) (any, error) {
+				if err := s.Skip(ctx, in.ID); err != nil {
+					return nil, err
+				}
+				t.attach(Ref{Kind: KindRun, ID: in.ID})
+				return "見送りました", nil
 			}),
 		llm.NewTool("show_run", "実行のカード(状態・出力・エラー)を、この答えに添えて利用者に見せる", byID,
 			func(ctx context.Context, in idInput) (any, error) {

@@ -281,7 +281,7 @@ func TestFailedCopyLeavesNoWorkdir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.startFileRun(ctx, d, task.Trigger, "dir", stampOf(info), false, s.store.CreateRun); err == nil {
+	if _, err := s.startFileRun(ctx, d, task.Trigger, "dir", stampOf(info), automatic, s.store.CreateRun); err == nil {
 		t.Fatal("写せないファイルで起動しました")
 	}
 	if left, _ := os.ReadDir(tmp); len(left) != 0 {

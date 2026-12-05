@@ -53,6 +53,8 @@ type Revision struct {
 	Scenario json.RawMessage `json:"scenario"`
 	Trigger  json.RawMessage `json:"trigger,omitempty"`
 	Flows    []scenario.Flow `json:"flows"`
+	// Trial は、この版をいちばん新しく試しに動かした実行。
+	Trial *RunSummary `json:"trial,omitempty"`
 }
 
 func (s *Service) revision(d store.Document) (*Revision, error) {
@@ -94,6 +96,7 @@ func (s *Service) PutDraft(ctx context.Context, name string, raw []byte) (*Revis
 	if err := s.store.PutDraft(ctx, d); err != nil {
 		return nil, err
 	}
+	s.notice(Notice{Kind: NoticeApproval, Task: name})
 	return s.revision(d)
 }
 
@@ -214,6 +217,19 @@ func (s *Service) Task(ctx context.Context, name string) (TaskDetail, error) {
 	}
 	if out.Current == nil && out.Draft == nil {
 		return out, fmt.Errorf("タスク %s が%w", name, ErrNotFound)
+	}
+	for _, rev := range []*Revision{out.Current, out.Draft} {
+		if rev == nil {
+			continue
+		}
+		trials, err := s.store.Runs(ctx, store.RunFilter{Task: name, Version: rev.Version, Trial: true, Limit: 1})
+		if err != nil {
+			return out, err
+		}
+		if len(trials) > 0 {
+			sum := summary(trials[0])
+			rev.Trial = &sum
+		}
 	}
 	last, err := s.store.Runs(ctx, store.RunFilter{Task: name, LatestPerTask: true})
 	if err != nil {

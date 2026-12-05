@@ -149,6 +149,9 @@ func New(s *service.Service, c *coordinator.Coordinator, log *slog.Logger) http.
 	route("POST /api/runs/{id}/resume", func(w http.ResponseWriter, r *http.Request) error {
 		return noContent(w, s.Resume(r.Context(), r.PathValue("id")))
 	})
+	route("POST /api/runs/{id}/skip", func(w http.ResponseWriter, r *http.Request) error {
+		return noContent(w, s.Skip(r.Context(), r.PathValue("id")))
+	})
 	route("POST /api/runs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) error {
 		return noContent(w, s.Cancel(r.Context(), r.PathValue("id")))
 	})

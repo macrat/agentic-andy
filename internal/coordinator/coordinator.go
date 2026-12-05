@@ -27,6 +27,8 @@ const (
 	KindRun Kind = "run"
 	// KindSecret は Origin と Name の秘密情報の入力の依頼。
 	KindSecret Kind = "secret"
+	// KindDeletion は ID の名前のタスクを消すかの確認。消すのは利用者だけ。
+	KindDeletion Kind = "deletion"
 )
 
 // describe は、LLM に渡す会話に書き添えるカードの説明。知らない種類なら空。
@@ -38,6 +40,8 @@ func (r Ref) describe() string {
 		return "実行 " + r.ID
 	case KindSecret:
 		return fmt.Sprintf("秘密情報 %s の %s", r.Origin, r.Name)
+	case KindDeletion:
+		return "タスク " + r.ID + " を消すかの確認"
 	}
 	return ""
 }
@@ -99,7 +103,7 @@ func (c *Coordinator) Send(ctx context.Context, text string, refs []Ref) ([]Mess
 	}
 	for i, r := range refs {
 		if r.describe() == "" {
-			return nil, diag.List{{Path: diag.Pointer("/refs", i, "kind"), Message: "task・run・secret のどれか"}}
+			return nil, diag.List{{Path: diag.Pointer("/refs", i, "kind"), Message: "task・run・secret・deletion のどれか"}}
 		}
 	}
 	c.mu.Lock()

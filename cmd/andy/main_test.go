@@ -11,11 +11,11 @@ import (
 
 func TestStart(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if _, err := start(config{addr: "0.0.0.0:0", dir: t.TempDir()}, log); err == nil || !strings.Contains(err.Error(), "手元のアドレス") {
+	if _, err := start(config{addr: "0.0.0.0:0", dir: t.TempDir()}, log, nil); err == nil || !strings.Contains(err.Error(), "手元のアドレス") {
 		t.Fatalf("手元以外のアドレスを受け付けた: %v", err)
 	}
 
-	s, err := start(config{addr: "127.0.0.1:0", dir: t.TempDir()}, log)
+	s, err := start(config{addr: "127.0.0.1:0", dir: t.TempDir()}, log, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

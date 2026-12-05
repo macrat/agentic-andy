@@ -17,6 +17,12 @@ func Announcement(v service.Investigation) (json.RawMessage, error) {
 	return json.Marshal(Message{Role: llm.Assistant, Text: investigationText(v), Refs: []Ref{{Kind: KindRun, ID: v.Run}}})
 }
 
+// Report は、自動の起動で始めて終わり切った実行を、結果を知らせるコーディネーターの発言にする。実行のカードを添える。
+// service.Options.Report に渡す。
+func Report(r service.RunSummary) (json.RawMessage, error) {
+	return json.Marshal(Message{Role: llm.Assistant, Text: fmt.Sprintf("タスク %s が終わりました。", r.Task), Refs: []Ref{{Kind: KindRun, ID: r.ID}}})
+}
+
 func investigationText(v service.Investigation) string {
 	var b strings.Builder
 	if v.RepeatOf != "" {

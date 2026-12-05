@@ -135,7 +135,7 @@ func (w *watcher) start(ctx context.Context, p string, st store.Stamp) error {
 	if err != nil {
 		return err
 	}
-	_, err = w.s.startFileRun(ctx, d, w.trigger, p, st, false, func(ctx context.Context, r store.Run) error {
+	_, err = w.s.startFileRun(ctx, d, w.trigger, p, st, automatic, func(ctx context.Context, r store.Run) error {
 		return w.s.store.CreateWatchedRun(ctx, r, p, st)
 	})
 	return err
@@ -156,16 +156,16 @@ func (s *Service) trialWatched(ctx context.Context, d store.Document, t *scenari
 	if latest == "" {
 		return "", fmt.Errorf("見張るフォルダ %s に、試しに渡せる %s のファイルがありません: %w", t.Watch.Folder, t.Watch.Pattern, ErrConflict)
 	}
-	return s.startFileRun(ctx, d, t, latest, files[latest], true, s.store.CreateRun)
+	return s.startFileRun(ctx, d, t, latest, files[latest], trial, s.store.CreateRun)
 }
 
 // startFileRun は、見張るフォルダのファイル p を作業フォルダに写し、それを渡すタスクの版 d の実行を create で置いて動かし始める。
 // 動かし始められなければ、写したものを消す。
-func (s *Service) startFileRun(ctx context.Context, d store.Document, t *scenario.Trigger, p string, st store.Stamp, trial bool,
+func (s *Service) startFileRun(ctx context.Context, d store.Document, t *scenario.Trigger, p string, st store.Stamp, o startedBy,
 	create func(context.Context, store.Run) error) (string, error) {
 	params := maps.Clone(t.Args)
 	params[t.Watch.Param] = p
-	r, err := s.newRun(d, params, trial)
+	r, err := s.newRun(d, params, o)
 	if err != nil {
 		return "", err
 	}

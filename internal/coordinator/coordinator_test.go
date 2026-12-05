@@ -162,3 +162,49 @@ func TestSendFailureLeavesNoMessage(t *testing.T) {
 		t.Error("知らないカードを受けました")
 	}
 }
+
+// タスクを消すよう頼まれたら確認のカードを添えるだけで、消すのは利用者。
+func TestDeleteTaskAsksForConfirmation(t *testing.T) {
+	t.Parallel()
+	c, svc := setup(t, func(messages []fakeai.Message) fakeai.Reply {
+		if len(messages[len(messages)-1].Results) == 0 {
+			return call("confirm_delete_task", map[string]any{"name": "greet"})
+		}
+		return fakeai.Reply{Text: "消してよければカードで確かめてください"}
+	})
+	ctx := context.Background()
+	raw, _ := json.Marshal(validTask)
+	rev, err := svc.PutDraft(ctx, "greet", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Approve(ctx, "greet", rev.Version); err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.Send(ctx, "greet を消して", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refs := got[1].Refs; !reflect.DeepEqual(refs, []Ref{{Kind: KindDeletion, ID: "greet"}}) {
+		t.Errorf("refs = %+v", refs)
+	}
+	if _, err := svc.Task(ctx, "greet"); err != nil {
+		t.Errorf("確かめる前に消えました: %v", err)
+	}
+}
+
+// 自動の起動で終わった実行の報告は、実行のカードを添えた発言にする。
+func TestReport(t *testing.T) {
+	t.Parallel()
+	raw, err := Report(service.RunSummary{ID: "r1", Task: "greet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m Message
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if want := (Message{Role: "assistant", Text: "タスク greet が終わりました。", Refs: []Ref{{Kind: KindRun, ID: "r1"}}}); !reflect.DeepEqual(m, want) {
+		t.Errorf("Report = %+v", m)
+	}
+}

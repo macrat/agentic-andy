@@ -70,7 +70,7 @@ func (s *Service) schedule(d store.Document, reset bool) {
 				s.log.Info("一時停止中なので定期起動しません", "task", name)
 				return
 			}
-			if _, err := s.Start(s.ctx, name, args); err != nil {
+			if _, err := s.startAutomatic(name, args); err != nil {
 				s.log.Error("定期起動できません", "task", name, "error", err)
 			}
 		}))
@@ -107,4 +107,13 @@ func (s *Service) SetSchedulerPaused(ctx context.Context, paused bool) error {
 	s.triggers.paused.Store(paused)
 	s.events.notify()
 	return nil
+}
+
+// startAutomatic は、日時で起動する承認済みのタスクを動かし始める。
+func (s *Service) startAutomatic(name string, params map[string]any) (string, error) {
+	d, err := s.store.Document(s.ctx, store.Tasks, name)
+	if err != nil {
+		return "", err
+	}
+	return s.startRun(s.ctx, d, params, automatic)
 }

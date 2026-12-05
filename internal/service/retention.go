@@ -63,7 +63,7 @@ func (s *Service) removeFiles(run string) error {
 }
 
 // resumable は、その状態の実行が続きから動きうるか。続きに使う作業フォルダと状態は残す。
-func resumable(state store.State) bool { return state != store.Done }
+func resumable(state store.State) bool { return state != store.Done && state != store.Skipped }
 
 // tidy は、異常終了などで残った、終わったか消えた実行の作業フォルダと状態を消す。
 func (s *Service) tidy(ctx context.Context) error {

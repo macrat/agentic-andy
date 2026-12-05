@@ -55,7 +55,31 @@ type Options struct {
 	// Announce は終わった調査を、コーディネーターとの会話に足す発言(利用者に直すかを聞くもの)にする。
 	// 同じ失敗を前に調べていて結果を使い回したとき(RepeatOf がある)にも呼ぶ。nil なら会話に足さない。
 	Announce func(v Investigation) (json.RawMessage, error)
+	// Report は、自動の起動で始めて終わり切った実行を、結果を知らせるコーディネーターの発言にする。nil なら会話に足さない。
+	Report func(r RunSummary) (json.RawMessage, error)
+	// Notify は、利用者に知らせたいこと(失敗と承認待ち)を OS の通知などで知らせる。待たずに返す。nil なら知らせない。
+	Notify func(n Notice)
 }
+
+// Notice は利用者に知らせたいこと。
+type Notice struct {
+	Kind NoticeKind
+	Task string
+	// Run は、失敗の知らせのときの実行。
+	Run string
+	// Message は失敗の理由。
+	Message string
+}
+
+// NoticeKind は知らせの種類。
+type NoticeKind string
+
+const (
+	// NoticeFailed は、試しではない実行が失敗したこと。
+	NoticeFailed NoticeKind = "failed"
+	// NoticeApproval は、タスクの下書きが承認を待っていること。
+	NoticeApproval NoticeKind = "approval"
+)
 
 // defaultMaxRuns は同時に動かす実行の数の既定の上限。実行ごとにブラウザを開くので、そのメモリと相手のサイトへの負荷で決める。
 const defaultMaxRuns = 4
@@ -70,6 +94,8 @@ type Service struct {
 	schema  map[string]any
 	log     *slog.Logger
 	sleep   func(ctx context.Context, until time.Time) error
+	report  func(r RunSummary) (json.RawMessage, error)
+	notify  func(n Notice)
 	// slots は動いている実行の数を MaxRuns までに抑える。動かす間は 1 つ入れ、待つステップの間は空ける。
 	slots chan struct{}
 
@@ -122,6 +148,8 @@ func Open(opts Options) (*Service, error) {
 		schema:  scenario.Schema(catalog),
 		log:     cmp.Or(opts.Logger, slog.Default()),
 		sleep:   opts.Sleep,
+		report:  opts.Report,
+		notify:  opts.Notify,
 		slots:   make(chan struct{}, cmp.Or(opts.MaxRuns, defaultMaxRuns)),
 		ctx:     ctx,
 		stop:    stop,
@@ -202,6 +230,13 @@ func (s *Service) Close() error {
 	s.stop()
 	s.wg.Wait()
 	return s.store.Close()
+}
+
+// notice は利用者に知らせる。
+func (s *Service) notice(n Notice) {
+	if s.notify != nil {
+		s.notify(n)
+	}
 }
 
 // Schema はタスクを書くための JSON Schema。

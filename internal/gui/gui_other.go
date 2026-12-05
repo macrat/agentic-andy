@@ -17,3 +17,7 @@ func New(*slog.Logger) (*App, error) {
 
 func (*App) Run(string, Scheduler) error { panic("unreachable") }
 func (*App) Quit()                       { panic("unreachable") }
+func (*App) Notify(Notice)               { panic("unreachable") }
+
+// Notice は OS の通知。
+type Notice struct{ ID, Title, Body, Path string }
