@@ -266,7 +266,7 @@ func (r *Runner) wait(ctx context.Context, s *scenario.WaitStep, key string) err
 	if r.Sleep != nil {
 		err = r.Sleep(ctx, until)
 	} else {
-		err = sleepUntil(ctx, until)
+		err = SleepUntil(ctx, until)
 	}
 	if err == nil {
 		r.emit(Event{Type: "done", Key: key, Path: s.Path})
@@ -428,8 +428,8 @@ func itemKeys(key string, items []any) ([]string, error) {
 	return keys, nil
 }
 
-// sleepUntil は until の時刻まで待つ。PC が眠っていた間も数えるように、壁時計で区切って確かめる。
-func sleepUntil(ctx context.Context, until time.Time) error {
+// SleepUntil は until の時刻まで待つ。PC が眠っていた間も数えるように、壁時計で区切って確かめる。
+func SleepUntil(ctx context.Context, until time.Time) error {
 	for {
 		left := time.Until(until.Round(0))
 		if left <= 0 {

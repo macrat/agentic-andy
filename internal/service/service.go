@@ -19,6 +19,7 @@ import (
 
 	"github.com/macrat/agentic-andy/internal/investigate"
 	"github.com/macrat/agentic-andy/internal/op"
+	"github.com/macrat/agentic-andy/internal/runner"
 	"github.com/macrat/agentic-andy/internal/scenario"
 	"github.com/macrat/agentic-andy/internal/secrets"
 	"github.com/macrat/agentic-andy/internal/store"
@@ -44,6 +45,8 @@ type Options struct {
 	Logger   *slog.Logger
 	// Sleep は待つステップの待ち方。nil なら実時間で待つ。テストで差し替える。
 	Sleep func(ctx context.Context, until time.Time) error
+	// MaxRuns は同時に動かす実行の数の上限。ゼロなら defaultMaxRuns。待つステップで待っている実行は数えない。
+	MaxRuns int
 	// WatchInterval は、タスクが見張るフォルダのファイルを数える間隔。ゼロなら 5 秒。
 	// 書き込みが落ち着いたと見るのは、続けて 2 回数えて変わらなかったとき。
 	WatchInterval time.Duration
@@ -53,6 +56,9 @@ type Options struct {
 	// 同じ失敗を前に調べていて結果を使い回したとき(RepeatOf がある)にも呼ぶ。nil なら会話に足さない。
 	Announce func(v Investigation) (json.RawMessage, error)
 }
+
+// defaultMaxRuns は同時に動かす実行の数の既定の上限。実行ごとにブラウザを開くので、そのメモリと相手のサイトへの負荷で決める。
+const defaultMaxRuns = 4
 
 // Service は常駐するサービス。状態は関心ごとに分け、それぞれが自分のロックで守る。
 type Service struct {
@@ -64,6 +70,8 @@ type Service struct {
 	schema  map[string]any
 	log     *slog.Logger
 	sleep   func(ctx context.Context, until time.Time) error
+	// slots は動いている実行の数を MaxRuns までに抑える。動かす間は 1 つ入れ、待つステップの間は空ける。
+	slots chan struct{}
 
 	// ctx はサービスを閉じると切れる。裏で動くものはすべて wg で待つ。
 	ctx  context.Context
@@ -114,11 +122,15 @@ func Open(opts Options) (*Service, error) {
 		schema:  scenario.Schema(catalog),
 		log:     cmp.Or(opts.Logger, slog.Default()),
 		sleep:   opts.Sleep,
+		slots:   make(chan struct{}, cmp.Or(opts.MaxRuns, defaultMaxRuns)),
 		ctx:     ctx,
 		stop:    stop,
 
 		triggers:       newTriggerSet(cmp.Or(opts.WatchInterval, 5*time.Second)),
 		investigations: newInvestigations(opts.Investigate, opts.Announce),
+	}
+	if s.sleep == nil {
+		s.sleep = runner.SleepUntil
 	}
 	if err := s.start(); err != nil {
 		return nil, errors.Join(err, s.Close())

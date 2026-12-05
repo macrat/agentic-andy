@@ -187,7 +187,13 @@ func (s *Service) launch(r store.Run) {
 	s.wg.Go(func() {
 		defer close(a.done)
 		defer cancel()
-		output, pages, err := s.execute(ctx, r)
+		var output any
+		var pages map[string]string
+		err := s.acquire(ctx)
+		if err == nil {
+			output, pages, err = s.execute(ctx, r)
+			s.release()
+		}
 		cancelled := s.runs.remove(r.ID)
 		if err != nil && !cancelled && s.ctx.Err() != nil {
 			// 終了するときは running のまま残し、次に開いたときに続ける
@@ -196,6 +202,31 @@ func (s *Service) launch(r store.Run) {
 		// 終了の処理は実行の文脈が切れても最後まで行う
 		s.finish(context.WithoutCancel(ctx), r, output, pages, err, cancelled)
 	})
+}
+
+// acquire は、動いている実行が上限より少なくなるまで待ち、1 つ数える。
+func (s *Service) acquire(ctx context.Context) error {
+	select {
+	case s.slots <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// release は acquire で数えた実行を 1 つ減らす。
+func (s *Service) release() { <-s.slots }
+
+// sleepFreeingSlot は待つステップの待ち方。数日待つこともあるので、待つ間はほかの実行に順番を譲る。
+func (s *Service) sleepFreeingSlot(ctx context.Context, until time.Time) error {
+	s.release()
+	err := s.sleep(ctx, until)
+	if err := s.acquire(ctx); err != nil {
+		// 数えていないまま返ると、呼んだ側の release が数を狂わせるので、数えてから返す
+		s.slots <- struct{}{}
+		return err
+	}
+	return err
 }
 
 // finish は止まった実行の結果を保存して知らせ、失敗なら調べ始め、続きから動くことがなければ作業フォルダを消す。
@@ -275,7 +306,7 @@ func (s *Service) execute(ctx context.Context, r store.Run) (any, map[string]str
 		Env:      env,
 		Trial:    r.Trial,
 		Event:    func(e runner.Event) { s.publish(context.WithoutCancel(ctx), r.ID, e) },
-		Sleep:    s.sleep,
+		Sleep:    s.sleepFreeingSlot,
 	}
 	output, err := run.Run(ctx, params)
 	var pages map[string]string
