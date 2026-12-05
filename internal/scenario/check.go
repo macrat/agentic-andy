@@ -189,7 +189,7 @@ const TriggerVar = "trigger"
 // Check はシナリオの誤りを探し、読むもの・送るものを洗い出す。
 func Check(s *Scenario, cat Catalog, opts CheckOptions) *Report {
 	c := &checker{s: s, cat: cat, opts: opts, report: &Report{}, reads: map[string]*Type{}, sends: map[string][]Value{},
-		secrets: map[SecretUse]bool{}, exprs: map[string]*Expr{}, analyzing: map[string]bool{}}
+		secrets: map[SecretUse]bool{}, exprs: map[string]*Expr{}, analyzing: map[string]bool{}, limits: map[string]LimitUse{}}
 	c.structure()
 	if !c.report.OK() {
 		return c.finish()
@@ -222,7 +222,7 @@ type checker struct {
 	secrets   map[SecretUse]bool
 	exprs     map[string]*Expr
 	analyzing map[string]bool
-	funcRets  map[string]Value
+	limits    map[string]LimitUse
 }
 
 type state struct {
@@ -693,7 +693,7 @@ func (c *checker) op(s *Step, st *state, fr *frame) *state {
 		out = TNull
 	}
 	if s.Limit != nil {
-		c.report.Limits = append(c.report.Limits, LimitUse{Step: s.ID, Op: s.Op, Max: s.Limit.Max, Per: s.Limit.Per})
+		c.limits[s.ID] = LimitUse{Step: s.ID, Op: s.Op, Max: s.Limit.Max, Per: s.Limit.Per}
 	}
 	n := oc.st
 	if s.As != "" {
@@ -820,7 +820,9 @@ func (c *checker) finish() *Report {
 	sort.Slice(r.Secrets, func(i, j int) bool {
 		return r.Secrets[i].Origin+"\x00"+r.Secrets[i].Name < r.Secrets[j].Origin+"\x00"+r.Secrets[j].Name
 	})
-	sort.Slice(r.Limits, func(i, j int) bool { return r.Limits[i].Step < r.Limits[j].Step })
+	for _, k := range sortedKeys(c.limits) {
+		r.Limits = append(r.Limits, c.limits[k])
+	}
 	if r.Reads == nil {
 		r.Reads = []Read{}
 	}
