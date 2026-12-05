@@ -37,7 +37,11 @@ var (
 	TBool    = &Type{Kinds: KBool}
 	TNumber  = &Type{Kinds: KNumber}
 	TString  = &Type{Kinds: KString}
+	// never は値が 1 つもない型(jq の empty やエラーの結果)。
+	never = &Type{}
 )
+
+func isNever(t *Type) bool { return t == nil || !t.Unknown && t.Kinds == 0 }
 
 func TArray(elem *Type) *Type { return &Type{Kinds: KArray, Elem: elem} }
 
@@ -91,16 +95,22 @@ func union(a, b *Type, depth int) *Type {
 		case bo && !ao:
 			t.Fields, t.Rest = b.Fields, b.Rest
 		default:
-			t.Rest = union(a.valueType(), b.valueType(), depth+1)
+			t.Rest = union(a.values(), b.values(), depth+1)
 		}
 	}
 	return t
 }
 
-// valueType はオブジェクトの値になりうる型のユニオン。
-func (t *Type) valueType() *Type {
+// values はオブジェクトの値になりうる型のユニオン。オブジェクトでないか値がなければ nil、キーも値の型も分からなければ不定。
+func (t *Type) values() *Type {
+	if t == nil {
+		return nil
+	}
 	if t.Unknown {
 		return TUnknown
+	}
+	if t.Kinds&KObject == 0 {
+		return nil
 	}
 	if t.Fields == nil {
 		if t.Rest == nil {
@@ -112,11 +122,25 @@ func (t *Type) valueType() *Type {
 	for _, k := range sortedKeys(t.Fields) {
 		u = Union(u, t.Fields[k])
 	}
-	if u == nil {
-		return TNull
-	}
 	return u
 }
+
+// elems は配列の要素の型。配列でないか空の配列なら nil。
+func (t *Type) elems() *Type {
+	if t == nil {
+		return nil
+	}
+	if t.Unknown {
+		return TUnknown
+	}
+	if t.Kinds&KArray == 0 {
+		return nil
+	}
+	return t.Elem
+}
+
+// children は配列の要素とオブジェクトの値の型のユニオン。子がなければ nil。
+func (t *Type) children() *Type { return Union(t.elems(), t.values()) }
 
 // Field はオブジェクトのキー key を引いた結果の型。null から引くと null、ほかの種類から引くとエラー(never)。
 func (t *Type) Field(key string) *Type {
@@ -170,22 +194,11 @@ func (t *Type) Index() *Type {
 
 // Iter は .[] で取り出せる値の型。何も取り出せなければ never。
 func (t *Type) Iter() *Type {
-	if t.Unknown {
-		return TUnknown
+	if c := t.children(); c != nil {
+		return c
 	}
-	var r *Type
-	if t.Kinds&KArray != 0 && t.Elem != nil {
-		r = t.Elem
-	}
-	if t.Kinds&KObject != 0 && (t.Fields == nil || len(t.Fields) > 0) {
-		r = Union(r, t.valueType())
-	}
-	if r == nil {
-		return never
-	}
-	return r
+	return never
 }
-
 func (t *Type) String() string {
 	if t == nil {
 		return "null"

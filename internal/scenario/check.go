@@ -598,19 +598,30 @@ func taintAll(st *state, sources []string) *state {
 
 func (c *checker) loop(s *Step, st *state, fr *frame, enter func(*state) *state) *state {
 	cur := st
-	for i := 0; i < maxLoopPasses; i++ {
-		body := c.block(s.Do, enter(cur), fr)
-		next := join(cur, body)
+	for pass := 0; ; pass++ {
+		widen := pass >= maxLoopPasses
+		if widen {
+			cur = withUnknownTypes(cur)
+		}
+		next := join(cur, c.block(s.Do, enter(cur), fr))
+		if widen {
+			next = withUnknownTypes(next)
+		}
 		if next.equal(cur) {
 			return next
 		}
 		cur = next
 	}
-	// 決まらないときは、変数の型を不定にして打ち切る。
-	for k, v := range cur.vars {
-		cur.vars[k] = Value{Type: TUnknown, Sources: v.Sources}
+}
+
+// withUnknownTypes は、変数の型をすべて不定にした状態。繰り返しや再帰で型が決まらないときの最後の手段で、
+// 出どころは残すので、そのあとも出どころが収束するまで調べ続けられる。
+func withUnknownTypes(st *state) *state {
+	n := st.clone()
+	for k, v := range n.vars {
+		n.vars[k] = Value{Type: TUnknown, Sources: v.Sources}
 	}
-	return join(cur, c.block(s.Do, enter(cur), fr))
+	return n
 }
 
 // callResult は関数の戻り値と、呼んだあとの状態を求める。再帰する関数は、
@@ -624,28 +635,28 @@ func (c *checker) callResult(name string, f *Function, inner *state) (Value, *st
 	defer delete(c.calls, name)
 	a := &assumption{ret: Value{Type: never}}
 	c.calls[name] = a
-	for range maxLoopPasses {
+	for pass := 0; ; pass++ {
+		widen := pass >= maxLoopPasses
 		args := join(inner, a.args)
-		ret := a.ret
+		if widen {
+			args = withUnknownTypes(args)
+			a.ret.Type = TUnknown
+		}
+		prev := a.ret
 		ffr := &frame{scope: FuncScope(f)}
 		out := c.block(f.Steps, args, ffr)
 		if ffr.ret.Type == nil {
 			ffr.ret = Value{Type: TNull}
 		}
 		a.ret = joinValues(a.ret, ffr.ret)
-		if a.ret.Type.String() == ret.Type.String() && slices.Equal(a.ret.Sources, ret.Sources) && join(inner, a.args).equal(args) {
+		next := join(inner, a.args)
+		if widen {
+			next = withUnknownTypes(next)
+		}
+		if a.ret.Type.String() == prev.Type.String() && slices.Equal(a.ret.Sources, prev.Sources) && next.equal(args) {
 			return a.ret, out
 		}
 	}
-	// 決まらないときは、引数と戻り値の型を不定にして打ち切る。
-	args := join(inner, a.args).clone()
-	for k, v := range args.vars {
-		args.vars[k] = Value{Type: TUnknown, Sources: v.Sources}
-	}
-	a.ret = Value{Type: TUnknown, Sources: a.ret.Sources}
-	ffr := &frame{scope: FuncScope(f)}
-	out := c.block(f.Steps, args, ffr)
-	return Value{Type: TUnknown, Sources: unionSources(a.ret.Sources, ffr.ret.Sources)}, out
 }
 
 // assumption は、調べている途中の関数について仮定している戻り値と、再帰呼び出しに渡された引数。
