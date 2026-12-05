@@ -61,7 +61,8 @@ func helper(url string) int {
 					for a.notifier.Load() == nil {
 						time.Sleep(10 * time.Millisecond)
 					}
-					a.Notify(Notice{ID: "task-x", Title: "タスク x が承認を待っています", Body: "確かめてください", Path: "/tasks/x"})
+					// 出し終えてから答える。通知を押したことは、出し終えた通知にしか届かない
+					a.notify(Notice{ID: "task-x", Title: "タスク x が承認を待っています", Body: "確かめてください", Path: "/tasks/x"})
 				}
 				fmt.Println(reply + answer)
 			}
