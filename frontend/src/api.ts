@@ -27,7 +27,7 @@ export type RunError = Problem & { key?: string };
 export type RunSummary = {
   id: string;
   task: string;
-  /** 試しに動かした実行。外へ送る操作は動かしていない。 */
+  /** 試しに動かした実行。送信や保存は動かしていない。 */
   trial?: boolean;
   state: RunState;
   error?: RunError;

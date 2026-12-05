@@ -39,11 +39,11 @@ func newFixture() *fixture {
 		f.calls[name+":"+fmt.Sprint(c.Args["value"])]++
 	}
 	f.catalog = op.NewCatalog(op.Family{Specs: []*op.Spec{
-		{Name: "t.echo", Args: []*op.Arg{{Name: "value"}}, Run: func(_ context.Context, c *op.Call) (any, error) {
+		{Name: "t.echo", Traceless: true, Args: []*op.Arg{{Name: "value"}}, Run: func(_ context.Context, c *op.Call) (any, error) {
 			count("echo", c)
 			return c.Args["value"], nil
 		}},
-		{Name: "t.effect", Effect: true, Local: true, Args: []*op.Arg{{Name: "value"}}, Run: func(_ context.Context, c *op.Call) (any, error) {
+		{Name: "t.effect", Effect: true, Traceless: true, Args: []*op.Arg{{Name: "value"}}, Run: func(_ context.Context, c *op.Call) (any, error) {
 			count("effect", c)
 			n := f.active.Add(1)
 			defer f.active.Add(-1)
@@ -60,6 +60,10 @@ func newFixture() *fixture {
 		{Name: "t.send", Effect: true, Args: []*op.Arg{{Name: "value"}}, Run: func(_ context.Context, c *op.Call) (any, error) {
 			count("send", c)
 			return c.Args["value"], nil
+		}},
+		{Name: "t.nav", Effect: true, Navigate: true, Args: []*op.Arg{{Name: "value"}}, Run: func(_ context.Context, c *op.Call) (any, error) {
+			count("nav", c)
+			return nil, nil
 		}},
 		{Name: "t.login", Args: []*op.Arg{{Name: "fill", Kind: op.Fill}}, Run: func(ctx context.Context, c *op.Call) (any, error) {
 			pw, err := c.Env.Reveal(ctx, op.FillFields(c.Args["fill"])[0].Value, "https://a.example")
@@ -349,6 +353,19 @@ func TestTrialSkipsSends(t *testing.T) {
 	}
 	if last := events[len(events)-1]; last.Type != "skip" || last.Path != "/steps/1" {
 		t.Errorf("events = %+v", events)
+	}
+
+	// ページを移る操作は、ほかの操作で得たデータを渡さない限り動かす
+	f.calls = map[string]int{}
+	if _, err := run(`{"steps": [
+		{"id": "login", "op": "t.nav", "args": {"value": "literal"}},
+		{"id": "read", "op": "t.echo", "args": {"value": "text"}},
+		{"id": "post", "op": "t.nav", "args": {"value": {"$ref": "read"}}}
+	]}`); err != nil {
+		t.Fatal(err)
+	}
+	if f.count("nav:literal") != 1 || f.count("nav:text") != 0 {
+		t.Errorf("calls = %v", f.calls)
 	}
 
 	_, err = run(`{"steps": [

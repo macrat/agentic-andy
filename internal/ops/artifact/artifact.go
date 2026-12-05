@@ -42,8 +42,9 @@ var Family = op.Family{
 			Run: save,
 		},
 		{
-			Name:   "artifact.load",
-			Output: "作業フォルダに出したファイルのパスの配列。合うものがなければ空",
+			Name:      "artifact.load",
+			Traceless: true,
+			Output:    "作業フォルダに出したファイルのパスの配列。合うものがなければ空",
 			Args: []*op.Arg{
 				{Name: "pattern", Kind: op.Literal, Schema: op.NonEmptyString, Check: checkPattern,
 					Description: "出すアーティファクトの名前。* などのワイルドカード(path.Match)が使える。承認画面に出すので書いたままの文字列。" +

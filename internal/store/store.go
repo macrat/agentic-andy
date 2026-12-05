@@ -325,7 +325,7 @@ type Run struct {
 	Task   string
 	Body   json.RawMessage
 	Params json.RawMessage
-	// Trial なら試しに動かした実行で、外に影響が残る操作は動かさない。
+	// Trial なら試しに動かした実行(runner.Runner.Trial)。
 	Trial   bool
 	State   State
 	Output  json.RawMessage

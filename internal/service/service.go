@@ -631,7 +631,7 @@ func (s *Service) Start(ctx context.Context, name string, params map[string]any)
 }
 
 // Trial はタスクを試しに動かし始め、実行 ID を返す。承認を待つ下書きがあればそれを、なければ承認済みの版を動かす。
-// 外に影響が残る操作は動かさない。
+// 作業フォルダの外に何かを残しうる操作は動かさない(runner.Runner.Trial)。
 func (s *Service) Trial(ctx context.Context, name string, params map[string]any) (string, error) {
 	d, err := s.store.Document(ctx, store.Drafts, name)
 	if errors.Is(err, ErrNotFound) {

@@ -99,7 +99,7 @@ func New(s *service.Service, c *coordinator.Coordinator, log *slog.Logger) http.
 	route("POST /api/tasks/{name}/runs", func(w http.ResponseWriter, r *http.Request) error {
 		var body struct {
 			Params map[string]any `json:"params"`
-			// Trial なら試しに動かす(承認を待つ下書きがあればそれを動かし、外に影響が残る操作は動かさない)。
+			// Trial なら試しに動かす(承認を待つ下書きがあればそれを動かし、作業フォルダの外に何かを残しうる操作(ほかで得たデータを送る操作や、保存・共有の値の書き換えなど)は動かさない)。
 			Trial bool `json:"trial"`
 		}
 		if r.ContentLength != 0 {

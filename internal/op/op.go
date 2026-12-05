@@ -104,8 +104,12 @@ type Spec struct {
 	Args   []*Arg
 	// Effect なら、2 回動かすと外に影響が残りうる。
 	Effect bool
-	// Local なら、影響は実行の作業フォルダの中に限られる。Effect の操作は、Local でなければ試しに動かすときに動かさない。
-	Local bool
+	// Traceless なら、実行の作業フォルダの外に何も残さない(読むだけか、作業フォルダの中だけを変える)。
+	// 試しに動かすときは、Traceless の操作と、次の Navigate の操作だけを動かす。
+	Traceless bool
+	// Navigate なら、ページを移るための操作でもある(ログインや検索のボタンなど)。試しに動かすときも、
+	// 書いたままの値・引数・秘密情報・ブラウザで読んだものだけを渡すなら動かす。ほかの操作で得たデータを渡すなら動かさない。
+	Navigate bool
 	// Browser なら、ブラウザを使う。シナリオの origins が要り、同時に動く回の中では使えない。
 	Browser bool
 	// URL は開くページの URL の引数の名前。書いたままの URL は origins の中にあるかを読み込むときに確かめ、

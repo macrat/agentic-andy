@@ -106,8 +106,9 @@ var Family = op.Family{
 	},
 	Specs: []*op.Spec{
 		{
-			Name:   "llm",
-			Output: "schema があればそれに合う値、なければ文字列",
+			Name:      "llm",
+			Traceless: true,
+			Output:    "schema があればそれに合う値、なければ文字列",
 			Args: []*op.Arg{
 				{Name: "prompt", Description: "指示。文字列以外は JSON にする"},
 				{Name: "input", Optional: true, Description: "指示の後ろに付ける材料。文字列以外は JSON にする"},
@@ -123,7 +124,8 @@ var Family = op.Family{
 			Run: generate,
 		},
 		{
-			Name: "jev",
+			Name:      "jev",
+			Traceless: true,
 			Output: `{ answers: { キー: boolean なら { type: "boolean", probability }、choice なら { type: "choice", choice, confidence, probabilities }、` +
 				`score なら { type: "score", score(段階の番号の確率による平均), confidence, probabilities } } }`,
 			Args: []*op.Arg{

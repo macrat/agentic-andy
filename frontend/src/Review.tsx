@@ -157,7 +157,7 @@ export function Approval({ task }: { task: Task & { draft: Revision } }) {
     mutationFn: () => api(`/tasks/${task.name}/draft`, "DELETE"),
     onSuccess: done,
   });
-  // 承認の前に、外へ送る操作を止めて動かし、結果を見てから決められるようにする
+  // 承認の前に、送信や保存を止めて動かし、結果を見てから決められるようにする
   const trial = useMutation({
     mutationFn: () =>
       api<{ id: string }>(`/tasks/${task.name}/runs`, "POST", { trial: true }),
@@ -184,7 +184,7 @@ export function Approval({ task }: { task: Task & { draft: Revision } }) {
         <VscodeButton
           secondary
           disabled={trial.isPending}
-          title="外へ送る操作は動かさずに記録だけします"
+          title="ログインや検索は動かし、ほかで得たデータの送信や保存は動かさずに記録だけします"
           onClick={() => trial.mutate()}
         >
           試しに動かす
