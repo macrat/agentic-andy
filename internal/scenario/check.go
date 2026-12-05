@@ -34,14 +34,15 @@ func unionSources(a ...[]string) []string {
 // 出どころと送り先の名前。オリジン(https://example.com など)はそのまま使う。
 const (
 	SrcTrigger   = "trigger"  // 起動したきっかけ(監視フォルダのファイルなど)
-	SrcFile      = "file"     // 作業フォルダのファイル
 	SrcStore     = "store"    // 全タスク共通のデータストア
 	SrcArtifact  = "artifact" // アーティファクト
-	SrcTime      = "time"
 	DestStore    = "store"
 	DestArtifact = "artifact"
 	DestJev      = "jev"
 )
+
+// SrcFolder は監視フォルダから受け取るファイルの出どころ。
+func SrcFolder(path string) string { return "folder:" + path }
 
 func DestLLM(conn string) string   { return "llm:" + conn }
 func DestMCP(server string) string { return "mcp:" + server }

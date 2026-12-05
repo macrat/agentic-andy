@@ -12,6 +12,7 @@ import (
 	"github.com/macrat/agentic-andy/internal/engine"
 	"github.com/macrat/agentic-andy/internal/fakeai"
 	"github.com/macrat/agentic-andy/internal/llm"
+	"github.com/macrat/agentic-andy/internal/scenario"
 	"github.com/macrat/agentic-andy/internal/secret"
 	"github.com/macrat/agentic-andy/internal/store"
 )
@@ -342,7 +343,7 @@ func TestFolderTrigger(t *testing.T) {
 	json.Unmarshal(mustTaskReport(t, a, res.Task.ID), &rep)
 	found := false
 	for _, r := range rep.Reads {
-		found = found || r.Source == SrcFolder(folder)
+		found = found || r.Source == scenario.SrcFolder(folder)
 	}
 	if !found {
 		t.Fatal("監視フォルダを読むことが承認の情報に出ない", rep)

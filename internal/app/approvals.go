@@ -177,8 +177,8 @@ func (a *App) Decide(id, decision string) error {
 	return nil
 }
 
-// localSources は外とつながらない読み先(作業フォルダのファイル、時刻、起動のきっかけ、データストア、アーティファクト)。
-var localSources = []string{scenario.SrcFile, scenario.SrcTime, scenario.SrcTrigger, scenario.SrcStore, scenario.SrcArtifact}
+// localSources は外とつながらない読み先(起動のきっかけ、データストア、アーティファクト)。
+var localSources = []string{scenario.SrcTrigger, scenario.SrcStore, scenario.SrcArtifact}
 
 // endpoints は、シナリオが外とつながる相手(送り先と、外の読み先)。単発実行の承認はこれで決める。
 func endpoints(r *scenario.Report) []string {

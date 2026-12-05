@@ -12,8 +12,7 @@ export function endpoint(name: string): string {
     case "secret": return `秘密情報 ${r}`;
   }
   return ({
-    file: "作業フォルダのファイル", store: "データストア", artifact: "アーティファクト", time: "現在時刻",
-    trigger: "起動のきっかけ", jev: "Jev(TypeSafe AI)",
+    store: "データストア", artifact: "アーティファクト", trigger: "起動のきっかけ", jev: "Jev(TypeSafe AI)",
   } as Record<string, string>)[name] ?? name;
 }
 

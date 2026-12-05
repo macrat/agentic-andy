@@ -58,9 +58,6 @@ func (t Trigger) Next(after time.Time) (time.Time, bool) {
 	return s.Next(after), true
 }
 
-// SrcFolder は監視フォルダから受け取るファイルの出どころ。
-func SrcFolder(path string) string { return "folder:" + path }
-
 // triggerType は $trigger の型。
 var triggerType = scenario.TObject(map[string]*scenario.Type{
 	"type": scenario.TString,
@@ -87,7 +84,7 @@ func (a *App) Check(raw json.RawMessage, triggers []Trigger) (*scenario.Scenario
 	var folders []string
 	for _, t := range triggers {
 		if t.Type == TriggerFolder {
-			folders = append(folders, SrcFolder(filepath.Clean(t.Folder)))
+			folders = append(folders, scenario.SrcFolder(filepath.Clean(t.Folder)))
 		}
 	}
 	trig := scenario.Value{Type: triggerType, Sources: append([]string{scenario.SrcTrigger}, folders...)}

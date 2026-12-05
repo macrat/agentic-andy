@@ -7,8 +7,8 @@ import (
 	"github.com/macrat/agentic-andy/internal/scenario"
 )
 
-// EndpointLabel は読み先・送り先の名前を、利用者に分かる言葉にする。
-func EndpointLabel(name string) string {
+// endpointLabel は読み先・送り先の名前を、利用者に分かる言葉にする。
+func endpointLabel(name string) string {
 	kind, rest, _ := strings.Cut(name, ":")
 	switch kind {
 	case "llm":
@@ -21,14 +21,10 @@ func EndpointLabel(name string) string {
 		return "秘密情報 " + rest
 	}
 	switch name {
-	case scenario.SrcFile:
-		return "作業フォルダのファイル"
 	case scenario.SrcStore:
 		return "データストア"
 	case scenario.SrcArtifact:
 		return "アーティファクト"
-	case scenario.SrcTime:
-		return "現在時刻"
 	case scenario.SrcTrigger:
 		return "起動のきっかけ"
 	case scenario.DestJev:
@@ -45,18 +41,18 @@ func DescribeReport(r *scenario.Report, triggers []Trigger) string {
 		b.WriteString("  なし\n")
 	}
 	for _, rd := range r.Reads {
-		fmt.Fprintf(&b, "  - %s: %s\n", EndpointLabel(rd.Source), rd.Type)
+		fmt.Fprintf(&b, "  - %s: %s\n", endpointLabel(rd.Source), rd.Type)
 	}
 	b.WriteString("送り先と送るもの:\n")
 	if len(r.Sends) == 0 {
 		b.WriteString("  なし\n")
 	}
 	for _, s := range r.Sends {
-		fmt.Fprintf(&b, "  - %s\n", EndpointLabel(s.Dest))
+		fmt.Fprintf(&b, "  - %s\n", endpointLabel(s.Dest))
 		for _, d := range s.Data {
 			from := make([]string, len(d.Sources))
 			for i, src := range d.Sources {
-				from[i] = EndpointLabel(src)
+				from[i] = endpointLabel(src)
 			}
 			if len(from) == 0 {
 				from = []string{"シナリオに書いた値"}
