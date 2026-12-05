@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -191,4 +192,99 @@ func TestWatchStartsRunPerFile(t *testing.T) {
 		t.Errorf("runs after delete = %d", n)
 	}
 	s.Close()
+}
+
+// watchService は、folder を見張って渡されたファイルを読むだけのタスク w を承認したサービスを開く。
+func watchService(t *testing.T, folder string) (*Service, string) {
+	t.Helper()
+	ctx := context.Background()
+	tmp := t.TempDir()
+	family := op.Family{Specs: []*op.Spec{
+		{Name: "t.read", Traceless: true, Args: []*op.Arg{{Name: "path"}}, Run: func(_ context.Context, c *op.Call) (any, error) {
+			b, err := c.Env.Workdir.ReadFile(c.String("path"))
+			return string(b), err
+		}},
+	}}
+	s, err := Open(Options{Dir: t.TempDir(), TempDir: tmp, Secrets: &secrets.Memory{}, Families: []op.Family{family}, WatchInterval: 5 * time.Millisecond,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	task, _ := json.Marshal(map[string]any{
+		"trigger": map[string]any{"watch": map[string]any{"folder": folder, "pattern": "*", "param": "f"}},
+		"scenario": map[string]any{
+			"params": map[string]any{"f": map[string]any{"type": "string"}},
+			"steps":  []any{map[string]any{"id": "r", "op": "t.read", "args": map[string]any{"path": map[string]any{"$ref": "f"}}}},
+			"output": map[string]any{"$ref": "r"},
+		},
+	})
+	d, err := s.PutDraft(ctx, "w", task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Approve(ctx, "w", d.Version); err != nil {
+		t.Fatal(err)
+	}
+	return s, tmp
+}
+
+// 自動の起動を同時に何度設定し直しても、止めたあとに見張りが残らない。
+func TestConcurrentRescheduleLeavesNoWatcher(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	folder := t.TempDir()
+	s, _ := watchService(t, folder)
+	d, err := s.store.Document(ctx, store.Tasks, "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() { s.schedule(d, false) })
+	}
+	wg.Wait()
+	if err := s.SetEnabled(ctx, "w", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond) // 残った見張りがあれば、何度も数え終わっている
+	if runs, err := s.store.Runs(ctx, store.RunFilter{}); err != nil || len(runs) != 0 {
+		t.Fatalf("止めたタスクが起動しました: %v, %v", runs, err)
+	}
+}
+
+// 見張るフォルダのファイルを作業フォルダに写せなければ、作りかけの作業フォルダを残さない。
+func TestFailedCopyLeavesNoWorkdir(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	folder := t.TempDir()
+	s, tmp := watchService(t, folder)
+	if err := s.SetEnabled(ctx, "w", false); err != nil {
+		t.Fatal(err)
+	}
+	// ディレクトリは開けて印も取れるが、中身を写すところで失敗する
+	if err := os.Mkdir(filepath.Join(folder, "dir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(folder, "dir"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.store.Document(ctx, store.Tasks, "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.load(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.startFileRun(ctx, d, task.Trigger, "dir", stampOf(info), false, s.store.CreateRun); err == nil {
+		t.Fatal("写せないファイルで起動しました")
+	}
+	if left, _ := os.ReadDir(tmp); len(left) != 0 {
+		t.Errorf("作業フォルダが残っています: %v", left)
+	}
 }
