@@ -22,13 +22,13 @@ import (
 //go:embed icon.png
 var icon []byte
 
-// Run は画面を出し、トレイの「終了」を選ぶまで戻らない。
+// Run は画面を出し、「終了」を選ぶまで戻らない。
 func Run(a *app.App, lg *slog.Logger) error {
 	assets, err := fs.Sub(frontend.Dist, "dist")
 	if err != nil {
 		return err
 	}
-	svc := &Service{a: a}
+	svc := &Service{a: a, tray: trayAvailable()}
 	wa := application.New(application.Options{
 		Name:     "Agentic Andy",
 		Logger:   lg,
@@ -36,10 +36,11 @@ func Run(a *app.App, lg *slog.Logger) error {
 		Assets:   application.AssetOptions{Handler: application.AssetFileServerFS(assets)},
 		Mac:      application.MacOptions{ActivationPolicy: application.ActivationPolicyAccessory},
 		Windows:  application.WindowsOptions{WebviewUserDataPath: webviewDataDir(lg)},
-		// 画面のウィンドウを閉じても止めない。止めるのはトレイの「終了」だけ。
+		// 画面のウィンドウを閉じても止めない。止めるのはトレイの「終了」(トレイがなければ画面の「終了」)だけ。
 		ShouldQuit: func() bool { return true },
 	})
 	svc.files = dialogs{wa}
+	svc.quit = wa.Quit
 	win := wa.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title: "Agentic Andy", Width: 1280, Height: 820, MinWidth: 720, MinHeight: 480, URL: "/",
 		BackgroundColour: application.NewRGB(0x1f, 0x1f, 0x1f),
@@ -52,7 +53,7 @@ func Run(a *app.App, lg *slog.Logger) error {
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		e.Cancel()
 		// トレイがなければ、閉じても見失わないように最小化にとどめる。
-		if trayAvailable() {
+		if svc.tray {
 			win.Hide()
 		} else {
 			win.Minimise()

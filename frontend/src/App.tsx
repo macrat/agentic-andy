@@ -27,10 +27,13 @@ export function App() {
         </button>
         <button class={showTasks ? "active" : ""} title="タスク" onClick={() => navigate("/tasks")}><i class="codicon codicon-checklist" /></button>
         <div class="spacer" />
-        {state.paused && (
+        {state.paused ? (
           <button title="一時停止中(押すと再開)" onClick={() => api.setPaused(false)}><i class="codicon codicon-debug-pause warn" /></button>
+        ) : !state.tray && (
+          <button title="一時停止" onClick={() => api.setPaused(true)}><i class="codicon codicon-debug-pause" /></button>
         )}
         <button class={area === "settings" ? "active" : ""} title="設定" onClick={() => navigate("/settings")}><i class="codicon codicon-settings-gear" /></button>
+        {!state.tray && <button title="終了" onClick={() => api.quit()}><i class="codicon codicon-sign-out" /></button>}
       </nav>
       {showTasks && <TaskList selected={area === "tasks" ? route[1] : undefined} />}
       <main class="main">

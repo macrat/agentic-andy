@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { installMock } from "./mock";
 
-async function open(page: Page, opts: { setupNeeded?: boolean } = {}, hash = "") {
+async function open(page: Page, opts: { setupNeeded?: boolean; noTray?: boolean } = {}, hash = "") {
   await page.addInitScript(installMock, opts);
   await page.goto("/" + hash);
 }
@@ -125,6 +125,19 @@ test("一時停止中はそれが分かり、押すと再開する", async ({ pa
   await expect(page.getByText(/一時停止中: /)).toBeVisible();
   await page.getByTitle("一時停止中(押すと再開)").click();
   await expect(page.getByText(/一時停止中: /)).toHaveCount(0);
+});
+
+test("トレイがないときは、画面から一時停止と終了ができる", async ({ page }) => {
+  await open(page, { noTray: true });
+  await page.getByTitle("一時停止", { exact: true }).click();
+  await expect(page.getByText(/一時停止中: /)).toBeVisible();
+  await page.getByTitle("終了").click();
+  expect(await calls(page)).toContainEqual(["Quit"]);
+});
+
+test("トレイがあるときは、画面に終了を出さない", async ({ page }) => {
+  await open(page);
+  await expect(page.getByTitle("終了")).toHaveCount(0);
 });
 
 test("実行中に増えた記録は、増えた分だけ読んで足す", async ({ page }) => {
