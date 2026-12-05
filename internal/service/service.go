@@ -427,11 +427,13 @@ func summary(r store.Run) RunSummary {
 
 // TaskSummary はタスクの一覧の 1 行。
 type TaskSummary struct {
-	Name    string          `json:"name"`
-	Trigger json.RawMessage `json:"trigger,omitempty"`
-	Enabled bool            `json:"enabled"`
-	Next    *time.Time      `json:"next,omitempty"`
-	Last    *RunSummary     `json:"last,omitempty"`
+	Name string `json:"name"`
+	// Approved なら承認済みの版がある。なければ承認を待つ新しいタスク。
+	Approved bool            `json:"approved"`
+	Trigger  json.RawMessage `json:"trigger,omitempty"`
+	Enabled  bool            `json:"enabled"`
+	Next     *time.Time      `json:"next,omitempty"`
+	Last     *RunSummary     `json:"last,omitempty"`
 	// Pending なら、承認を待つ下書き(新しいタスクか変更)がある。
 	Pending bool `json:"pending"`
 }
@@ -481,7 +483,7 @@ func (s *Service) Tasks(ctx context.Context) ([]TaskSummary, error) {
 }
 
 func (s *Service) summarize(d store.Document) *TaskSummary {
-	row := &TaskSummary{Name: d.Name, Enabled: d.Enabled}
+	row := &TaskSummary{Name: d.Name, Approved: true, Enabled: d.Enabled}
 	rev, err := s.revision(d)
 	if err != nil {
 		s.log.Error("承認済みのタスクが読めません", "task", d.Name, "error", err)
@@ -804,9 +806,9 @@ func (s *Service) LastEventSeq(ctx context.Context) (int64, error) {
 	return s.store.LastEventSeq(ctx)
 }
 
-// Runs はすべての実行を新しい順に返す。
-func (s *Service) Runs(ctx context.Context) ([]RunSummary, error) {
-	runs, err := s.store.Runs(ctx, store.RunFilter{})
+// Runs は実行を新しい順に返す。task が空でなければ、そのタスクの実行だけ。
+func (s *Service) Runs(ctx context.Context, task string) ([]RunSummary, error) {
+	runs, err := s.store.Runs(ctx, store.RunFilter{Task: task})
 	if err != nil {
 		return nil, err
 	}
@@ -936,20 +938,42 @@ func (s *Service) ResolveEffect(ctx context.Context, id, key string, done bool) 
 	return err
 }
 
-// SetSecret は秘密情報を、入力先のオリジンと名前で保管庫に置く。
-func (s *Service) SetSecret(ctx context.Context, rawOrigin, name, value string) error {
-	if _, err := origin.Of(rawOrigin); err != nil {
-		return diag.List{{Path: "/origin", Message: err.Error()}}
+// secretOrigin は秘密情報の入力先を、保管庫と同じ形のオリジンにする。
+func secretOrigin(raw string) (string, error) {
+	o, err := origin.Of(raw)
+	if err != nil {
+		return "", diag.List{{Path: "/origin", Message: err.Error()}}
 	}
-	return s.secrets.Set(ctx, rawOrigin, name, value)
+	return o, nil
 }
 
-// DeleteSecret は秘密情報を消す。
-func (s *Service) DeleteSecret(ctx context.Context, rawOrigin, name string) error {
-	if _, err := origin.Of(rawOrigin); err != nil {
-		return diag.List{{Path: "/origin", Message: err.Error()}}
+// SetSecret は秘密情報を、入力先のオリジンと名前で保管庫に置き、登録したことを覚える。
+func (s *Service) SetSecret(ctx context.Context, rawOrigin, name, value string) error {
+	o, err := secretOrigin(rawOrigin)
+	if err != nil {
+		return err
 	}
-	return s.secrets.Delete(ctx, rawOrigin, name)
+	if err := s.secrets.Set(ctx, o, name, value); err != nil {
+		return err
+	}
+	return s.store.AddSecretName(ctx, store.SecretName{Origin: o, Name: name})
+}
+
+// DeleteSecret は秘密情報を消し、登録したことを忘れる。
+func (s *Service) DeleteSecret(ctx context.Context, rawOrigin, name string) error {
+	o, err := secretOrigin(rawOrigin)
+	if err != nil {
+		return err
+	}
+	if err := s.secrets.Delete(ctx, o, name); err != nil {
+		return err
+	}
+	return s.store.DeleteSecretName(ctx, store.SecretName{Origin: o, Name: name})
+}
+
+// Secrets は登録した秘密情報のオリジンと名前を返す。値は返さない。
+func (s *Service) Secrets(ctx context.Context) ([]store.SecretName, error) {
+	return s.store.SecretNames(ctx)
 }
 
 // Settings は設定を返す。

@@ -91,6 +91,12 @@ var migrations = []string{
 		updated_at TEXT NOT NULL,
 		PRIMARY KEY (store, key)
 	);`,
+	// 保管庫(OS のキーチェーン)は中身を並べられないので、登録した秘密情報のオリジンと名前をここに持つ。値は持たない。
+	`CREATE TABLE secrets (
+		origin TEXT NOT NULL,
+		name TEXT NOT NULL,
+		PRIMARY KEY (origin, name)
+	);`,
 }
 
 // Open は path の SQLite ファイルを開き、スキーマを最新にする。
@@ -711,4 +717,40 @@ func (s *Store) Values(ctx context.Context, store string) ([]Entry, error) {
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// SecretName は登録した秘密情報のオリジンと名前。値は持たない。
+type SecretName struct {
+	Origin string `json:"origin"`
+	Name   string `json:"name"`
+}
+
+// SecretNames は登録した秘密情報をオリジンと名前の順に返す。
+func (s *Store) SecretNames(ctx context.Context) ([]SecretName, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT origin, name FROM secrets ORDER BY origin, name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []SecretName{}
+	for rows.Next() {
+		var n SecretName
+		if err := rows.Scan(&n.Origin, &n.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// AddSecretName は秘密情報を登録したことを置く。
+func (s *Store) AddSecretName(ctx context.Context, n SecretName) error {
+	_, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO secrets (origin, name) VALUES (?, ?)`, n.Origin, n.Name)
+	return err
+}
+
+// DeleteSecretName は秘密情報を登録したことを消す。
+func (s *Store) DeleteSecretName(ctx context.Context, n SecretName) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM secrets WHERE origin = ? AND name = ?`, n.Origin, n.Name)
+	return err
 }

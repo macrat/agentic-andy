@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -199,6 +200,14 @@ func TestRunLifecycle(t *testing.T) {
 	if got := strings.Join(types, ","); got != "state,start,done,start,done,start,done,state" {
 		t.Errorf("events = %s", got)
 	}
+
+	var runs []map[string]any
+	if e.do("GET", "/api/runs?task=demo", "", &runs); len(runs) != 1 {
+		t.Errorf("runs of demo = %v", runs)
+	}
+	if e.do("GET", "/api/runs?task=other", "", &runs); len(runs) != 0 {
+		t.Errorf("runs of other = %v", runs)
+	}
 }
 
 // events は Server-Sent Events の data を順に返す。
@@ -249,20 +258,27 @@ func TestAllEventsStreamsNewEventsOfEveryRun(t *testing.T) {
 func TestTaskManagement(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
-	e.approve(`{"trigger": {"schedule": "0 8 * * *", "args": {"n": 1}}, "scenario": ` + scenarioJSON + `}`)
-
 	type task struct {
-		Name    string
-		Enabled bool
-		Pending bool
-		Next    *time.Time
-		Trigger map[string]any
-		Current *struct{ Version string }
-		Draft   *struct{ Version string }
+		Name     string
+		Approved bool
+		Enabled  bool
+		Pending  bool
+		Next     *time.Time
+		Trigger  map[string]any
+		Current  *struct{ Version string }
+		Draft    *struct{ Version string }
 	}
+	// 承認を待つ新しいタスクは、承認済みの版がない
 	var list []task
+	e.do("PUT", "/api/tasks/demo/draft", taskJSON, nil)
 	e.do("GET", "/api/tasks", "", &list)
-	if len(list) != 1 || !list[0].Enabled || list[0].Pending || list[0].Next == nil || list[0].Trigger["schedule"] != "0 8 * * *" {
+	if len(list) != 1 || list[0].Approved || !list[0].Pending {
+		t.Fatalf("new = %+v", list)
+	}
+
+	e.approve(`{"trigger": {"schedule": "0 8 * * *", "args": {"n": 1}}, "scenario": ` + scenarioJSON + `}`)
+	e.do("GET", "/api/tasks", "", &list)
+	if len(list) != 1 || !list[0].Approved || !list[0].Enabled || list[0].Pending || list[0].Next == nil || list[0].Trigger["schedule"] != "0 8 * * *" {
 		t.Fatalf("tasks = %+v", list)
 	}
 
@@ -368,6 +384,30 @@ func TestSettings(t *testing.T) {
 	e.do("GET", "/api/settings", "", &got)
 	if got["test"].(map[string]any)["n"] != 1.0 {
 		t.Errorf("settings = %v", got)
+	}
+}
+
+func TestSecretsListNamesOnly(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	e.do("PUT", "/api/secrets", `{"origin":"https://B.example.com/login","name":"password","value":"x"}`, nil)
+	e.do("PUT", "/api/secrets", `{"origin":"https://a.example.com","name":"user","value":"y"}`, nil)
+	e.do("PUT", "/api/secrets", `{"origin":"https://a.example.com","name":"user","value":"z"}`, nil)
+	var got []map[string]any
+	e.do("GET", "/api/secrets", "", &got)
+	want := []map[string]any{
+		{"origin": "https://a.example.com", "name": "user"},
+		{"origin": "https://b.example.com", "name": "password"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("secrets = %v", got)
+	}
+	if code := e.do("DELETE", "/api/secrets", `{"origin":"https://a.example.com","name":"user"}`, nil); code != 204 {
+		t.Errorf("delete: %d", code)
+	}
+	e.do("GET", "/api/secrets", "", &got)
+	if !reflect.DeepEqual(got, want[1:]) {
+		t.Errorf("after delete = %v", got)
 	}
 }
 

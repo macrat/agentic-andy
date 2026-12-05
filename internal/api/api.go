@@ -108,7 +108,7 @@ func New(s *service.Service, log *slog.Logger) http.Handler {
 		return ok(w, map[string]string{"id": id}, err)
 	})
 	route("GET /api/runs", func(w http.ResponseWriter, r *http.Request) error {
-		v, err := s.Runs(r.Context())
+		v, err := s.Runs(r.Context(), r.URL.Query().Get("task"))
 		return ok(w, v, err)
 	})
 	route("GET /api/runs/{id}", func(w http.ResponseWriter, r *http.Request) error {
@@ -174,6 +174,10 @@ func New(s *service.Service, log *slog.Logger) http.Handler {
 			return diag.List{{Path: "/done", Message: "動いたなら true、動いていないなら false"}}
 		}
 		return noContent(w, s.ResolveEffect(r.Context(), r.PathValue("id"), body.Key, *body.Done))
+	})
+	route("GET /api/secrets", func(w http.ResponseWriter, r *http.Request) error {
+		v, err := s.Secrets(r.Context())
+		return ok(w, v, err)
 	})
 	route("PUT /api/secrets", func(w http.ResponseWriter, r *http.Request) error {
 		var body secretBody
