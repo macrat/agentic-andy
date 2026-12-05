@@ -1,0 +1,69 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/macrat/agentic-andy/internal/llm"
+)
+
+// script は、決まった答えを順に返す LLM。受け取った依頼を残す。
+type script struct {
+	replies []*llm.Response
+	reqs    []llm.Request
+}
+
+func (s *script) Chat(_ context.Context, req llm.Request) (*llm.Response, error) {
+	s.reqs = append(s.reqs, req)
+	r := s.replies[0]
+	s.replies = s.replies[1:]
+	return r, nil
+}
+
+func load(id string, names ...string) llm.ToolCall {
+	b, _ := json.Marshal(loadArgs{Names: names})
+	return llm.ToolCall{ID: id, Name: LoadTools, Args: b}
+}
+
+type echoArgs struct {
+	Text string `json:"text"`
+}
+
+func echo(name, guide string) *Tool {
+	t := NewTool(name, "説明 "+name, func(_ context.Context, in echoArgs) (string, error) { return in.Text, nil })
+	t.Guide = guide
+	return t
+}
+
+// 最初はツールの名前だけを渡し、説明は定義を読んだときに、Guide は同じものを一度だけ渡す。
+func TestToolsAreLoadedOnDemandWithGuideOnce(t *testing.T) {
+	llmc := &script{replies: []*llm.Response{
+		{ToolCalls: []llm.ToolCall{load("1", "a"), load("2", "b", "c"), {ID: "3", Name: "a", Args: json.RawMessage(`{"text": "hi"}`)}}},
+		{Text: "おわり"},
+	}}
+	ag := &Agent{Client: llmc, System: "役割", Tools: []*Tool{echo("a", "書き方"), echo("b", "書き方"), echo("c", "")}}
+	history, answer, err := ag.Run(context.Background(), []llm.Message{{Role: "user", Text: "やって"}})
+	if err != nil || answer != "おわり" {
+		t.Fatal(answer, err)
+	}
+	if sys := llmc.reqs[0].System; strings.Contains(sys, "説明") || !strings.Contains(sys, "- a\n") {
+		t.Fatalf("最初に渡すもの: %q", sys)
+	}
+	if len(llmc.reqs[0].Tools) != 1 {
+		t.Fatalf("最初から定義を渡している: %+v", llmc.reqs[0].Tools)
+	}
+	results := map[string]string{}
+	for _, m := range history {
+		if m.Role == "tool" {
+			results[m.ToolCallID] = m.Text
+		}
+	}
+	if !strings.Contains(results["1"], "書き方") || strings.Contains(results["2"], "書き方") || results["3"] != "hi" {
+		t.Fatalf("%q", results)
+	}
+	if len(llmc.reqs[1].Tools) != 4 {
+		t.Fatalf("読んだツールが呼べない: %+v", llmc.reqs[1].Tools)
+	}
+}

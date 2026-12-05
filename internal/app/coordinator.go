@@ -15,7 +15,6 @@ import (
 	"github.com/macrat/agentic-andy/internal/engine"
 	"github.com/macrat/agentic-andy/internal/llm"
 	"github.com/macrat/agentic-andy/internal/ops/ai"
-	"github.com/macrat/agentic-andy/internal/scenario"
 	"github.com/macrat/agentic-andy/internal/store"
 )
 
@@ -32,6 +31,8 @@ type coordinator struct {
 type turn struct {
 	text   string
 	images []llm.Image
+	// after は、コーディネーターが答え終えたあと(答えられなくても)に呼ぶ。
+	after func()
 }
 
 func newCoordinator(a *App) *coordinator { return &coordinator{a: a} }
@@ -118,6 +119,9 @@ func (c *coordinator) loop(ctx context.Context) {
 		if err := c.run(ctx, t); err != nil && ctx.Err() == nil {
 			c.a.log.Error("コーディネーターが答えられません", "err", err)
 			_ = c.a.post("答えられませんでした: " + err.Error())
+		}
+		if t.after != nil {
+			t.after()
 		}
 	}
 }
@@ -221,13 +225,13 @@ func (a *App) agent(ctx context.Context, r role) (*agent.Agent, error) {
 	if r == roleInvestigator {
 		system = investigatorPrompt
 	}
-	return &agent.Agent{Client: client, Model: model, System: system + "\n\n" + scenario.Guide, Tools: a.tools(r), MaxTurns: 40}, nil
+	return &agent.Agent{Client: client, Model: model, System: system, Tools: a.tools(r), MaxTurns: 40}, nil
 }
 
 const coordinatorPrompt = `あなたは Agentic Andy のコーディネーターです。Agentic Andy は、シナリオ(JSON で書く手順)をスケジュールや監視フォルダで動かすエージェントです。
 利用者の依頼を聞いて、タスク(タイトル・説明文・シナリオ・起動のきっかけ)を作り、直し、実行の記録を調べ、失敗に対応します。
 
-- タスクを登録・変更するときは、先に check_scenario で誤りがないことを確かめる。AI の登録と、読むもの・送るものが変わる変更は、利用者が承認するまで動かない。
+- AI の登録と、読むもの・送るものが変わる変更は、利用者が承認するまで動かない。
 - 管理のツールにない操作(ファイル、ブラウザ、MCP、LLM など)は、run_scenario で単発のシナリオを実行して使う。外とつながるものは利用者の承認を待つ。
 - 秘密情報(パスワードや API キー)の値をチャットで尋ねたり、シナリオに書いたりしない。request_secret で入力を頼む。値はあなたにも見えない。
 - 利用者に伝えるのは、利用者が何かをしなければならないとき(依頼への答え、承認や入力のお願い、失敗への対応)だけにする。実行がうまくいったという報告はしない。
@@ -235,8 +239,8 @@ const coordinatorPrompt = `あなたは Agentic Andy のコーディネーター
 - 答えは日本語で、短く書く。`
 
 const investigatorPrompt = `あなたは Agentic Andy の調査セッションです。タスクの実行が失敗したので、原因を調べて直し方を提案します。
-ツールで実行の記録やタスクを読み、必要なら外とつながらない単発のシナリオで確かめてください。タスクの変更や承認が要る操作はできません。
-調べ終えたら、原因・確度・直し方の提案を答えます。`
+ツールで実行の記録やタスクを読み、必要なら外とつながらない単発のシナリオで確かめてください。承認が要る操作はできません。
+直すかどうかは利用者が決めるので、タスクは変えずに、調べ終えたら原因・確度・直し方の提案を答えます。`
 
 // fixRequest は、利用者が失敗カードで「修正」を選んだときにコーディネーターに伝えること。
 func fixRequest(run *store.Run) string {

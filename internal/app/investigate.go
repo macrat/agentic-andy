@@ -22,7 +22,8 @@ var investigationSchema = func() map[string]any {
 	return s
 }()
 
-// investigate は失敗した実行を調べ、結果を添えて失敗カードを出す。
+// investigate は失敗した実行を調べ、結果をコーディネーターに伝える。コーディネーターが直し方を添えて
+// 利用者に直すかを聞いたあとに、失敗カードを出す。
 func (a *App) investigate(ctx context.Context, runID string) {
 	run, err := a.db.Run(runID)
 	if err != nil {
@@ -45,14 +46,22 @@ func (a *App) investigate(ctx context.Context, runID string) {
 			res = Investigation{Cause: run.Error, Confidence: "低", Fix: "調査できませんでした: " + err.Error()}
 		}
 	}
-	if err := a.db.SetInvestigation(runID, res); err != nil {
-		a.log.Error("調査の結果を保存できません", "run", runID, "err", err)
-	}
 	title := a.taskTitle(run.TaskID)
-	if err := a.postCard(fmt.Sprintf("タスク「%s」の実行が失敗しました。", title), "failure", runID); err != nil {
-		a.log.Error("失敗カードを出せません", "run", runID, "err", err)
-	}
-	a.coord.note(fmt.Sprintf("タスク「%s」(%s)の実行 %s が手順 %s で失敗し、失敗カードを出しました。原因: %s(確度 %s)。提案: %s",
-		title, run.TaskID, runID, run.ErrorStep, res.Cause, res.Confidence, res.Fix))
-	a.bus.Publish(TopicRuns, runID)
+	a.coord.enqueue(turn{
+		text: fmt.Sprintf("[お知らせ] タスク「%s」(%s)の実行 %s が手順 %s で失敗し、調査セッションが調べました。\n"+
+			"原因: %s(確度 %s)\n直し方の案: %s\n"+
+			"利用者に、何が起きたかと直し方の案を短く伝え、直すかを聞いてください。あなたの答えのすぐあとに、"+
+			"「修正」「スキップ」「タスクを無効化」のボタンがある失敗カードが出ます。",
+			title, run.TaskID, runID, run.ErrorStep, res.Cause, res.Confidence, res.Fix),
+		// 調査の結果は失敗カードと一緒に残す。カードを出す前に終了したら、次の起動で調べ直す。
+		after: func() {
+			if err := a.db.SetInvestigation(runID, res); err != nil {
+				a.log.Error("調査の結果を保存できません", "run", runID, "err", err)
+			}
+			if err := a.postCard(fmt.Sprintf("タスク「%s」の実行が失敗しました。", title), "failure", runID); err != nil {
+				a.log.Error("失敗カードを出せません", "run", runID, "err", err)
+			}
+			a.bus.Publish(TopicRuns, runID)
+		},
+	})
 }

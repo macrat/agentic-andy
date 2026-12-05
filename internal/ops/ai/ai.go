@@ -141,7 +141,7 @@ func runChat(ctx context.Context, c *engine.Call, args map[string]any) (any, err
 		}
 		text = res.Text
 	} else {
-		a := &agent.Agent{Client: client, Model: model, System: system + "\n\n" + Guide, Tools: tools(c, allow), MaxTurns: 30}
+		a := &agent.Agent{Client: client, Model: model, System: system, Tools: tools(c, allow), MaxTurns: 30}
 		if schema != nil {
 			_, text, err = a.RunStructured(ctx, history, schema)
 		} else {
@@ -203,19 +203,20 @@ type jevArgs struct {
 // tools は llm.chat の LLM に渡すツール。
 func tools(c *engine.Call, allow []string) []*agent.Tool {
 	ops := c.Ops().Without("llm.chat")
+	run := agent.NewTool("run_scenario", "単発のシナリオを実行して出力を受け取る。scenario にシナリオの JSON を渡す。許された送り先: "+
+		strings.Join(allow, ", ")+"。MCP サーバーは mcp を書かずに、元のシナリオで定義した名前で使う。",
+		func(ctx context.Context, in subScenarioArgs) (string, error) {
+			return runSub(ctx, c, ops, allow, in.Scenario)
+		})
+	run.Guide = Guide
 	ts := append(opdoc.Tools(ops, func(ctx context.Context, server string) (any, error) {
 		if !slices.ContainsFunc(allow, func(p string) bool { return MatchDest(p, DestMCP(server)) }) {
 			return nil, fmt.Errorf("MCP サーバー %s は送り先として許されていません", server)
 		}
 		return mcp.ListTools(ctx, c, server)
-	}),
-		agent.NewTool("run_scenario", "単発のシナリオを実行して出力を受け取る(送り先は許されたものだけ)",
-			"scenario にシナリオの JSON を渡す。許された送り先: "+strings.Join(allow, ", ")+"。MCP サーバーは mcp を書かずに、元のシナリオで定義した名前で使う。",
-			func(ctx context.Context, in subScenarioArgs) (string, error) {
-				return runSub(ctx, c, ops, allow, in.Scenario)
-			}))
+	}), run)
 	if slices.Contains(allow, DestJev) {
-		ts = append(ts, agent.NewTool("jev", "Jev(TypeSafe AI)に判定させる",
+		ts = append(ts, agent.NewTool("jev", "Jev(TypeSafe AI)に判定させる。"+
 			"state(判定の対象)と questions(名前→{type: noul|choice|score, instructions, criteria})を渡す。jev.judge 操作と同じ。",
 			func(ctx context.Context, in jevArgs) (string, error) {
 				v, err := runJev(ctx, c, map[string]any{"state": in.State, "questions": in.Questions})

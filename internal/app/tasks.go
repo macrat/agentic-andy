@@ -125,6 +125,11 @@ type SaveResult struct {
 // SaveTask はタスクを作る(id が空のとき)か変える。人が書いたものはすぐ有効になる。
 // AI が登録したもの・インポートしたものと、AI の変更で読むもの・送り先と送るデータの組み合わせが変わったものは承認を待つ。
 func (a *App) SaveTask(author, id string, spec TaskSpec) (*SaveResult, error) {
+	return a.saveTask(author, id, spec, true)
+}
+
+// saveTask は SaveTask の中身。mayAsk が偽なら、承認が要る保存を errRefused で断る(何も変えない)。
+func (a *App) saveTask(author, id string, spec TaskSpec, mayAsk bool) (*SaveResult, error) {
 	if strings.TrimSpace(spec.Title) == "" {
 		return nil, errors.New("タイトルが空です")
 	}
@@ -137,39 +142,44 @@ func (a *App) SaveTask(author, id string, spec TaskSpec) (*SaveResult, error) {
 	}
 	v := &store.Version{Scenario: s.JSON(), Triggers: mustJSON(spec.Triggers), Report: mustJSON(report),
 		Signature: report.Signature(), Author: author, Status: store.VersionActive}
-	var res SaveResult
-	if id == "" {
-		if author != AuthorHuman {
-			v.Status = store.VersionPending
+	var t *store.Task
+	pending := author != AuthorHuman
+	if id != "" {
+		var err error
+		if t, err = a.db.Task(id); err != nil {
+			return nil, err
 		}
-		t := &store.Task{ID: store.NewID("t"), Title: spec.Title, Description: spec.Description, Enabled: true, BrowserVisible: spec.BrowserVisible}
+		if pending {
+			cur, err := a.db.Version(id, t.ActiveVersion)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return nil, err
+			}
+			pending = err != nil || cur.Signature != v.Signature
+		}
+	}
+	if pending && !mayAsk {
+		return nil, errRefused
+	}
+	if pending {
+		v.Status = store.VersionPending
+	}
+	var res SaveResult
+	if t == nil {
+		t = &store.Task{ID: store.NewID("t"), Title: spec.Title, Description: spec.Description, Enabled: true, BrowserVisible: spec.BrowserVisible}
 		if err := a.db.CreateTask(t, v); err != nil {
 			return nil, err
 		}
-		res.Task = t
 	} else {
-		t, err := a.db.Task(id)
-		if err != nil {
-			return nil, err
-		}
 		t.Title, t.Description, t.BrowserVisible = spec.Title, spec.Description, spec.BrowserVisible
 		if err := a.db.UpdateTaskInfo(t); err != nil {
 			return nil, err
-		}
-		if author != AuthorHuman {
-			cur, err := a.db.Version(id, t.ActiveVersion)
-			if errors.Is(err, store.ErrNotFound) || (err == nil && cur.Signature != v.Signature) {
-				v.Status = store.VersionPending
-			} else if err != nil {
-				return nil, err
-			}
 		}
 		v.TaskID = id
 		if err := a.db.AddVersion(v); err != nil {
 			return nil, err
 		}
-		res.Task = t
 	}
+	res.Task = t
 	// 新しいバージョンができたら、前の承認待ちは意味を失う。
 	if err := a.supersede(res.Task.ID, store.ApprovalTask); err != nil {
 		return nil, err

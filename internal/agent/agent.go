@@ -1,6 +1,6 @@
 // Package agent は、LLM にツールを使わせながら答えを出させる繰り返し。
 //
-// ツールの定義は最初に渡さず、名前と一行の説明だけを伝える。LLM は load_tools で定義を読み、
+// ツールの定義は最初に渡さず、名前だけを伝える。LLM は load_tools で定義を読み、
 // 読んだツールだけが以後の呼び出しで使えるようになる(コンテキストを節約するため)。
 package agent
 
@@ -22,9 +22,10 @@ import (
 // Tool はエージェントが使えるツール。
 type Tool struct {
 	Name        string
-	Summary     string
 	Description string
-	Schema      map[string]any
+	// Guide はツールを使うのに要る説明(シナリオの書き方など)。同じ Guide を持つツールの定義を初めて読んだときに一度だけ渡す。
+	Guide  string
+	Schema map[string]any
 	// Run はツールを実行し、LLM に返す文字列を返す。誤りは LLM に伝えて直させる。
 	Run func(ctx context.Context, args json.RawMessage) (string, error)
 }
@@ -53,7 +54,7 @@ func (a *Agent) tool(name string) *Tool {
 	return nil
 }
 
-// system は、使えるツールの名前と説明を足したシステムプロンプト。
+// system は、使えるツールの名前を足したシステムプロンプト。
 func (a *Agent) system() string {
 	if len(a.Tools) == 0 {
 		return a.System
@@ -62,17 +63,23 @@ func (a *Agent) system() string {
 	b.WriteString(a.System)
 	b.WriteString("\n\n# ツール\n使う前に " + LoadTools + " で定義を読んでください。読んだツールだけが呼べます。\n")
 	for _, t := range a.Tools {
-		fmt.Fprintf(&b, "- %s: %s\n", t.Name, t.Summary)
+		fmt.Fprintf(&b, "- %s\n", t.Name)
 	}
 	return b.String()
 }
 
-// loaded は、会話の中で定義を読んだツールの名前。
+// loaded は、会話の中で定義を読んだツールの名前。答えがまだ会話にない load_tools の呼び出しは数えない。
 func loaded(history []llm.Message) []string {
+	answered := map[string]bool{}
+	for _, m := range history {
+		if m.Role == "tool" {
+			answered[m.ToolCallID] = true
+		}
+	}
 	var names []string
 	for _, m := range history {
 		for _, c := range m.ToolCalls {
-			if c.Name != LoadTools {
+			if c.Name != LoadTools || !answered[c.ID] {
 				continue
 			}
 			var args loadArgs
@@ -103,13 +110,19 @@ type loadArgs struct {
 	Names []string `json:"names" jsonschema:"定義を読むツールの名前"`
 }
 
-func (a *Agent) loadTools(args json.RawMessage) string {
+func (a *Agent) loadTools(history []llm.Message, args json.RawMessage) string {
 	var req loadArgs
 	if err := json.Unmarshal(args, &req); err != nil {
 		return "引数を読めません: " + err.Error()
 	}
+	given := map[string]bool{}
+	for _, n := range loaded(history) {
+		if t := a.tool(n); t != nil {
+			given[t.Guide] = true
+		}
+	}
 	var out []map[string]any
-	var unknown []string
+	var unknown, guides []string
 	for _, n := range req.Names {
 		t := a.tool(n)
 		if t == nil {
@@ -117,9 +130,13 @@ func (a *Agent) loadTools(args json.RawMessage) string {
 			continue
 		}
 		out = append(out, map[string]any{"name": t.Name, "description": t.Description, "parameters": t.Schema})
+		if t.Guide != "" && !given[t.Guide] {
+			given[t.Guide] = true
+			guides = append(guides, t.Guide)
+		}
 	}
 	b, _ := json.Marshal(map[string]any{"loaded": out, "unknown": unknown})
-	return string(b)
+	return strings.Join(append([]string{string(b)}, guides...), "\n\n")
 }
 
 // RunStructured はツールを使い終えたあと、schema の形の JSON で答え直させる。答えの JSON を返す。
@@ -162,7 +179,7 @@ const maxToolResult = 30000
 
 func (a *Agent) call(ctx context.Context, history []llm.Message, call llm.ToolCall) string {
 	if call.Name == LoadTools {
-		return a.loadTools(call.Args)
+		return a.loadTools(history, call.Args)
 	}
 	t := a.tool(call.Name)
 	if t == nil || !slices.Contains(loaded(history), call.Name) {
@@ -183,8 +200,8 @@ func (a *Agent) call(ctx context.Context, history []llm.Message, call llm.ToolCa
 
 // NewTool は、引数を In の形で受け取るツールを作る。引数の JSON Schema は In から作る
 // (json タグが名前、jsonschema タグが説明、omitempty のないものが必須)。json.RawMessage は任意の JSON のオブジェクトとする。
-func NewTool[In any](name, summary, description string, run func(context.Context, In) (string, error)) *Tool {
-	return &Tool{Name: name, Summary: summary, Description: description, Schema: SchemaFor[In](),
+func NewTool[In any](name, description string, run func(context.Context, In) (string, error)) *Tool {
+	return &Tool{Name: name, Description: description, Schema: SchemaFor[In](),
 		Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
 			var in In
 			if len(raw) == 0 {

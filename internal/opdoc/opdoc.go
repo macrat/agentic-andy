@@ -92,13 +92,13 @@ type readArgs struct {
 
 // Tools は、操作を探すツールと定義を読むツール。mcp があれば、MCP サーバーのツールも探せる。
 func Tools(cat engine.Catalog, mcp MCPLister) []*agent.Tool {
-	const summary, desc = "シナリオで使える操作を探す", "語を含む操作の名前と説明の一覧を返す。query が空ならすべて。"
-	search := agent.NewTool("search_operations", summary, desc+"MCP サーバーのツールは、mcp.tools 操作を使う単発のシナリオで調べる。",
+	const desc = "シナリオで使える操作を探す。語を含む操作の名前と説明の一覧を返す。query が空ならすべて。"
+	search := agent.NewTool("search_operations", desc+"MCP サーバーのツールは、mcp.tools 操作を使う単発のシナリオで調べる。",
 		func(ctx context.Context, in searchArgs) (string, error) {
 			return agent.JSON(Search(cat, in.Query)), nil
 		})
 	if mcp != nil {
-		search = agent.NewTool("search_operations", summary, desc+"mcp_server を渡すと、そのシナリオの MCP サーバーのツールを返す。",
+		search = agent.NewTool("search_operations", desc+"mcp_server を渡すと、そのシナリオの MCP サーバーのツールを返す。",
 			func(ctx context.Context, in searchWithMCPArgs) (string, error) {
 				if in.MCPServer == "" {
 					return agent.JSON(Search(cat, in.Query)), nil
@@ -108,7 +108,7 @@ func Tools(cat engine.Catalog, mcp MCPLister) []*agent.Tool {
 			})
 	}
 	return []*agent.Tool{search,
-		agent.NewTool("read_operation", "操作の定義(引数と結果の型)を読む", "操作の名前を渡すと、引数と結果の型を返す。",
+		agent.NewTool("read_operation", "シナリオで使える操作の定義を読む。操作の名前を渡すと、引数と結果の型を返す。",
 			func(ctx context.Context, in readArgs) (string, error) {
 				op, ok := cat[in.Name]
 				if !ok {

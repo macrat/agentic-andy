@@ -1,14 +1,18 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/macrat/agentic-andy/internal/agent"
 	"github.com/macrat/agentic-andy/internal/engine"
 	"github.com/macrat/agentic-andy/internal/fakeai"
 	"github.com/macrat/agentic-andy/internal/llm"
@@ -184,6 +188,7 @@ func TestFailureInvestigationFixAndResume(t *testing.T) {
 	a, e := openApp(t)
 	e.llm.Push(fakeai.Reply{Text: "調べました"})
 	e.llm.Push(fakeai.Reply{Text: `{"cause": "式の誤り", "confidence": "高", "fix": "fail を消す"}`})
+	e.llm.Push(fakeai.Reply{Text: "手順 b の fail が原因です。fail を消せば直ります。直しますか?"})
 	steps := `[{"id": "a", "op": "store.set", "args": {"key": "a"}, "with": {"value": "1"}},
 		{"id": "b", "fail": "\"だめ\""},
 		{"id": "c", "op": "store.set", "args": {"key": "c"}, "with": {"value": "1"}}]`
@@ -197,6 +202,15 @@ func TestFailureInvestigationFixAndResume(t *testing.T) {
 		msgs, _ := a.db.Chat(0, 10)
 		return len(msgs) > 0 && msgs[len(msgs)-1].CardKind == "failure"
 	})
+	// 調査の結果はコーディネーターに伝わり、コーディネーターが直し方を添えて聞いたあとに失敗カードが出る。
+	msgs, _ := a.db.Chat(0, 10)
+	if ask := msgs[len(msgs)-2]; ask.CardKind != "" || !strings.Contains(ask.Text, "直しますか") {
+		t.Fatalf("失敗カードの前の発言: %+v", ask)
+	}
+	reqs := e.llm.Requests()
+	if !strings.Contains(string(reqs[len(reqs)-1]), "fail を消す") {
+		t.Fatalf("コーディネーターに調査の結果が伝わっていない: %s", reqs[len(reqs)-1])
+	}
 	r, _ := a.db.Run(run.ID)
 	var inv Investigation
 	json.Unmarshal(r.Investigation, &inv)
@@ -259,11 +273,11 @@ func TestOneShotApproval(t *testing.T) {
 	a, e := openApp(t)
 	e.llm.Push(fakeai.Reply{Text: ""})
 	raw := json.RawMessage(`{"steps": ` + storeSteps + `, "output": "1"}`)
-	msg, err := a.requestOneShot(raw, "試す", false)
+	msg, err := a.requestOneShot(raw, "試す", true)
 	if err != nil || !strings.Contains(msg, "承認カード") {
 		t.Fatal(msg, err)
 	}
-	if _, err := a.requestOneShot(raw, "試す", true); err == nil {
+	if _, err := a.requestOneShot(raw, "試す", false); err == nil {
 		t.Fatal("調査セッションが承認の要る単発実行をできる")
 	}
 	msgs, _ := a.db.Chat(0, 10)
@@ -272,11 +286,11 @@ func TestOneShotApproval(t *testing.T) {
 	}
 	waitFor(t, "単発実行が終わらない", func() bool { v, _, _ := a.db.StoreGet("k"); return v != nil })
 	// 「常に承認」したオリジンだけなら、次からは承認なしで動く。
-	if msg, err := a.requestOneShot(raw, "試す", false); err != nil || !strings.Contains(msg, "始めました") {
+	if msg, err := a.requestOneShot(raw, "試す", true); err != nil || !strings.Contains(msg, "始めました") {
 		t.Fatal(msg, err)
 	}
 	// 外とつながらないものは承認なしで動く。
-	if msg, err := a.requestOneShot(json.RawMessage(`{"steps": [], "output": "1"}`), "試す", true); err != nil || !strings.Contains(msg, "始めました") {
+	if msg, err := a.requestOneShot(json.RawMessage(`{"steps": [], "output": "1"}`), "試す", false); err != nil || !strings.Contains(msg, "始めました") {
 		t.Fatal(msg, err)
 	}
 }
@@ -321,6 +335,7 @@ func TestFailureIsInvestigatedAfterRestart(t *testing.T) {
 	db.Close()
 	e.llm.Push(fakeai.Reply{Text: "調べました"})
 	e.llm.Push(fakeai.Reply{Text: `{"cause": "式の誤り", "confidence": "高", "fix": "fail を消す"}`})
+	e.llm.Push(fakeai.Reply{Text: "直しますか?"})
 	a = e.open()
 	defer a.Close()
 	waitFor(t, "失敗カードが出ない", func() bool {
@@ -428,5 +443,67 @@ func TestSaveSettingsKeepsPause(t *testing.T) {
 	}
 	if p, _ := a.Paused(); !p {
 		t.Fatal("設定の保存で一時停止が外れる")
+	}
+}
+
+func callTool(t *testing.T, tools []*agent.Tool, name string, args any) (string, error) {
+	t.Helper()
+	for _, tl := range tools {
+		if tl.Name == name {
+			b, _ := json.Marshal(args)
+			return tl.Run(context.Background(), b)
+		}
+	}
+	t.Fatalf("ツール %s がない", name)
+	return "", nil
+}
+
+// コーディネーターと調査セッションのツールは同じで、調査セッションは承認が要る操作だけを断る。
+func TestInvestigatorRefusesOnlyWhatNeedsApproval(t *testing.T) {
+	a, _ := openApp(t)
+	names := func(ts []*agent.Tool) []string {
+		var out []string
+		for _, tl := range ts {
+			out = append(out, tl.Name)
+		}
+		return out
+	}
+	want := []string{"search_operations", "read_operation", "list_tasks", "get_task", "add_task", "update_task", "delete_task",
+		"set_task_enabled", "list_runs", "get_run_log", "run_scenario", "cancel_run", "resume_run", "request_secret"}
+	inv := a.tools(roleInvestigator)
+	if got := names(a.tools(roleCoordinator)); !slices.Equal(got, want) || !slices.Equal(names(inv), want) {
+		t.Fatalf("ツール: %v", got)
+	}
+
+	sp := spec(`[{"id": "a", "op": "store.set", "args": {"key": "a"}, "with": {"value": "1"}}]`)
+	res, err := a.SaveTask(AuthorHuman, "", sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := res.Task.ID
+	refused := func(name string, args any) {
+		t.Helper()
+		if _, err := callTool(t, inv, name, args); !errors.Is(err, errRefused) {
+			t.Fatalf("%s を断らない: %v", name, err)
+		}
+	}
+	refused("add_task", sp)
+	refused("delete_task", map[string]any{"id": id})
+	refused("set_task_enabled", map[string]any{"id": id, "enabled": false})
+	changed := spec(`[{"id": "a", "op": "store.set", "args": {"key": "a"}, "with": {"value": "1"}}, {"id": "b", "op": "artifact.save", "args": {"name": "x", "content": "y"}}]`)
+	refused("update_task", updateTaskArgs{ID: id, TaskSpec: changed})
+	if v, _ := a.TaskView(id); v.Pending != nil || v.ActiveVersion != 1 {
+		t.Fatalf("断った変更が残っている: %+v", v)
+	}
+
+	same := spec(`[{"id": "a", "op": "store.set", "args": {"key": "a"}, "with": {"value": "2"}}]`)
+	if _, err := callTool(t, inv, "update_task", updateTaskArgs{ID: id, TaskSpec: same}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := callTool(t, inv, "set_task_enabled", map[string]any{"id": id, "enabled": true}); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := a.TaskView(id); v.ActiveVersion != 2 || v.Pending != nil {
+		t.Fatalf("承認の要らない変更ができない: %+v", v)
 	}
 }
