@@ -26,4 +26,6 @@ GOOS=darwin CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o dist/andy ./cmd
 
 Linux の画面とトレイは、GTK4 と WebKitGTK 6.0(Debian/Ubuntu では libgtk-4-1 と libwebkitgtk-6.0-4)と、StatusNotifierItem のトレイ(KDE や GNOME の AppIndicator 拡張)を使います。ないときも `andy serve` は動きます。
 
+失敗や承認待ちを知らせる OS の通知は、macOS ではアプリを .app に入れたときだけ出ます(通知に bundle identifier が要るため)。
+
 タスクの例は `examples/` にあります。
