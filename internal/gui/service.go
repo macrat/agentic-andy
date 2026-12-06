@@ -1,10 +1,13 @@
 package gui
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path"
+	"slices"
 
 	"github.com/macrat/agentic-andy/internal/app"
 	"github.com/macrat/agentic-andy/internal/llm"
@@ -66,16 +69,28 @@ func (s *Service) Settings() (*SettingsView, error) {
 }
 
 // SaveSettings は設定を保存する。keys は入力された API キー(空の接続は変えない)。
+// 足したか変えた LLM の接続先には問い合わせ、つながらなければ、保存したうえでエラーを返す。
 func (s *Service) SaveSettings(st app.Settings, keys map[string]string) error {
+	old, err := s.a.Settings()
+	if err != nil {
+		return err
+	}
 	if err := s.a.SaveSettings(&st); err != nil {
 		return err
 	}
+	var changed []string
 	for _, c := range st.Connections {
 		if key := keys[c.Name]; key != "" {
 			if err := s.a.SetConnectionKey(c.Name, key); err != nil {
 				return err
 			}
+			changed = append(changed, c.Name)
+		} else if !slices.Contains(old.Connections, c) {
+			changed = append(changed, c.Name)
 		}
+	}
+	if err := s.a.CheckConnections(context.Background(), changed); err != nil {
+		return fmt.Errorf("保存しました。%w", err)
 	}
 	return nil
 }

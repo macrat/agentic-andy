@@ -275,9 +275,34 @@ func (a *App) wakeAt(runID string, at time.Time) {
 	}
 	ar.timer = time.AfterFunc(time.Until(at), func() {
 		if err := a.Resume(runID); err != nil {
-			a.log.Error("待機していた実行を再開できません", "run", runID, "err", err)
+			a.failToContinue(runID, "待機していた実行を再開できません: "+err.Error())
 		}
 	})
+}
+
+// stillStopped は、実行が止まったまま(終わっても動いてもいない)か。アプリを閉じているときは偽。
+func (a *App) stillStopped(runID string) bool {
+	if a.ctx.Err() != nil {
+		return false
+	}
+	if ar := a.activeFor(runID, false); ar != nil && ar.running() {
+		return false
+	}
+	r, err := a.db.Run(runID)
+	return err == nil && r.EndedAt == nil
+}
+
+// failToContinue は、続けられなくなった実行を失敗として終え、失敗と同じく調べて知らせる。
+func (a *App) failToContinue(runID, msg string) {
+	if !a.stillStopped(runID) {
+		return
+	}
+	run, err := a.db.Run(runID)
+	if err != nil {
+		a.log.Error(msg, "run", runID, "err", err)
+		return
+	}
+	a.finish(a.activeFor(runID, true), run, engine.Outcome{Status: engine.Failed, Error: msg})
 }
 
 // Resume は止まった実行を、止まった位置から続ける。タスクの実行は、いま有効なバージョンのシナリオで続ける。
@@ -420,7 +445,7 @@ func (a *App) versionActivated(taskID string) {
 	for _, r := range runs {
 		if r.Status == store.RunFailed && r.Decision == FailureFix {
 			if err := a.Resume(r.ID); err != nil {
-				a.log.Error("修正した実行を再開できません", "run", r.ID, "err", err)
+				a.failToContinue(r.ID, "直したバージョンで続けられません: "+err.Error())
 			}
 		}
 	}

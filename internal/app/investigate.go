@@ -17,6 +17,12 @@ type Investigation struct {
 	Fix        string `json:"fix" jsonschema:"直し方の提案(シナリオのどこをどう変えるか)"`
 }
 
+// investigationRecord は残す調査の結果。Unavailable は調べられなかった理由(LLM の設定や障害)で、利用者が直す。
+type investigationRecord struct {
+	Investigation
+	Unavailable string `json:"unavailable,omitempty"`
+}
+
 var investigationSchema = func() map[string]any {
 	s := agent.JSONSchema[Investigation]()
 	s.Properties["confidence"].Enum = []any{"高", "中", "低"}
@@ -29,20 +35,18 @@ func (a *App) investigate(ctx context.Context, runID string) {
 	if err != nil {
 		return
 	}
-	// 調べられなかったときは、原因を失敗の内容のままにし、直し方の案を空にする。
-	res := Investigation{Cause: run.Error, Confidence: "低"}
-	if err := a.investigateWithAI(ctx, run, &res); err != nil {
+	rec := investigationRecord{Investigation: Investigation{Cause: run.Error, Confidence: "低"}}
+	if err := a.investigateWithAI(ctx, run, &rec.Investigation); err != nil {
 		if ctx.Err() != nil {
 			return
 		}
-		a.log.Warn("失敗を調べられません", "run", runID, "err", err)
-		res = Investigation{Cause: run.Error, Confidence: "低"}
+		rec = investigationRecord{Investigation: Investigation{Cause: run.Error, Confidence: "低"}, Unavailable: err.Error()}
 	}
-	if err := a.db.SetInvestigation(runID, res); err != nil {
+	if err := a.db.SetInvestigation(runID, rec); err != nil {
 		a.log.Error("調査の結果を保存できません", "run", runID, "err", err)
 		return
 	}
-	run.Investigation = mustJSON(res)
+	run.Investigation = mustJSON(rec)
 	a.reportFailure(run)
 }
 
@@ -63,7 +67,7 @@ func (a *App) investigateWithAI(ctx context.Context, run *store.Run, res *Invest
 // reportFailure は調査の結果をコーディネーターに伝える。コーディネーターが直し方を添えて利用者に直すかを
 // 聞いたあとに、失敗カードを出す。
 func (a *App) reportFailure(run *store.Run) {
-	var res Investigation
+	var res investigationRecord
 	_ = json.Unmarshal(run.Investigation, &res)
 	title := a.taskTitle(run.TaskID)
 	a.coord.enqueue(turn{
@@ -81,9 +85,9 @@ func (a *App) reportFailure(run *store.Run) {
 }
 
 // findings は、コーディネーターに伝える調査の結果。
-func findings(res Investigation) string {
-	if res.Fix == "" {
-		return "エラー: " + res.Cause + "\n調査セッションは原因を調べられませんでした。get_run_log と get_task で調べてから伝えてください。"
+func findings(res investigationRecord) string {
+	if res.Unavailable != "" {
+		return "エラー: " + res.Cause + "\n調査セッションは調べられませんでした(理由は失敗カードで利用者に示します)。get_run_log と get_task で調べてから伝えてください。"
 	}
 	return fmt.Sprintf("調査セッションの結果: 原因は %s(確度 %s)。直し方の案: %s", res.Cause, res.Confidence, res.Fix)
 }

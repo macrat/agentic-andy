@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -54,7 +55,7 @@ func (a *App) tick(last, now time.Time, sizes, next folderFiles) {
 			switch tr.Type {
 			case TriggerSchedule:
 				if at, ok := tr.Next(last); ok && !at.After(now) {
-					a.startLogged(taskID, RunTrigger{Type: TriggerSchedule, Time: at.Format(time.RFC3339)}, "")
+					a.start(taskID, RunTrigger{Type: TriggerSchedule, Time: at.Format(time.RFC3339)}, "")
 				}
 			case TriggerFolder:
 				if next != nil {
@@ -65,9 +66,17 @@ func (a *App) tick(last, now time.Time, sizes, next folderFiles) {
 	}
 }
 
-func (a *App) startLogged(taskID string, trigger RunTrigger, file string) {
+// start はタスクを起動する。起動できなければ、タスクが動かなかったことを利用者に知らせる。
+func (a *App) start(taskID string, trigger RunTrigger, file string) {
 	if _, err := a.StartTask(taskID, trigger, file); err != nil {
-		a.log.Error("タスクを起動できません", "task", taskID, "err", err)
+		a.notify(fmt.Sprintf("タスク「%s」を起動できませんでした: %v", a.taskTitle(taskID), err))
+	}
+}
+
+// notify は、アプリが利用者に知らせることをチャットに出す。出せなければログに残す。
+func (a *App) notify(text string) {
+	if err := a.post(text); err != nil {
+		a.log.Error(text, "err", err)
 	}
 }
 
@@ -79,11 +88,18 @@ type folderFiles map[string]folderFile
 type folderFile struct {
 	size, mtime int64
 	handled     bool
+	unreadable  bool // 監視フォルダを読めず、利用者に知らせた
 }
 
 func (a *App) scanFolder(taskID, folder string, sizes, next folderFiles) {
 	entries, err := os.ReadDir(folder)
 	if err != nil {
+		// 読めない間は監視できないので、読めなくなったときに一度だけ知らせる。
+		key := taskID + "\x00" + folder
+		if !sizes[key].unreadable {
+			a.notify(fmt.Sprintf("タスク「%s」の監視フォルダ %s を読めないので、監視できません: %v", a.taskTitle(taskID), folder, err))
+		}
+		next[key] = folderFile{unreadable: true}
 		return
 	}
 	for _, e := range entries {
@@ -112,7 +128,7 @@ func (a *App) scanFolder(taskID, folder string, sizes, next folderFiles) {
 		cur.handled = true
 		next[key] = cur
 		if !seen {
-			a.startLogged(taskID, RunTrigger{Type: TriggerFolder}, path)
+			a.start(taskID, RunTrigger{Type: TriggerFolder}, path)
 		}
 	}
 }

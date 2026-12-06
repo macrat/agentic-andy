@@ -76,6 +76,7 @@ export function Investigation({ inv }: { inv: Inv }) {
     <div class="investigation">
       <div><b>推定した原因</b>(確度 {inv.confidence}): {inv.cause}</div>
       {inv.fix && <div><b>直し方の案</b>: {inv.fix}</div>}
+      {inv.unavailable && <div><b>調べられませんでした</b>: {inv.unavailable}</div>}
     </div>
   );
 }

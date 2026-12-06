@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -23,7 +25,6 @@ func (a *App) Models(ctx context.Context, query string) ([]string, error) {
 		return nil, err
 	}
 	words := strings.Fields(strings.ToLower(query))
-	svc := newServices(a)
 	found := make([][]string, len(s.Connections))
 	var wg sync.WaitGroup
 	for i, c := range s.Connections {
@@ -31,14 +32,9 @@ func (a *App) Models(ctx context.Context, query string) ([]string, error) {
 			continue
 		}
 		wg.Go(func() {
-			client, err := ai.Client(svc, c.Name)
+			names, err := a.connectionModels(ctx, c.Name)
 			if err != nil {
-				return
-			}
-			ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			defer cancel()
-			names, err := client.Models(ctx)
-			if err != nil {
+				// 接続先の設定の誤りは、設定を保存したときに利用者に示している(CheckConnections)。
 				a.log.Warn("接続先のモデルの一覧を読めません", "connection", c.Name, "err", err)
 				return
 			}
@@ -52,6 +48,35 @@ func (a *App) Models(ctx context.Context, query string) ([]string, error) {
 	}
 	wg.Wait()
 	return append([]string{}, slices.Concat(found...)...), nil
+}
+
+func (a *App) connectionModels(ctx context.Context, name string) ([]string, error) {
+	client, err := ai.Client(newServices(a), name)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	return client.Models(ctx)
+}
+
+// CheckConnections は、LLM の接続先 names に問い合わせて、つながらないものをエラーにする。
+// 設定を保存したときに、URL や API キーの誤りを利用者に示すのに使う。
+func (a *App) CheckConnections(ctx context.Context, names []string) error {
+	s, err := a.Settings()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, c := range s.Connections {
+		if c.Provider == ai.ProviderJev || !slices.Contains(names, c.Name) {
+			continue
+		}
+		if _, err := a.connectionModels(ctx, c.Name); err != nil {
+			errs = append(errs, fmt.Errorf("接続 %s につながりません(URL と API キーを確かめてください): %w", c.Name, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func containsAll(s string, words []string) bool {

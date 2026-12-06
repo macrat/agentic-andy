@@ -2,12 +2,16 @@ package gui
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/macrat/agentic-andy/internal/app"
+	"github.com/macrat/agentic-andy/internal/engine"
+	"github.com/macrat/agentic-andy/internal/fakeai"
 	"github.com/macrat/agentic-andy/internal/secret"
 )
 
@@ -53,5 +57,23 @@ func TestService(t *testing.T) {
 	v, _ := s.Settings()
 	if len(v.Keys) != 0 {
 		t.Fatal(v.Keys)
+	}
+
+	// 足した LLM の接続先につながらなければ、保存したうえで、そのことを示す。
+	llmSrv := httptest.NewServer(fakeai.NewOpenAI())
+	defer llmSrv.Close()
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	conns := []engine.Connection{{Name: "local", Provider: "openai-compatible", BaseURL: llmSrv.URL + "/v1"}}
+	if err := s.SaveSettings(app.Settings{ArtifactDays: 1, RunDays: 1, Connections: conns}, nil); err != nil {
+		t.Fatal(err)
+	}
+	conns = append(conns, engine.Connection{Name: "down", Provider: "openai-compatible", BaseURL: down.URL + "/v1"})
+	err = s.SaveSettings(app.Settings{ArtifactDays: 1, RunDays: 1, Connections: conns}, nil)
+	if err == nil || !strings.Contains(err.Error(), "保存しました") || !strings.Contains(err.Error(), "接続 down") || strings.Contains(err.Error(), "接続 local") {
+		t.Fatal(err)
+	}
+	if v, _ := s.Settings(); len(v.Settings.Connections) != 2 {
+		t.Fatal("つながらない接続先が保存されない", v.Settings.Connections)
 	}
 }

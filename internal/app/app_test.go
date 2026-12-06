@@ -387,6 +387,21 @@ func TestFolderTrigger(t *testing.T) {
 	if len(runs) != 1 {
 		t.Fatalf("実行の数 %d", len(runs))
 	}
+
+	// 監視フォルダが読めなくなると、監視できないことを一度だけ知らせる。
+	os.RemoveAll(folder)
+	scan()
+	scan()
+	n := 0
+	msgs, _ := a.db.Chat(0, 100)
+	for _, m := range msgs {
+		if strings.Contains(m.Text, "監視フォルダ "+folder+" を読めない") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("読めない監視フォルダの知らせが %d 回", n)
+	}
 }
 
 func mustTaskReport(t *testing.T, a *App, id string) json.RawMessage {
@@ -649,5 +664,46 @@ func TestModels(t *testing.T) {
 	}
 	if out, _ := callTool(t, a.tools(roleCoordinator), "list_models", map[string]any{"query": "none"}); out != "[]" {
 		t.Fatalf("当てはまるものがないとき: %s", out)
+	}
+}
+
+// 調査セッションが調べられなかったときは、直し方の案を作らず、調べられなかった理由を利用者に示す。
+// コーディネーターには、自分で調べてから伝えるよう頼む。
+func TestInvestigationUnavailable(t *testing.T) {
+	a, e := openApp(t)
+	s, _ := a.Settings()
+	s.Investigator = "fake/investigator"
+	a.SaveSettings(s)
+	e.llm.Answer("investigator", func(fakeai.Request) fakeai.Reply {
+		return fakeai.Reply{Status: 401, Text: "API キーが正しくありません"}
+	})
+	e.llm.Push(fakeai.Reply{Text: "失敗しました。"})
+	res, _ := a.SaveTask(AuthorHuman, "", spec(`[{"id": "f", "op": "store.get", "args": {"key": ""}}]`))
+	run, _ := a.StartTask(res.Task.ID, RunTrigger{Type: TriggerManual}, "")
+	waitFor(t, "失敗カードが出ない", func() bool { ok, _ := a.db.HasCard(store.CardFailure, run.ID); return ok })
+	r, _ := a.db.Run(run.ID)
+	var rec investigationRecord
+	json.Unmarshal(r.Investigation, &rec)
+	if rec.Fix != "" || !strings.Contains(rec.Unavailable, "API キーが正しくありません") || rec.Cause != r.Error {
+		t.Fatalf("調査の結果: %+v", rec)
+	}
+	reqs := e.llm.Requests()
+	if last := string(reqs[len(reqs)-1]); !strings.Contains(last, "調べられませんでした") || strings.Contains(last, "API キーが正しくありません") {
+		t.Fatalf("コーディネーターへの知らせ: %s", last)
+	}
+}
+
+// 待っていた実行を続けられなくなったら、失敗として終えて調べ、知らせる。
+func TestWaitingRunThatCannotContinueFails(t *testing.T) {
+	a, e := openApp(t)
+	e.llm.Push(fakeai.Reply{Text: `{"cause": "c", "confidence": "低", "fix": "f"}`})
+	e.llm.Push(fakeai.Reply{Text: "失敗しました。"})
+	res, _ := a.SaveTask(AuthorHuman, "", spec(`[{"id": "nap", "op": "time.sleep", "args": {"seconds": 3600}}]`))
+	run, _ := a.StartTask(res.Task.ID, RunTrigger{Type: TriggerManual}, "")
+	waitRun(t, a, run.ID, store.RunWaiting)
+	a.failToContinue(run.ID, "待機していた実行を再開できません: x")
+	waitFor(t, "失敗カードが出ない", func() bool { ok, _ := a.db.HasCard(store.CardFailure, run.ID); return ok })
+	if r, _ := a.db.Run(run.ID); r.Status != store.RunFailed || r.Error != "待機していた実行を再開できません: x" {
+		t.Fatalf("実行: %s %s", r.Status, r.Error)
 	}
 }

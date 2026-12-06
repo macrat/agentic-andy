@@ -30,7 +30,7 @@ export type Run = {
   decision?: string; startedAt: string; endedAt?: string; scenario?: Scenario;
 };
 export type RunStatus = "running" | "waiting" | "succeeded" | "failed" | "canceled";
-export type Investigation = { cause: string; confidence: string; fix: string };
+export type Investigation = { cause: string; confidence: string; fix: string; unavailable?: string };
 export type RunEvent = { seq: number; at: string; step: string; kind: string; message: string; data?: unknown };
 export type RunView = Run & { taskTitle?: string; events: RunEvent[]; canResume: boolean; canCancel: boolean; awaitingDecision: boolean };
 export type TaskProgress = { nextRun?: string; running: number; waiting: string[] };
