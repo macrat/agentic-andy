@@ -1,0 +1,485 @@
+package browser
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/chromedp/cdproto/input"
+	"github.com/chromedp/chromedp"
+
+	"github.com/macrat/agentic-andy/internal/engine"
+	. "github.com/macrat/agentic-andy/internal/scenario"
+)
+
+// ページに働きかける操作。クリック・キー・チェック・選択はフォームの送信やページの移動になることがあるので、
+// 送信として記録し、始まったページの読み込みが終わるまで待つ。
+
+// dialogArgs は、操作で出たダイアログ(alert・confirm・prompt)への答え方。
+var dialogArgs = []ArgSpec{
+	{Name: "dialog", Type: TString, Literal: true,
+		Doc: `この操作でダイアログが出たときの答え。"accept"(OK)か "dismiss"(キャンセル。既定)`},
+	{Name: "dialog_text", Type: TString, Doc: "prompt のダイアログに入れる文字"},
+}
+
+// dialogResult は、ダイアログを出しうる操作の結果: 出たダイアログのメッセージ(出なければ null)。
+var dialogResult = Union(TString, TNull)
+
+func analyzeDialog(c *OpCheck) *Type {
+	if d, ok := c.LitString("dialog"); c.Has("dialog") && (!ok || (d != "accept" && d != "dismiss")) {
+		c.Errorf(`dialog は "accept" か "dismiss" にしてください`)
+	}
+	sendToPage(c, c.Arg("dialog_text"))
+	readFromPage(c, dialogResult)
+	return dialogResult
+}
+
+func dialogAnswerOf(args map[string]any) dialogAnswer {
+	d, _ := args["dialog"].(string)
+	text, _ := args["dialog_text"].(string)
+	return dialogAnswer{accept: d == "accept", text: text}
+}
+
+// act は、ページへの働きかけ step をして、ページの読み込みとダイアログを待つ。働きかけたら sent を記録する。
+// 出たダイアログのメッセージを返す(なければ nil)。
+func act(ctx context.Context, c *engine.Call, s *session, args map[string]any, step chromedp.Action[chromedp.Void], what string) (any, error) {
+	origin, err := s.origin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.answerDialogs(dialogAnswerOf(args))
+	err = s.runSettled(ctx, step, func() { c.Sent(origin, what) })
+	dialogs := s.takeDialogs()
+	for _, d := range dialogs {
+		answer := "キャンセルしました"
+		if dialogAnswerOf(args).accept {
+			answer = "OK しました"
+		}
+		c.Log("ダイアログ「"+d+"」に"+answer, nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(dialogs) == 0 {
+		return nil, nil
+	}
+	return dialogs[0], nil
+}
+
+var mouseButtons = map[string]input.MouseButton{"left": input.MouseButtonLeft, "right": input.MouseButtonRight, "middle": input.MouseButtonMiddle}
+
+var click = &engine.Op{
+	OpSpec: &OpSpec{
+		Name:    "browser.click",
+		Summary: "要素をクリックする。フォームの送信になることがあるので、送信として記録する。出たダイアログのメッセージを返す",
+		Doc: `button は "left"(既定)・"right"・"middle"、count は 2 でダブルクリック。` +
+			`modifiers は押したままにするキーの配列(Shift・Control・Alt・Meta・ControlOrMeta)。`,
+		Args: append([]ArgSpec{selectorArg,
+			{Name: "button", Type: TString, Literal: true},
+			{Name: "count", Type: TNumber, Literal: true},
+			{Name: "modifiers", Type: TArray(TString), Literal: true}}, dialogArgs...),
+		Analyze: func(c *OpCheck) *Type {
+			if b, _ := c.LitString("button"); c.Has("button") && mouseButtons[b] == "" {
+				c.Errorf(`button は "left"・"right"・"middle" のどれかにしてください`)
+			}
+			if n, ok := c.Lit("count").(float64); c.Has("count") && (!ok || (n != 1 && n != 2)) {
+				c.Errorf("count は 1 か 2 にしてください")
+			}
+			if _, err := clickModifiers(c.Lit("modifiers")); err != nil {
+				c.Errorf("%v", err)
+			}
+			sendToPage(c, c.Arg("selector"))
+			return analyzeDialog(c)
+		},
+	},
+	Sends: true,
+	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+		sel, err := selector(args)
+		if err != nil {
+			return nil, err
+		}
+		opts := []chromedp.MouseOption{}
+		if b, ok := args["button"].(string); ok {
+			opts = append(opts, chromedp.ButtonType(mouseButtons[b]))
+		}
+		if n, ok := args["count"].(float64); ok {
+			opts = append(opts, chromedp.ClickCount(int(n)))
+		}
+		mods, err := clickModifiers(args["modifiers"])
+		if err != nil {
+			return nil, err
+		}
+		if mods != 0 {
+			opts = append(opts, chromedp.ButtonModifiers(mods))
+		}
+		s, err := opened(c)
+		if err != nil {
+			return nil, err
+		}
+		step := chromedp.QueryAfter(sel.one(), func(ctx context.Context, t *chromedp.Target, nodes []*chromedp.Node) (chromedp.Void, error) {
+			return chromedp.MouseClickNode(nodes[0], opts...)(ctx, t)
+		}, chromedp.NodeVisible)
+		return act(ctx, c, s, args, step, "クリック: "+sel.String())
+	},
+}
+
+func clickModifiers(v any) (chromedp.Modifier, error) {
+	if v == nil {
+		return 0, nil
+	}
+	names, ok := engine.StringList(v)
+	if !ok {
+		return 0, errors.New("modifiers はキーの名前の配列にしてください")
+	}
+	var m chromedp.Modifier
+	for _, n := range names {
+		k, err := parseKey(n + "+a")
+		if err != nil || len(k.mods) != 1 {
+			return 0, fmt.Errorf("modifiers の %q は押したままにできるキー(Shift・Control・Alt・Meta・ControlOrMeta)ではありません", n)
+		}
+		m |= modifierKeys[k.mods[0]].bit
+	}
+	return m, nil
+}
+
+var press = &engine.Op{
+	OpSpec: &OpSpec{
+		Name: "browser.press",
+		Summary: `キーを押す。"Enter"・"Control+A"・"ControlOrMeta+V"・"Shift+Tab" のように組み合わせも書ける。` +
+			"フォームの送信になることがあるので、送信として記録する。出たダイアログのメッセージを返す",
+		Doc: "key はキーの名前(Enter・Tab・Escape・Backspace・Delete・Space・ArrowUp などの矢印・Home・End・PageUp・PageDown・F1〜F12)か 1 文字で、" +
+			"前に + でつないで押したままにするキー(Shift・Control・Alt・Meta・ControlOrMeta)を書ける。" +
+			"ControlOrMeta は Windows と Linux では Control、macOS では Meta(⌘)。selector を渡すとその要素で、省略すると今の入力欄で押す。",
+		Args: append([]ArgSpec{{Name: "selector", Type: TString, Doc: selectorArg.Doc},
+			{Name: "key", Type: TString, Required: true, Literal: true}}, dialogArgs...),
+		Analyze: func(c *OpCheck) *Type {
+			if k, ok := c.LitString("key"); ok {
+				if _, err := parseKey(k); err != nil {
+					c.Errorf("%v", err)
+				}
+			}
+			sendToPage(c, c.Arg("selector"))
+			return analyzeDialog(c)
+		},
+	},
+	Sends: true,
+	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+		name, _ := engine.ArgString(args, "key")
+		key, err := parseKey(name)
+		if err != nil {
+			return nil, err
+		}
+		s, err := opened(c)
+		if err != nil {
+			return nil, err
+		}
+		var step chromedp.Action[chromedp.Void] = key.press()
+		what := name + " キー"
+		if _, ok := args["selector"]; ok {
+			sel, err := selector(args)
+			if err != nil {
+				return nil, err
+			}
+			step = focusThen(sel, key.press())
+			what += ": " + sel.String()
+		}
+		return act(ctx, c, s, args, step, what)
+	},
+}
+
+// focusThen は要素に入力の場所を移してから step をする。すでに入力の場所なら移さない
+// (移すと選んでいた範囲が外れ、全選択してから入れ直すような操作ができない)。
+func focusThen(sel target, step chromedp.Action[chromedp.Void]) chromedp.Action[chromedp.Void] {
+	return chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+		if _, err := chromedp.WaitVisible(sel.one())(ctx, t); err != nil {
+			return err
+		}
+		active, err := chromedp.Evaluate[bool](fmt.Sprintf("(e => e && e.ownerDocument.activeElement === e)(%s)", sel.one()))(ctx, t)
+		if err != nil {
+			return err
+		}
+		if !active {
+			if _, err := chromedp.Focus(sel.one())(ctx, t); err != nil {
+				return err
+			}
+		}
+		_, err = step(ctx, t)
+		return err
+	})
+}
+
+var hover = &engine.Op{
+	OpSpec: &OpSpec{
+		Name:    "browser.hover",
+		Summary: "要素の上にマウスを置く。マウスを置くと開くメニューなどに使う",
+		Args:    []ArgSpec{selectorArg},
+		Analyze: func(c *OpCheck) *Type {
+			sendToPage(c, c.Arg("selector"))
+			return nil
+		},
+	},
+	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+		sel, err := selector(args)
+		if err != nil {
+			return nil, err
+		}
+		s, err := opened(c)
+		if err != nil {
+			return nil, err
+		}
+		return nil, s.run(ctx, chromedp.QueryAfter(sel.one(), func(ctx context.Context, t *chromedp.Target, nodes []*chromedp.Node) (chromedp.Void, error) {
+			if _, err := chromedp.ScrollIntoView(chromedp.NodeIDs{nodes[0].NodeID})(ctx, t); err != nil {
+				return chromedp.Void{}, err
+			}
+			box, err := chromedp.Dimensions(chromedp.NodeIDs{nodes[0].NodeID})(ctx, t)
+			if err != nil {
+				return chromedp.Void{}, err
+			}
+			q := box.Content
+			x, y := (q[0]+q[2]+q[4]+q[6])/4, (q[1]+q[3]+q[5]+q[7])/4
+			return chromedp.MouseEvent(input.DispatchMouseEventTypeMouseMoved, x, y)(ctx, t)
+		}, chromedp.NodeVisible))
+	},
+}
+
+var check = &engine.Op{
+	OpSpec: &OpSpec{
+		Name:    "browser.check",
+		Summary: "チェックボックスやラジオボタンを、checked(既定は真)の状態にする。すでにその状態なら何もしない。変えたときは送信として記録する",
+		Doc:     `selector はチェックボックスそのものか、そのラベル(例: "text=同意する")。`,
+		Args:    []ArgSpec{selectorArg, {Name: "checked", Type: TBool, Literal: true}},
+		Analyze: func(c *OpCheck) *Type {
+			sendToPage(c, c.Arg("selector"))
+			return nil
+		},
+	},
+	Sends: true,
+	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+		sel, err := selector(args)
+		if err != nil {
+			return nil, err
+		}
+		want := true
+		if v, ok := args["checked"].(bool); ok {
+			want = v
+		}
+		s, err := opened(c)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.run(ctx, chromedp.WaitVisible(sel.one())); err != nil {
+			return nil, err
+		}
+		// ラベルを指したときは、そのラベルの入力欄を使う。
+		box := chromedp.JSPath(fmt.Sprintf("(e => e && e.tagName === 'LABEL' ? e.control : e)(%s)", sel.one()))
+		state, err := runValue(ctx, s, chromedp.Evaluate[any](fmt.Sprintf("(%s)?.checked", box)))
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := state.(bool); !ok {
+			return nil, fmt.Errorf("%s はチェックボックスかラジオボタンではありません", sel)
+		}
+		if state == want {
+			return nil, nil
+		}
+		// ラベルはそのものを押す(見た目を作り込んだサイトでは、チェックボックスが隠れていてラベルしか押せない)。
+		_, err = act(ctx, c, s, nil, chromedp.Click(sel.one()), fmt.Sprintf("チェックを%s: %s", map[bool]string{true: "入れる", false: "外す"}[want], sel))
+		return nil, err
+	},
+}
+
+var selectOption = &engine.Op{
+	OpSpec: &OpSpec{
+		Name:    "browser.select",
+		Summary: "選択欄(select)の選択肢を、value か、画面に出ている文字の label で選ぶ",
+		Args:    []ArgSpec{selectorArg, {Name: "value", Type: TString, Doc: "option の value"}, {Name: "label", Type: TString, Doc: "option の画面に出ている文字"}},
+		Analyze: func(c *OpCheck) *Type {
+			if c.Has("value") == c.Has("label") {
+				c.Errorf("value か label のどちらか一方を渡してください")
+			}
+			sendToPage(c, c.Arg("selector"), c.Arg("value"), c.Arg("label"))
+			return nil
+		},
+	},
+	Sends: true,
+	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+		sel, err := selector(args)
+		if err != nil {
+			return nil, err
+		}
+		by, want := "value", args["value"]
+		if want == nil {
+			by, want = "label", args["label"]
+		}
+		w, ok := want.(string)
+		if !ok {
+			return nil, errors.New("value か label のどちらか一方を渡してください")
+		}
+		s, err := opened(c)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.run(ctx, chromedp.WaitVisible(sel.one())); err != nil {
+			return nil, err
+		}
+		q, _ := json.Marshal(w)
+		// 人が選んだときと同じく input と change を起こし、ページの処理(絞り込みや送信)を動かす。
+		js := fmt.Sprintf(`((e, by, want) => {
+			if (!e || e.tagName !== "SELECT") return "notselect";
+			const norm = s => s.replace(/\s+/g, " ").trim();
+			const o = Array.from(e.options).find(o => by === "value" ? o.value === want : norm(o.text) === norm(want));
+			if (!o) return "nooption";
+			if (!o.selected) {
+				o.selected = true;
+				const Ev = e.ownerDocument.defaultView.Event;
+				e.dispatchEvent(new Ev("input", {bubbles: true}));
+				e.dispatchEvent(new Ev("change", {bubbles: true}));
+			}
+			return "ok";
+		})(%s, %q, %s)`, sel.one(), by, q)
+		var res string
+		step := chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+			var err error
+			res, err = chromedp.Evaluate[string](js)(ctx, t)
+			return err
+		})
+		if _, err := act(ctx, c, s, nil, step, fmt.Sprintf("選ぶ: %s(%s %s)", sel, by, w)); err != nil {
+			return nil, err
+		}
+		switch res {
+		case "notselect":
+			return nil, fmt.Errorf("%s は選択欄(select)ではありません", sel)
+		case "nooption":
+			return nil, fmt.Errorf("%s に %s が %q の選択肢がありません", sel, by, w)
+		}
+		return nil, nil
+	},
+}
+
+var table = &engine.Op{
+	OpSpec: &OpSpec{
+		Name:    "browser.table",
+		Summary: "表(table)を、見出しの文字をキーにしたオブジェクトの配列で読む。見出しがない表では列の番号(\"1\" から)をキーにする",
+		Args:    []ArgSpec{selectorArg},
+		Analyze: func(c *OpCheck) *Type {
+			t := TArray(TMap(TString))
+			readFromPage(c, t)
+			return t
+		},
+	},
+	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+		sel, err := selector(args)
+		if err != nil {
+			return nil, err
+		}
+		s, err := opened(c)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.run(ctx, chromedp.WaitVisible(sel.one())); err != nil {
+			return nil, err
+		}
+		js := fmt.Sprintf(`((t) => {
+			if (!t || t.tagName !== "TABLE") return null;
+			const norm = s => s.replace(/\s+/g, " ").trim();
+			const rows = Array.from(t.rows);
+			const headRow = rows.find(r => Array.from(r.cells).every(c => c.tagName === "TH"));
+			const head = headRow ? Array.from(headRow.cells).map((c, i) => norm(c.innerText) || String(i + 1)) : [];
+			return rows.filter(r => r !== headRow).map(r => Object.fromEntries(Array.from(r.cells).map((c, i) => [head[i] ?? String(i + 1), norm(c.innerText)])));
+		})(%s)`, sel.one())
+		v, err := runValue(ctx, s, chromedp.Evaluate[[]any](js))
+		if err != nil {
+			return nil, err
+		}
+		if v == nil {
+			return nil, fmt.Errorf("%s は表(table)ではありません", sel)
+		}
+		return v, nil
+	},
+}
+
+var wait = &engine.Op{
+	OpSpec: &OpSpec{
+		Name:    "browser.wait",
+		Summary: `要素が表示されるか、state が "hidden" なら消えるまで待つ`,
+		Doc:     "timeout は待つ秒数の上限(既定 30)。読み込み中の表示が消えるのを待つときは state を \"hidden\" にする。",
+		Args: []ArgSpec{selectorArg, {Name: "state", Type: TString, Literal: true, Doc: `"visible"(既定)か "hidden"`},
+			{Name: "timeout", Type: TNumber}},
+		Analyze: func(c *OpCheck) *Type {
+			if st, ok := c.LitString("state"); c.Has("state") && (!ok || (st != "visible" && st != "hidden")) {
+				c.Errorf(`state は "visible" か "hidden" にしてください`)
+			}
+			onPage(c)
+			return nil
+		},
+	},
+	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+		sel, err := selector(args)
+		if err != nil {
+			return nil, err
+		}
+		hidden := args["state"] == "hidden"
+		limit := opTimeout
+		if n, ok := args["timeout"].(float64); ok {
+			if n <= 0 {
+				return nil, errors.New("timeout は正の秒数にしてください")
+			}
+			limit = time.Duration(n * float64(time.Second))
+		}
+		s, err := opened(c)
+		if err != nil {
+			return nil, err
+		}
+		js := fmt.Sprintf(`%s.some(e => e.checkVisibility())`, sel.call())
+		deadline := time.Now().Add(limit)
+		for {
+			shown, err := runValue(ctx, s, chromedp.Evaluate[bool](js))
+			if err != nil {
+				return nil, err
+			}
+			if shown != hidden {
+				return nil, nil
+			}
+			if time.Now().After(deadline) {
+				return nil, fmt.Errorf("%s 待っても %s が%s", limit, sel, map[bool]string{false: "表示されませんでした", true: "消えませんでした"}[hidden])
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	},
+}
+
+// historyOp は、履歴を移動して読み込みを待ち、移動した先のページの URL とタイトルを返す操作を作る。
+func historyOp(name, summary string, step chromedp.Action[chromedp.Void]) *engine.Op {
+	return &engine.Op{
+		OpSpec: &OpSpec{
+			Name:    name,
+			Summary: summary,
+			Analyze: func(c *OpCheck) *Type {
+				readFromPage(c, pageInfo)
+				return pageInfo
+			},
+		},
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+			s, err := opened(c)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.run(ctx, step); err != nil {
+				return nil, err
+			}
+			return info(ctx, s)
+		},
+	}
+}
+
+var (
+	back    = historyOp("browser.back", "前のページに戻る", chromedp.NavigateBack())
+	forward = historyOp("browser.forward", "戻る前のページに進む", chromedp.NavigateForward())
+	reload  = historyOp("browser.reload", "ページを読み込み直す", chromedp.Reload())
+)

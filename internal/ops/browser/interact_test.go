@@ -1,0 +1,219 @@
+package browser_test
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/macrat/agentic-andy/internal/engine"
+	"github.com/macrat/agentic-andy/internal/scenario"
+	"github.com/macrat/agentic-andy/internal/testutil"
+)
+
+// uiPage は、キー・マウス・フォームの部品・表・ダイアログを試すページ。起きたことを #log に書く。
+const uiPage = `<!doctype html><html><head><title>ui</title><style>
+#menu ul { display: none } #menu:hover ul { display: block }
+</style></head><body>
+<script>const log = s => { document.getElementById("log").textContent += s + ";" }</script>
+<p id="log"></p>
+<input id="name" value="古い名前">
+<input id="next" onfocus="log('next')">
+<div id="keys" tabindex="0" onkeydown="['Control', 'Shift'].includes(event.key) || log((event.ctrlKey ? 'C+' : '') + (event.shiftKey ? 'S+' : '') + event.key)">キー</div>
+<button id="dbl" ondblclick="log('dbl')">ダブル</button>
+<button id="ctx" oncontextmenu="log('ctx'); return false">右</button>
+<button id="mod" onclick="log(event.shiftKey ? 'shift-click' : 'click')">修飾</button>
+<div id="menu">メニュー<ul><li><a id="item" href="#" onclick="log('item')">項目</a></li></ul></div>
+<label><input type="checkbox" id="agree" onchange="log('agree=' + this.checked)">同意する</label>
+<select id="pref" onchange="log('pref=' + this.value)"><option value="13">東京都</option><option value="27">大阪府</option></select>
+<table id="t"><tr><th>名前</th><th>金額</th></tr><tr><td>交通費</td><td>1,200</td></tr><tr><td>書籍代</td><td>3,000</td></tr></table>
+<p id="spinner">読み込み中</p><script>setTimeout(() => document.getElementById("spinner").remove(), 400)</script>
+<button onclick="log(confirm('削除しますか?') ? 'yes' : 'no')">削除</button>
+<button id="ask" onclick="log('name=' + prompt('名前は?'))">質問</button>
+<input type="submit" value="送信" onclick="log('submit')">
+</body></html>`
+
+func uiSite(t *testing.T) *httptest.Server {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if r.URL.Path == "/second" {
+			fmt.Fprint(w, `<!doctype html><title>second</title><p id="n">2</p>`)
+			return
+		}
+		fmt.Fprint(w, uiPage)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestInteractions(t *testing.T) {
+	needBrowser(t)
+	srv := uiSite(t)
+	s := testutil.Parse(t, fmt.Sprintf(`{"steps": [
+		{"id": "open", "op": "browser.open", "args": {"url": "%[1]s/"}},
+		{"id": "selall", "op": "browser.press", "args": {"selector": "#name", "key": "ControlOrMeta+A"}},
+		{"id": "rename", "op": "browser.type", "args": {"selector": "#name", "text": "新しい名前"}},
+		{"id": "tab", "op": "browser.press", "args": {"key": "Tab"}},
+		{"id": "k1", "op": "browser.press", "args": {"selector": "#keys", "key": "Control+Shift+K"}},
+		{"id": "k2", "op": "browser.press", "args": {"selector": "#keys", "key": "F5"}},
+		{"id": "dbl", "op": "browser.click", "args": {"selector": "#dbl", "count": 2}},
+		{"id": "ctx", "op": "browser.click", "args": {"selector": "#ctx", "button": "right"}},
+		{"id": "mod", "op": "browser.click", "args": {"selector": "#mod", "modifiers": ["Shift"]}},
+		{"id": "hover", "op": "browser.hover", "args": {"selector": "#menu"}},
+		{"id": "item", "op": "browser.click", "args": {"selector": "text=項目"}},
+		{"id": "agree", "op": "browser.check", "args": {"selector": "#agree"}},
+		{"id": "again", "op": "browser.check", "args": {"selector": "#agree"}},
+		{"id": "pref", "op": "browser.select", "args": {"selector": "#pref", "label": "大阪府"}},
+		{"id": "table", "op": "browser.table", "args": {"selector": "#t"}, "as": "rows"},
+		{"id": "cell", "op": "browser.texts", "args": {"selector": "xpath=//table//tr[3]/td"}, "as": "third"},
+		{"id": "loaded", "op": "browser.wait", "args": {"selector": "#spinner", "state": "hidden"}},
+		{"id": "no", "op": "browser.click", "args": {"selector": "text=削除"}, "as": "d1"},
+		{"id": "yes", "op": "browser.click", "args": {"selector": "text=削除", "dialog": "accept"}},
+		{"id": "ask", "op": "browser.click", "args": {"selector": "#ask", "dialog": "accept", "dialog_text": "アリス"}},
+		{"id": "submit", "op": "browser.click", "args": {"selector": "text=送信"}},
+		{"id": "log", "op": "browser.text", "args": {"selector": "#log"}, "as": "log"},
+		{"id": "name", "op": "browser.text", "args": {"selector": "#name"}},
+		{"id": "go", "op": "browser.open", "args": {"url": "%[1]s/second"}},
+		{"id": "back", "op": "browser.back"},
+		{"id": "fwd", "op": "browser.forward", "as": "f"},
+		{"id": "re", "op": "browser.reload", "as": "r"}
+	], "output": "{rows: $rows, third: $third, d1: $d1, log: $log, f: $f.title, r: $r.title}"}`, srv.URL))
+	if r := scenario.Check(s, catalog(), scenario.CheckOptions{}); !r.OK() {
+		t.Fatal(r.Err())
+	}
+	out, j := testutil.Run(t, s, catalog(), testutil.NewServices())
+	if out.Status != engine.Succeeded {
+		t.Fatalf("%+v %+v", out, j.Events)
+	}
+	got := out.Output.(map[string]any)
+	wantLog := "next;C+S+K;F5;dbl;ctx;shift-click;item;agree=true;pref=27;no;yes;name=アリス;submit;"
+	if got["log"] != wantLog {
+		t.Errorf("起きたこと:\n got %v\nwant %v", got["log"], wantLog)
+	}
+	if !reflect.DeepEqual(got["rows"], []any{map[string]any{"名前": "交通費", "金額": "1,200"}, map[string]any{"名前": "書籍代", "金額": "3,000"}}) {
+		t.Errorf("表: %v", got["rows"])
+	}
+	if !reflect.DeepEqual(got["third"], []any{"書籍代", "3,000"}) {
+		t.Errorf("XPath: %v", got["third"])
+	}
+	if got["d1"] != "削除しますか?" || got["f"] != "second" || got["r"] != "second" {
+		t.Errorf("ダイアログ・履歴: %v", got)
+	}
+	logs := fmt.Sprint(j.Events)
+	if !strings.Contains(logs, "ダイアログ「削除しますか?」にキャンセルしました") || !strings.Contains(logs, "ダイアログ「削除しますか?」にOK しました") {
+		t.Errorf("ダイアログの記録: %s", logs)
+	}
+	var value string
+	for _, e := range j.Events {
+		if e.Step == "name" {
+			value = fmt.Sprint(e.Data)
+		}
+	}
+	if value != "新しい名前" {
+		t.Errorf("全選択して入れ直した値: %s", value)
+	}
+}
+
+func TestInteractionArgsAreChecked(t *testing.T) {
+	for _, c := range []struct{ step, err string }{
+		{`{"id": "k", "op": "browser.press", "args": {"key": "Ctrl+A"}}`, "Ctrl"},
+		{`{"id": "k", "op": "browser.press", "args": {"key": "Control+Enterr"}}`, "Enterr"},
+		{`{"id": "c", "op": "browser.click", "args": {"selector": "a", "button": "back"}}`, "button"},
+		{`{"id": "c", "op": "browser.click", "args": {"selector": "a", "count": 3}}`, "count"},
+		{`{"id": "c", "op": "browser.click", "args": {"selector": "a", "modifiers": ["Hyper"]}}`, "Hyper"},
+		{`{"id": "c", "op": "browser.click", "args": {"selector": "a", "dialog": "ok"}}`, "dialog"},
+		{`{"id": "s", "op": "browser.select", "args": {"selector": "a"}}`, "label"},
+		{`{"id": "w", "op": "browser.wait", "args": {"selector": "a", "state": "gone"}}`, "state"},
+	} {
+		s := testutil.Parse(t, `{"steps": [{"id": "open", "op": "browser.open", "args": {"url": "https://example.com/"}}, `+c.step+`]}`)
+		if r := scenario.Check(s, catalog(), scenario.CheckOptions{}); r.OK() || !strings.Contains(r.Err().Error(), c.err) {
+			t.Errorf("%s: %v", c.step, r.Err())
+		}
+	}
+}
+
+// 新しいタブで開くリンク・window.open は同じタブで開く。許可していないサイトへは、新しいタブを使っても行けない
+// (フォームに入れたデータが届かない)。
+func TestNewTabsStayInOrigins(t *testing.T) {
+	needBrowser(t)
+	var hits atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
+	t.Cleanup(other.Close)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		switch r.URL.Path {
+		case "/":
+			fmt.Fprintf(w, `<a id="same" href="/next" target="_blank">次へ</a>
+				<button id="js" onclick="window.open('/popup')">開く</button>
+				<form action="%[1]s/x" target="_blank"><input id="q" name="q"><button id="go">送る</button></form>
+				<a id="out" href="%[1]s/y">外</a>`, other.URL)
+		default:
+			fmt.Fprintf(w, `<h1>%s</h1>`, r.URL.Path)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	s := testutil.Parse(t, fmt.Sprintf(`{"steps": [
+		{"id": "open", "op": "browser.open", "args": {"url": "%[1]s/"}},
+		{"id": "same", "op": "browser.click", "args": {"selector": "#same"}},
+		{"id": "h1", "op": "browser.text", "args": {"selector": "h1"}, "as": "a"},
+		{"id": "back", "op": "browser.back"},
+		{"id": "js", "op": "browser.click", "args": {"selector": "#js"}},
+		{"id": "h2", "op": "browser.text", "args": {"selector": "h1"}, "as": "b"}
+	], "output": "[$a, $b]"}`, srv.URL))
+	out, j := testutil.Run(t, s, catalog(), testutil.NewServices())
+	if out.Status != engine.Succeeded || !reflect.DeepEqual(out.Output, []any{"/next", "/popup"}) {
+		t.Fatalf("%+v %+v", out, j.Events)
+	}
+	for _, step := range []string{
+		`{"id": "go", "op": "browser.click", "args": {"selector": "#go"}}`,
+		`{"id": "go", "op": "browser.click", "args": {"selector": "#out", "modifiers": ["Shift"]}}`,
+		`{"id": "go", "op": "browser.click", "args": {"selector": "#out", "button": "middle"}}`,
+		`{"id": "go", "op": "browser.click", "args": {"selector": "#go", "modifiers": ["Shift"]}}`,
+		`{"id": "go", "op": "browser.click", "args": {"selector": "#go", "modifiers": ["Control"]}}`,
+		`{"id": "go", "op": "browser.press", "args": {"selector": "#q", "key": "Shift+Enter"}}`,
+	} {
+		s := testutil.Parse(t, fmt.Sprintf(`{"steps": [
+			{"id": "open", "op": "browser.open", "args": {"url": "%s/"}},
+			{"id": "q", "op": "browser.type", "args": {"selector": "#q", "text": "秘密のデータ"}},
+			%s,
+			{"id": "pause", "op": "time.sleep", "args": {"seconds": 0.5}}
+		]}`, srv.URL, step))
+		testutil.Run(t, s, catalog(), testutil.NewServices())
+		if n := hits.Load(); n != 0 {
+			t.Fatalf("%s: 許可していないサイトに %d 回届きました", step, n)
+		}
+	}
+}
+
+// iframe の中の要素も、ページの要素と同じように指して操作できる。
+func TestIframe(t *testing.T) {
+	needBrowser(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if r.URL.Path == "/inner" {
+			fmt.Fprint(w, `<p id="log"></p><input id="q"><select id="s" onchange="document.getElementById('log').textContent += 's=' + this.value + ';'"><option value="1">一</option><option value="2">二</option></select>
+				<button onclick="document.getElementById('log').textContent += 'q=' + document.getElementById('q').value + ';'">検索</button>
+				<table id="t"><tr><th>名前</th></tr><tr><td>中</td></tr></table>`)
+			return
+		}
+		fmt.Fprint(w, `<h1>外</h1><iframe src="/inner" style="width: 600px; height: 300px"></iframe>`)
+	}))
+	t.Cleanup(srv.Close)
+	s := testutil.Parse(t, fmt.Sprintf(`{"steps": [
+		{"id": "open", "op": "browser.open", "args": {"url": "%s/"}},
+		{"id": "ready", "op": "browser.wait", "args": {"selector": "#q"}},
+		{"id": "q", "op": "browser.type", "args": {"selector": "#q", "text": "請求書"}},
+		{"id": "s", "op": "browser.select", "args": {"selector": "#s", "label": "二"}},
+		{"id": "go", "op": "browser.click", "args": {"selector": "text=検索"}},
+		{"id": "t", "op": "browser.table", "args": {"selector": "#t"}, "as": "rows"},
+		{"id": "log", "op": "browser.text", "args": {"selector": "#log"}, "as": "log"}
+	], "output": "{rows: $rows, log: $log}"}`, srv.URL))
+	out, j := testutil.Run(t, s, catalog(), testutil.NewServices())
+	want := map[string]any{"rows": []any{map[string]any{"名前": "中"}}, "log": "s=2;q=請求書;"}
+	if out.Status != engine.Succeeded || !reflect.DeepEqual(out.Output, want) {
+		t.Fatalf("%+v %+v", out, j.Events)
+	}
+}

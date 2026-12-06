@@ -13,7 +13,6 @@ import (
 
 	"github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/chromedp"
-	"github.com/chromedp/chromedp/kb"
 
 	"github.com/macrat/agentic-andy/internal/engine"
 	"github.com/macrat/agentic-andy/internal/ops/core"
@@ -22,14 +21,12 @@ import (
 
 // Ops はブラウザの操作。
 func Ops() []*engine.Op {
-	return []*engine.Op{open, click, press, typeText, selectOption, text, texts, attr, links, wait, currentURL, back,
-		download, screenshot, upload}
+	return []*engine.Op{open, click, press, hover, typeText, selectOption, check, text, texts, attr, links, table, wait,
+		currentURL, back, forward, reload, download, screenshot, upload}
 }
 
 // poolPages は、開いているページで行き来できるオリジン。ページを開いていなければない。
 const poolPages = "browser"
-
-var selectorArg = ArgSpec{Name: "selector", Type: TString, Required: true, Doc: "CSS セレクタ"}
 
 // onPage は、ページを開いているかを確かめて、行き来できるオリジンを返す。
 func onPage(c *OpCheck) []string {
@@ -50,14 +47,6 @@ func readFromPage(c *OpCheck, t *Type) {
 	for _, o := range onPage(c) {
 		c.Read(o, t)
 	}
-}
-
-func selector(args map[string]any) (chromedp.CSS, error) {
-	s, err := engine.ArgString(args, "selector")
-	if err == nil && s == "" {
-		err = errors.New("selector が空です")
-	}
-	return chromedp.CSS(s), err
 }
 
 var pageInfo = TObject(map[string]*Type{"url": TString, "title": TString})
@@ -144,75 +133,6 @@ func info(ctx context.Context, s *session) (any, error) {
 	return map[string]any{"url": loc, "title": title}, nil
 }
 
-var click = &engine.Op{
-	OpSpec: &OpSpec{
-		Name:    "browser.click",
-		Summary: "要素をクリックする。フォームの送信になることがあるので、送信として記録する",
-		Args:    []ArgSpec{selectorArg},
-		Analyze: func(c *OpCheck) *Type {
-			sendToPage(c, c.Arg("selector"))
-			return nil
-		},
-	},
-	Sends: true,
-	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
-		sel, err := selector(args)
-		if err != nil {
-			return nil, err
-		}
-		s, err := opened(c)
-		if err != nil {
-			return nil, err
-		}
-		origin, err := s.origin(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return nil, s.runSettled(ctx, chromedp.Click(sel), func() { c.Sent(origin, "クリック: "+string(sel)) })
-	},
-}
-
-// keys は browser.press で押せるキー。
-var keys = map[string]string{"Enter": kb.Enter, "Tab": kb.Tab, "Escape": kb.Escape, "Space": " ",
-	"ArrowUp": kb.ArrowUp, "ArrowDown": kb.ArrowDown, "Backspace": kb.Backspace}
-
-var press = &engine.Op{
-	OpSpec: &OpSpec{
-		Name:    "browser.press",
-		Summary: "要素でキーを押す。検索欄で Enter を押して送るときなどに使う。フォームの送信になることがあるので、送信として記録する",
-		Doc:     "key は Enter・Tab・Escape・Space・ArrowUp・ArrowDown・Backspace のどれか。",
-		Args:    []ArgSpec{selectorArg, {Name: "key", Type: TString, Required: true, Literal: true}},
-		Analyze: func(c *OpCheck) *Type {
-			if k, _ := c.LitString("key"); keys[k] == "" {
-				c.Errorf("key %q は押せません(Enter・Tab・Escape・Space・ArrowUp・ArrowDown・Backspace のどれか)", k)
-			}
-			sendToPage(c, c.Arg("selector"))
-			return nil
-		},
-	},
-	Sends: true,
-	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
-		sel, err := selector(args)
-		if err != nil {
-			return nil, err
-		}
-		name, _ := engine.ArgString(args, "key")
-		key := keys[name]
-		if key == "" {
-			return nil, fmt.Errorf("key %q は押せません", name)
-		}
-		s, err := opened(c)
-		if err != nil {
-			return nil, err
-		}
-		origin, err := s.origin(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return nil, s.runSettled(ctx, chromedp.SendKeys(sel, key), func() { c.Sent(origin, name+" キー: "+string(sel)) })
-	},
-}
-
 var typeText = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "browser.type",
@@ -278,9 +198,9 @@ var typeText = &engine.Op{
 		}
 		var steps []chromedp.Action[chromedp.Void]
 		if clear, _ := args["clear"].(bool); clear {
-			steps = append(steps, chromedp.Clear(sel))
+			steps = append(steps, chromedp.Clear(sel.one()))
 		}
-		steps = append(steps, chromedp.SendKeys(sel, value))
+		steps = append(steps, focusThen(sel, chromedp.KeyEvent(value)))
 		return nil, s.run(ctx, steps...)
 	},
 }
@@ -304,37 +224,10 @@ func secretArg(v any) (origin, name string, err error) {
 	return origin, name, nil
 }
 
-var selectOption = &engine.Op{
-	OpSpec: &OpSpec{
-		Name:    "browser.select",
-		Summary: "選択欄(select)の値を選ぶ",
-		Args:    []ArgSpec{selectorArg, {Name: "value", Type: TString, Required: true, Doc: "option の value"}},
-		Analyze: func(c *OpCheck) *Type {
-			sendToPage(c, c.Arg("value"))
-			return nil
-		},
-	},
-	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
-		sel, err := selector(args)
-		if err != nil {
-			return nil, err
-		}
-		value, err := engine.ArgString(args, "value")
-		if err != nil {
-			return nil, err
-		}
-		s, err := opened(c)
-		if err != nil {
-			return nil, err
-		}
-		return nil, s.run(ctx, chromedp.SetValue(sel, value))
-	},
-}
-
 var text = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "browser.text",
-		Summary: "セレクタに当てはまる最初の要素の文字を読む。要素が現れるまで待つ",
+		Summary: "要素の文字を読む(入力欄は入っている値、選択欄は選んでいる選択肢の文字)。要素が現れるまで待つ",
 		Args:    []ArgSpec{selectorArg},
 		Analyze: func(c *OpCheck) *Type {
 			readFromPage(c, TString)
@@ -350,9 +243,16 @@ var text = &engine.Op{
 		if err != nil {
 			return nil, err
 		}
-		return runValue(ctx, s, chromedp.Text(sel))
+		if err := s.run(ctx, chromedp.WaitVisible(sel.one())); err != nil {
+			return nil, err
+		}
+		return runValue(ctx, s, chromedp.Evaluate[string](fmt.Sprintf("(%s)(%s)", textJS, sel.one())))
 	},
 }
+
+// textJS は、要素の画面に出ている文字を返す関数。入力欄は入っている値、選択欄は選んでいる選択肢の文字。
+const textJS = `(e => e.tagName === "INPUT" || e.tagName === "TEXTAREA" ? e.value :
+	e.tagName === "SELECT" ? (e.selectedOptions[0]?.text ?? "") : e.innerText)`
 
 // evalAll はセレクタに当てはまるすべての要素について、式 expr(要素は e)の値を集める。
 func evalAll(ctx context.Context, c *engine.Call, args map[string]any, expr string) (any, error) {
@@ -364,9 +264,7 @@ func evalAll(ctx context.Context, c *engine.Call, args map[string]any, expr stri
 	if err != nil {
 		return nil, err
 	}
-	q, _ := json.Marshal(string(sel))
-	js := fmt.Sprintf(`Array.from(document.querySelectorAll(%s)).map(e => %s)`, q, expr)
-	v, err := runValue(ctx, s, chromedp.Evaluate[[]any](js))
+	v, err := runValue(ctx, s, chromedp.Evaluate[[]any](sel.eachJS(expr)))
 	if v == nil {
 		v = []any{}
 	}
@@ -376,7 +274,7 @@ func evalAll(ctx context.Context, c *engine.Call, args map[string]any, expr stri
 var texts = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "browser.texts",
-		Summary: "セレクタに当てはまるすべての要素の文字を、配列で読む(待たない)",
+		Summary: "当てはまるすべての要素の文字を、配列で読む(待たない。入力欄は入っている値)",
 		Args:    []ArgSpec{selectorArg},
 		Analyze: func(c *OpCheck) *Type {
 			readFromPage(c, TArray(TString))
@@ -384,7 +282,7 @@ var texts = &engine.Op{
 		},
 	},
 	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
-		return evalAll(ctx, c, args, "e.innerText")
+		return evalAll(ctx, c, args, textJS+"(e)")
 	},
 }
 
@@ -424,29 +322,6 @@ var links = &engine.Op{
 	},
 }
 
-var wait = &engine.Op{
-	OpSpec: &OpSpec{
-		Name:    "browser.wait",
-		Summary: "セレクタに当てはまる要素が表示されるまで待つ(最大 30 秒)",
-		Args:    []ArgSpec{selectorArg},
-		Analyze: func(c *OpCheck) *Type {
-			onPage(c)
-			return nil
-		},
-	},
-	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
-		sel, err := selector(args)
-		if err != nil {
-			return nil, err
-		}
-		s, err := opened(c)
-		if err != nil {
-			return nil, err
-		}
-		return nil, s.run(ctx, chromedp.WaitVisible(sel))
-	},
-}
-
 var currentURL = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "browser.url",
@@ -459,27 +334,6 @@ var currentURL = &engine.Op{
 	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
 		s, err := opened(c)
 		if err != nil {
-			return nil, err
-		}
-		return info(ctx, s)
-	},
-}
-
-var back = &engine.Op{
-	OpSpec: &OpSpec{
-		Name:    "browser.back",
-		Summary: "前のページに戻る",
-		Analyze: func(c *OpCheck) *Type {
-			onPage(c)
-			return pageInfo
-		},
-	},
-	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
-		s, err := opened(c)
-		if err != nil {
-			return nil, err
-		}
-		if err := s.run(ctx, chromedp.NavigateBack()); err != nil {
 			return nil, err
 		}
 		return info(ctx, s)
@@ -516,7 +370,7 @@ var download = &engine.Op{
 		defer stop()
 		begins := chromedp.BrowserEvents(dctx, browser.DownloadWillBegin)
 		progress := chromedp.BrowserEvents(dctx, browser.DownloadProgress)
-		if err := s.run(ctx, chromedp.Click(sel)); err != nil {
+		if err := s.run(ctx, chromedp.Click(sel.one())); err != nil {
 			return nil, err
 		}
 		var begin browser.EventDownloadWillBegin
@@ -668,6 +522,6 @@ var upload = &engine.Op{
 		if err != nil {
 			return nil, err
 		}
-		return nil, s.run(ctx, chromedp.SetUploadFiles(sel, []string{full}))
+		return nil, s.run(ctx, chromedp.SetUploadFiles(sel.one(), []string{full}))
 	},
 }

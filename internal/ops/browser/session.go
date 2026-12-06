@@ -39,6 +39,14 @@ type session struct {
 	mu      sync.Mutex
 	allowed []string
 	blocked string
+	dialog  dialogAnswer // 次に出るダイアログへの答え
+	dialogs []string     // 出たダイアログのメッセージ(takeDialogs で読むまで)
+}
+
+// dialogAnswer は、ページが出したダイアログ(alert・confirm・prompt)への答え。既定は閉じる(キャンセル)。
+type dialogAnswer struct {
+	accept bool
+	text   string // prompt に入れる文字
 }
 
 const resourceKey = "browser"
@@ -121,7 +129,10 @@ func start(visible bool) (*session, error) {
 	}
 	opts := append(chromedp.DefaultExecAllocatorOptions[:], chromedp.ExecPath(path), chromedp.UserDataDir(profile),
 		// 戻るでキャッシュからページを出すと読み込みが起きず、browser.back が読み込みを待ち続ける。
-		chromedp.Flag("disable-features", "Translate,BlinkGenPropertyTrees,BackForwardCache"))
+		chromedp.Flag("disable-features", "Translate,BlinkGenPropertyTrees,BackForwardCache"),
+		// 新しいタブやウィンドウを開かせない。開いたタブは許可したオリジンの制限の外で読み込まれ、
+		// フォームの送信なら入れたデータが許可していないサイトへ届いてしまう。
+		chromedp.Flag("block-new-web-contents", true))
 	if visible {
 		opts = append(opts, chromedp.VisibleWindow)
 	}
@@ -150,10 +161,52 @@ func (s *session) init() error {
 		return err
 	}
 	go s.guard(paused)
+	// 新しいタブで開くリンク・フォーム・window.open を、同じタブで開くようにする(新しいタブは開かせないため)。
+	if _, err := chromedp.Call(s.ctx, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{Source: sameTabJS}); err != nil {
+		return err
+	}
+	if err := chromedp.Listen(s.ctx, func(ev any) {
+		if d, ok := ev.(*page.EventJavascriptDialogOpening); ok {
+			s.mu.Lock()
+			s.dialogs = append(s.dialogs, d.Message)
+			ans := s.dialog
+			s.mu.Unlock()
+			// Listen の中ではコマンドを送れないので、別の goroutine で答える。
+			go chromedp.Call(s.ctx, page.HandleJavaScriptDialog, page.HandleJavaScriptDialogParams{Accept: ans.accept, PromptText: ans.text})
+		}
+	}); err != nil {
+		return err
+	}
 	_, err := chromedp.CallBrowser(s.ctx, browser.SetDownloadBehavior, browser.SetDownloadBehaviorParams{
 		Behavior: browser.SetDownloadBehaviorBehaviorAllowAndName, DownloadPath: s.downloads, EventsEnabled: new(true)})
 	return err
 }
+
+// sameTabJS は、新しいタブで開くはずのリンクとフォームを同じタブで開くスクリプト。
+const sameTabJS = `(() => {
+	const self = e => { if (e && e.target && e.target !== "_self") e.target = "_self" };
+	// Shift や Ctrl を押しながらのクリックと中ボタンのクリックは、リンクを新しいウィンドウで開くので、同じタブで開く。
+	for (const type of ["click", "auxclick"]) document.addEventListener(type, e => {
+		const modified = e.button !== 0 || e.ctrlKey || e.shiftKey || e.metaKey || e.altKey;
+		const a = e.target.closest && e.target.closest("a[href], area[href]");
+		const b = e.target.closest && e.target.closest("button, input[type=submit], input[type=image]");
+		if (a) {
+			if (!modified) return self(a);
+			e.preventDefault();
+			location.assign(a.href);
+		} else if (b && b.form && b.type !== "button" && b.type !== "reset" && modified) {
+			e.preventDefault();
+			b.form.requestSubmit(b);
+		}
+	}, true);
+	document.addEventListener("submit", e => {
+		self(e.target);
+		if (e.submitter && e.submitter.formTarget) e.submitter.formTarget = "_self";
+	}, true);
+	const submit = HTMLFormElement.prototype.submit;
+	HTMLFormElement.prototype.submit = function () { self(this); return submit.call(this) };
+	window.open = function (url) { if (url) location.assign(url); return window };
+})()`
 
 // guard は、許したオリジンの外へのページ移動を止める。
 func (s *session) guard(paused iter.Seq2[fetch.EventRequestPaused, error]) {
@@ -211,6 +264,22 @@ func (s *session) run(ctx context.Context, steps ...chromedp.Action[chromedp.Voi
 	return s.explain(err)
 }
 
+// answerDialogs は、ダイアログへの答えを決め、それまでに出たダイアログを忘れる。
+func (s *session) answerDialogs(a dialogAnswer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dialog, s.dialogs = a, nil
+}
+
+// takeDialogs は、出たダイアログのメッセージを返して忘れ、答えを既定(閉じる)に戻す。
+func (s *session) takeDialogs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := s.dialogs
+	s.dialog, s.dialogs = dialogAnswer{}, nil
+	return d
+}
+
 // navigationGrace は、クリックのあとにページの読み込みが始まるのを待つ時間。
 const navigationGrace = 300 * time.Millisecond
 
@@ -228,6 +297,9 @@ func (s *session) runSettled(ctx context.Context, step chromedp.Action[chromedp.
 		defer mu.Unlock()
 		switch ev := ev.(type) {
 		case *page.EventFrameRequestedNavigation:
+			if ev.Disposition != page.ClientNavigationDispositionCurrentTab {
+				return
+			}
 			started, requested = true, true
 		case *page.EventFrameStartedLoading:
 			started, requested, loading[string(ev.FrameID)] = true, false, true

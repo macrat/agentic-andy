@@ -28,11 +28,12 @@ import (
 // office は社内のサイト。請求書の一覧と詳細(PDF)、経費の申請(ファイルの添付)、申請の審査状況のページがある。
 type office struct {
 	*httptest.Server
-	mu        sync.Mutex
-	uploads   []string // 経費の申請で受け取ったファイルの中身
-	broken    string   // PDF のつもりで HTML が落ちてくる請求書の番号
-	approveAt int      // 審査状況を何回見たら「承認」になるか(0 なら承認しない)
-	polls     int
+	mu         sync.Mutex
+	uploads    []string // 経費の申請で受け取ったファイルの中身
+	broken     string   // PDF のつもりで HTML が落ちてくる請求書の番号
+	approveAt  int      // 審査状況を何回見たら「承認」になるか(0 なら承認しない)
+	timesheets []string // 提出された勤怠(月と備考)
+	polls      int
 }
 
 func newOffice(t *testing.T) *office {
@@ -99,6 +100,41 @@ func newOffice(t *testing.T) *office {
 		}
 		o.mu.Unlock()
 		page(w, fmt.Sprintf(`<p>申請 %s: <span id="status">%s</span></p>`, r.PathValue("n"), st))
+	})
+	mux.HandleFunc("GET /portal", func(w http.ResponseWriter, r *http.Request) {
+		page(w, `<style>#menu ul { display: none } #menu:hover ul { display: block }</style>
+			<div id="menu">メニュー<ul><li><a href="/timesheet?month=11">勤怠</a></li></ul></div>`)
+	})
+	mux.HandleFunc("GET /timesheet", func(w http.ResponseWriter, r *http.Request) {
+		month := r.URL.Query().Get("month")
+		var rows strings.Builder
+		for d, h := range map[string][]int{"11": {8, 8}, "12": {8, 9, 7}}[month] {
+			fmt.Fprintf(&rows, `<tr><td>%s/%d</td><td>%d</td></tr>`, month, d+1, h)
+		}
+		// 表は読み込み中の表示のあとに出る。月を変えると、その月のページを開き直す。提出の前に確認のダイアログが出る。
+		page(w, fmt.Sprintf(`<p id="loading">読み込み中</p>
+			<select id="month" onchange="location = '/timesheet?month=' + this.value">
+				<option value="11" %[1]s>2026年11月</option><option value="12" %[2]s>2026年12月</option></select>
+			<table id="days" hidden><tr><th>日付</th><th>時間</th></tr>%[3]s</table>
+			<script>setTimeout(() => { document.getElementById("loading").remove(); document.getElementById("days").hidden = false }, 300)</script>
+			<form method="post" action="/timesheet" onsubmit="return confirm('%[4]s月分を提出しますか?')">
+				<input type="hidden" name="month" value="%[4]s"><input id="remark" name="remark" value="下書き">
+				<label><input type="checkbox" name="ok" style="display: none">内容を確認しました</label>
+				<button id="submit">提出</button></form>`,
+			map[bool]string{true: "selected"}[month == "11"], map[bool]string{true: "selected"}[month == "12"], rows.String(), month))
+	})
+	mux.HandleFunc("POST /timesheet", func(w http.ResponseWriter, r *http.Request) {
+		if r.FormValue("ok") != "on" {
+			http.Error(w, "確認にチェックしてください", http.StatusBadRequest)
+			return
+		}
+		o.mu.Lock()
+		o.timesheets = append(o.timesheets, r.FormValue("month")+": "+r.FormValue("remark"))
+		o.mu.Unlock()
+		http.Redirect(w, r, "/timesheet/done", http.StatusSeeOther)
+	})
+	mux.HandleFunc("GET /timesheet/done", func(w http.ResponseWriter, r *http.Request) {
+		page(w, `<p id="status">提出済み</p>`)
 	})
 	o.Server = httptest.NewServer(mux)
 	t.Cleanup(o.Close)
@@ -511,17 +547,24 @@ func load(id string, names ...string) fakeai.Reply {
 	return call(id, "load_tools", map[string]any{"names": names})
 }
 
-// cardRef は、チャットにある種類 kind のカードのうち最後のものが指すもの。
-func (o *operationEnv) cardRef(t *testing.T, kind string) string {
-	t.Helper()
+// lastCard は、チャットにある種類 kind のカードのうち最後のものが指すもの。なければ空。
+func (o *operationEnv) lastCard(kind string) string {
 	msgs, _ := o.a.db.Chat(0, 1000)
 	for _, m := range slices.Backward(msgs) {
 		if m.CardKind == kind {
 			return m.CardRef
 		}
 	}
-	t.Fatalf("%s のカードがありません", kind)
 	return ""
+}
+
+func (o *operationEnv) cardRef(t *testing.T, kind string) string {
+	t.Helper()
+	ref := o.lastCard(kind)
+	if ref == "" {
+		t.Fatalf("%s のカードがありません", kind)
+	}
+	return ref
 }
 
 // 利用者がチャットだけで、失敗の原因を聞き、秘密情報を入れて続きから動かし、一度だけの調べものを頼み、
@@ -551,7 +594,7 @@ func TestOperationChatOperations(t *testing.T) {
 	task := res.Task.ID
 	run, _ := o.a.StartTask(task, RunTrigger{Type: TriggerManual}, "")
 	o.wait(t, run.ID, store.RunFailed)
-	waitFor(t, "失敗カードが出ない", func() bool { return o.cardRef(t, store.CardFailure) == run.ID })
+	waitFor(t, "失敗カードが出ない", func() bool { return o.lastCard(store.CardFailure) == run.ID })
 
 	// 失敗の原因を聞く: タスク・実行の記録・ログ・秘密情報の一覧を見て、パスワードの入力を頼む。
 	o.say(t, "会員サイトの確認が失敗したみたい。どうなってる?",
@@ -700,5 +743,57 @@ func TestOperationLLMWithTools(t *testing.T) {
 	reqs := o.jev.Requests()
 	if len(reqs) != 2 || !strings.Contains(string(reqs[1]), "image") {
 		t.Fatalf("Jev への要求: %d 件 %.300s", len(reqs), reqs[len(reqs)-1])
+	}
+}
+
+// 月末の勤怠の提出: メニューから勤怠を開き、月を表示名で選び、読み込みが終わるのを待って表から合計時間を出し、
+// 備考を全選択して書き直し、確認のチェックを入れて、確認のダイアログに OK して提出する。
+func timesheetScenario(site, dialog string) string {
+	return fmt.Sprintf(`{"steps": [
+		{"id": "open", "op": "browser.open", "args": {"url": "%[1]s/portal"}},
+		{"id": "menu", "op": "browser.hover", "args": {"selector": "#menu"}},
+		{"id": "go", "op": "browser.click", "args": {"selector": "text=勤怠"}},
+		{"id": "month", "op": "browser.select", "args": {"selector": "#month", "label": "2026年12月"}},
+		{"id": "loaded", "op": "browser.wait", "args": {"selector": "#loading", "state": "hidden"}},
+		{"id": "days", "op": "browser.table", "args": {"selector": "#days"}, "as": "days"},
+		{"id": "sum", "set": {"total": "$days | map(.[\"時間\"] | tonumber) | add"}},
+		{"id": "selall", "op": "browser.press", "args": {"selector": "#remark", "key": "ControlOrMeta+A"}},
+		{"id": "remark", "op": "browser.type", "with": {"selector": "\"#remark\"", "text": "\"合計 \\($total) 時間\""}},
+		{"id": "ok", "op": "browser.check", "args": {"selector": "text=内容を確認しました"}},
+		{"id": "submit", "op": "browser.click", "args": {"selector": "#submit"%[2]s}, "as": "asked"},
+		{"id": "done", "op": "browser.wait", "args": {"selector": "#status", "timeout": 3}},
+		{"id": "re", "op": "browser.reload"},
+		{"id": "status", "op": "browser.text", "args": {"selector": "#status"}, "as": "status"},
+		{"id": "back", "op": "browser.back"},
+		{"id": "fwd", "op": "browser.forward", "as": "page"},
+		{"id": "report", "op": "chat.send", "with": {"text": "\"12月の勤怠(合計 \\($total) 時間)を\\($status)にしました\""}}
+	], "output": "{asked: $asked, status: $status, page: $page.url}"}`, site, dialog)
+}
+
+func TestOperationTimesheet(t *testing.T) {
+	o := openOperation(t)
+	site := newOffice(t)
+	run, _ := o.run(t, "勤怠の提出", timesheetScenario(site.URL, `, "dialog": "accept"`), store.RunSucceeded)
+	var out struct{ Asked, Status, Page string }
+	json.Unmarshal(run.Output, &out)
+	if out.Asked != "12月分を提出しますか?" || out.Status != "提出済み" || out.Page != site.URL+"/timesheet/done" {
+		t.Fatalf("出力: %s\n%s", run.Output, o.log(run.ID))
+	}
+	if !slices.Equal(site.timesheets, []string{"12: 合計 24 時間"}) {
+		t.Fatalf("サイトが受け取った勤怠: %q", site.timesheets)
+	}
+	if !slices.ContainsFunc(o.chatTexts(), func(s string) bool {
+		return strings.Contains(s, "12月の勤怠(合計 24 時間)を提出済みにしました")
+	}) {
+		t.Fatalf("チャットへの報告がない: %q", o.chatTexts())
+	}
+
+	// 確認のダイアログへの答えを書き忘れると、ダイアログはキャンセルされて提出されず、提出済みの表示を待って失敗する。
+	run, _ = o.run(t, "勤怠の提出(ダイアログの答えなし)", timesheetScenario(site.URL, ""), store.RunFailed)
+	if run.ErrorStep != "done" || !strings.Contains(run.Error, "表示されませんでした") || len(site.timesheets) != 1 {
+		t.Fatalf("失敗: %s %s %q", run.ErrorStep, run.Error, site.timesheets)
+	}
+	if !strings.Contains(o.log(run.ID), "ダイアログ「12月分を提出しますか?」にキャンセルしました") {
+		t.Fatalf("ダイアログの記録がない:\n%s", o.log(run.ID))
 	}
 }
