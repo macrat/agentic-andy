@@ -482,18 +482,21 @@ func TestOperationFailureFixAndResume(t *testing.T) {
 // チャットで頼むと、コーディネーターがタスクを登録して承認を求め、承認すると動いて報告する。
 func TestOperationChatToApprovedTask(t *testing.T) {
 	o := openOperation(t)
+	// コーディネーターは、コメントを書かせるモデルをモデルの一覧から選ぶ。
 	sc := fmt.Sprintf(`{"steps": [
 		{"id": "open", "op": "browser.open", "args": {"url": "%s/price"}},
 		{"id": "read", "op": "browser.text", "args": {"selector": "#price"}, "as": "raw"},
-		{"id": "report", "op": "chat.send", "with": {"text": "\"今日の価格は \\($raw) 円です\""}}
+		{"id": "comment", "op": "llm.chat", "args": {"model": "fake/writer"}, "with": {"prompt": "\"価格 \\($raw) 円に一言\""}, "as": "c"},
+		{"id": "report", "op": "chat.send", "with": {"text": "\"今日の価格は \\($raw) 円です。\\($c)\""}}
 	]}`, o.portal.URL)
-	args, _ := json.Marshal(map[string]any{"title": "価格の報告", "description": "毎朝価格を報告する", "scenario": json.RawMessage(sc),
-		"triggers": []Trigger{{Type: TriggerSchedule, Cron: "0 9 * * *"}}})
-	o.llm.Push(fakeai.Reply{ToolCalls: []llm.ToolCall{{ID: "1", Name: "load_tools", Args: json.RawMessage(`{"names": ["add_task"]}`)}}})
-	o.llm.Push(fakeai.Reply{ToolCalls: []llm.ToolCall{{ID: "2", Name: "add_task", Args: args}}})
-	o.llm.Push(fakeai.Reply{Text: "毎朝 9 時に価格を報告するタスクを登録しました。承認をお願いします。"})
-	if err := o.a.Chat("毎朝 9 時に価格を教えて", nil); err != nil {
-		t.Fatal(err)
+	o.say(t, "毎朝 9 時に価格を教えて。一言コメントも付けて",
+		load("1", "list_models", "add_task"),
+		call("2", "list_models", map[string]any{"query": "writer"}),
+		call("3", "add_task", map[string]any{"title": "価格の報告", "description": "毎朝価格を報告する", "scenario": json.RawMessage(sc),
+			"triggers": []Trigger{{Type: TriggerSchedule, Cron: "0 9 * * *"}}}),
+		fakeai.Reply{Text: "毎朝 9 時に価格を報告するタスクを登録しました。承認をお願いします。"})
+	if got := o.toolResult(t, "2"); !strings.Contains(got, `"fake/writer"`) || strings.Contains(got, "judge") || strings.Contains(got, "typesafe") {
+		t.Errorf("モデルの一覧: %s", got)
 	}
 	var card *store.ChatMessage
 	waitFor(t, "承認カードが出ない", func() bool {
@@ -520,7 +523,9 @@ func TestOperationChatToApprovedTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	o.wait(t, run.ID, store.RunSucceeded)
-	if !slices.ContainsFunc(o.chatTexts(), func(s string) bool { return strings.Contains(s, "今日の価格は 1000 円です") }) {
+	if !slices.ContainsFunc(o.chatTexts(), func(s string) bool {
+		return strings.Contains(s, "今日の価格は 1000 円です。はじめまして")
+	}) {
 		t.Fatalf("チャットへの報告がない: %q", o.chatTexts())
 	}
 	if rows, _ := o.a.TaskRows(); rows[0].NextRun == nil {

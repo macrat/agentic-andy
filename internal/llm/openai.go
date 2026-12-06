@@ -146,3 +146,12 @@ func explainOpenAI(err error) error {
 	}
 	return err
 }
+
+func (c *openAIClient) Models(ctx context.Context) ([]string, error) {
+	var names []string
+	it := c.client.Models.ListAutoPaging(ctx)
+	for it.Next() {
+		names = append(names, it.Current().ID)
+	}
+	return names, explainOpenAI(it.Err())
+}

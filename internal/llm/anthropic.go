@@ -144,3 +144,12 @@ func anthropicMessages(msgs []Message) []anthropic.MessageParam {
 	}
 	return out
 }
+
+func (c *anthropicClient) Models(ctx context.Context) ([]string, error) {
+	var names []string
+	it := c.client.Models.ListAutoPaging(ctx, anthropic.ModelListParams{})
+	for it.Next() {
+		names = append(names, it.Current().ID)
+	}
+	return names, it.Err()
+}

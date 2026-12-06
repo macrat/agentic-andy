@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -82,12 +84,15 @@ func (s *OpenAI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			openAIError(w, http.StatusMethodNotAllowed, "GET で送ってください")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"object": "list",
-			"data": []any{
-				map[string]any{"id": "fake-model", "object": "model", "created": 0, "owned_by": "fakeai"},
-			},
-		})
+		// fake-model と、Answer で答えを決めたモデル。
+		s.mu.Lock()
+		names := append([]string{"fake-model"}, slices.Sorted(maps.Keys(s.models))...)
+		s.mu.Unlock()
+		var data []any
+		for _, n := range names {
+			data = append(data, map[string]any{"id": n, "object": "model", "created": 0, "owned_by": "fakeai"})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
 	default:
 		openAIError(w, http.StatusNotFound, "知らないパスです: "+r.URL.Path)
 	}

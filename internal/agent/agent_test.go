@@ -15,6 +15,8 @@ type script struct {
 	reqs    []llm.Request
 }
 
+func (s *script) Models(context.Context) ([]string, error) { return nil, nil }
+
 func (s *script) Chat(_ context.Context, req llm.Request) (*llm.Response, error) {
 	s.reqs = append(s.reqs, req)
 	r := s.replies[0]

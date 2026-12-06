@@ -146,6 +146,11 @@ func (a *App) tools(r role) []*agent.Tool {
 			func(ctx context.Context, in RunIDArgs) (string, error) {
 				return "再開しました。", a.Resume(in.RunID)
 			}),
+		agent.NewTool("list_models", "llm.chat の model に書ける \"接続先の名前/モデル名\" を、設定の接続先ごとに返す。接続先に問い合わせて、いま使えるモデルを調べる。",
+			func(ctx context.Context, in ModelsArgs) (string, error) {
+				list, err := a.Models(ctx, in.Query)
+				return agent.JSON(list), err
+			}),
 		agent.NewTool("list_secrets", "保存されている秘密情報のオリジンと名前の一覧を返す。値は返さない。",
 			func(ctx context.Context, _ noArgs) (string, error) {
 				list, err := a.Secrets()

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"google.golang.org/genai"
@@ -182,4 +183,18 @@ func splitGoogleCallID(s string) (id string, sig []byte) {
 		id = ""
 	}
 	return id, sig
+}
+
+// Models は、文章を作れる(generateContent に対応する)モデルの名前を返す。
+func (c *googleClient) Models(ctx context.Context) ([]string, error) {
+	var names []string
+	for m, err := range c.client.Models.All(ctx) {
+		if err != nil {
+			return nil, err
+		}
+		if slices.Contains(m.SupportedActions, "generateContent") {
+			names = append(names, strings.TrimPrefix(m.Name, "models/"))
+		}
+	}
+	return names, nil
 }

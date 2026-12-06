@@ -192,3 +192,39 @@ func TestErrorHidesKey(t *testing.T) {
 		}
 	}
 }
+
+// どのプロバイダーでも、接続先が返すモデルの一覧を、Request.Model に渡せる名前で返す。
+func TestModels(t *testing.T) {
+	cases := []struct {
+		provider, path, body string
+		want                 []string
+	}{
+		{"openai", "/models", `{"object": "list", "data": [{"id": "gpt-a", "object": "model"}, {"id": "gpt-b", "object": "model"}]}`, []string{"gpt-a", "gpt-b"}},
+		{"openai-compatible", "/models", `{"object": "list", "data": [{"id": "local-llm", "object": "model"}]}`, []string{"local-llm"}},
+		{"anthropic", "/v1/models", `{"data": [{"id": "claude-a", "type": "model", "display_name": "A", "created_at": "2026-01-01T00:00:00Z"}], "has_more": false, "first_id": "claude-a", "last_id": "claude-a"}`, []string{"claude-a"}},
+		// Google は文章を作れないモデル(埋め込みなど)を除き、"models/" を外す。
+		{"google", "/models", `{"models": [{"name": "models/gemini-a", "supportedGenerationMethods": ["generateContent", "countTokens"]}, {"name": "models/embedding", "supportedGenerationMethods": ["embedContent"]}]}`, []string{"gemini-a"}},
+	}
+	for _, c := range cases {
+		t.Run(c.provider, func(t *testing.T) {
+			var gotPath, gotKey string
+			url := newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotPath = r.URL.Path
+				gotKey = r.Header.Get("Authorization") + r.Header.Get("X-Api-Key") + r.Header.Get("X-Goog-Api-Key")
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, c.body)
+			}))
+			client, err := llm.New(c.provider, url, "secret", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := client.Models(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, c.want) || !strings.HasSuffix(gotPath, c.path) || !strings.Contains(gotKey, "secret") {
+				t.Errorf("got %v (path %s, key %q)", got, gotPath, gotKey)
+			}
+		})
+	}
+}

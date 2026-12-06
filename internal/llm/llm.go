@@ -56,6 +56,8 @@ type Response struct {
 
 type Client interface {
 	Chat(ctx context.Context, req Request) (*Response, error)
+	// Models は、接続先で使えるモデルの名前(Request.Model に渡すもの)を返す。
+	Models(ctx context.Context) ([]string, error)
 }
 
 // New に渡せるプロバイダーの名前。

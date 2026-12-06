@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -473,7 +475,7 @@ func TestInvestigatorRefusesApprovalsAndTaskChanges(t *testing.T) {
 		return out
 	}
 	want := []string{"search_operations", "read_operation", "list_tasks", "get_task", "add_task", "update_task", "delete_task",
-		"set_task_enabled", "list_runs", "get_run_log", "run_scenario", "cancel_run", "resume_run", "list_secrets", "request_secret"}
+		"set_task_enabled", "list_runs", "get_run_log", "run_scenario", "cancel_run", "resume_run", "list_models", "list_secrets", "request_secret"}
 	inv := a.tools(roleInvestigator)
 	if got := names(a.tools(roleCoordinator)); !slices.Equal(got, want) || !slices.Equal(names(inv), want) {
 		t.Fatalf("ツール: %v", got)
@@ -620,5 +622,31 @@ func TestScenarioPostsToChat(t *testing.T) {
 		return m.Role == "coordinator" && strings.Contains(m.Text, "タスク「テスト」") && strings.Contains(m.Text, "3 件送りました")
 	}) {
 		t.Fatalf("チャットのメッセージ: %+v", msgs)
+	}
+}
+
+// モデルの一覧は、LLM の接続先ごとに接続先へ問い合わせる。Jev の接続先は含めず、問い合わせられない接続先は理由を返す。
+func TestModels(t *testing.T) {
+	a, e := openApp(t)
+	e.llm.Answer("summary-large", func(fakeai.Request) fakeai.Reply { return fakeai.Reply{} })
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	s, _ := a.Settings()
+	s.Connections = append(s.Connections,
+		engine.Connection{Name: "local", Provider: "openai-compatible", BaseURL: down.URL + "/v1"},
+		engine.Connection{Name: "typesafe", Provider: "typesafe"})
+	if err := a.SaveSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	list, err := a.Models(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || !reflect.DeepEqual(list[0].Models, []string{"fake/fake-model", "fake/summary-large"}) || list[1].Connection != "local" || list[1].Error == "" {
+		t.Fatalf("一覧: %+v", list)
+	}
+	out, err := callTool(t, a.tools(roleCoordinator), "list_models", map[string]any{"query": "SUMMARY"})
+	if err != nil || !strings.Contains(out, `"fake/summary-large"`) || strings.Contains(out, "fake-model") {
+		t.Fatalf("語で絞り込んだ一覧: %s %v", out, err)
 	}
 }
