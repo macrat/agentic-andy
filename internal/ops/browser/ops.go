@@ -196,12 +196,28 @@ var typeText = &engine.Op{
 		} else if value, err = engine.ArgString(args, "text"); err != nil {
 			return nil, err
 		}
-		var steps []chromedp.Action[chromedp.Void]
-		if clear, _ := args["clear"].(bool); clear {
-			steps = append(steps, chromedp.Clear(sel.one()))
-		}
-		steps = append(steps, focusThen(sel, chromedp.KeyEvent(value)))
-		return nil, s.run(ctx, steps...)
+		clear, _ := args["clear"].(bool)
+		return nil, s.run(ctx, focusThen(sel, chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+			if clear {
+				// 人が消したときと同じく input を起こす。chromedp.Clear は空の textarea で失敗するため使わない。
+				ok, err := chromedp.Evaluate[bool](fmt.Sprintf(`(e => {
+					if (!("value" in e)) return false;
+					if (e.value !== "") {
+						e.value = "";
+						e.dispatchEvent(new (e.ownerDocument.defaultView.Event)("input", {bubbles: true}));
+					}
+					return true;
+				})(%s)`, sel.one()))(ctx, t)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return fmt.Errorf("%s は入力欄ではありません", sel)
+				}
+			}
+			_, err := chromedp.KeyEvent(value)(ctx, t)
+			return err
+		})))
 	},
 }
 

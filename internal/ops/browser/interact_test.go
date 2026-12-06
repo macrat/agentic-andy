@@ -22,6 +22,7 @@ const uiPage = `<!doctype html><html><head><title>ui</title><style>
 <p id="log"></p>
 <input id="name" value="古い名前">
 <input id="next" onfocus="log('next')">
+<textarea id="memo" oninput="log('memo=' + this.value)"></textarea>
 <div id="keys" tabindex="0" onkeydown="['Control', 'Shift'].includes(event.key) || log((event.ctrlKey ? 'C+' : '') + (event.shiftKey ? 'S+' : '') + event.key)">キー</div>
 <button id="dbl" ondblclick="log('dbl')">ダブル</button>
 <button id="ctx" oncontextmenu="log('ctx'); return false">右</button>
@@ -56,7 +57,9 @@ func TestInteractions(t *testing.T) {
 		{"id": "open", "op": "browser.open", "args": {"url": "%[1]s/"}},
 		{"id": "selall", "op": "browser.press", "args": {"selector": "#name", "key": "ControlOrMeta+A"}},
 		{"id": "rename", "op": "browser.type", "args": {"selector": "#name", "text": "新しい名前"}},
-		{"id": "tab", "op": "browser.press", "args": {"key": "Tab"}},
+		{"id": "memo", "op": "browser.type", "args": {"selector": "#memo", "text": "a", "clear": true}},
+		{"id": "memo2", "op": "browser.type", "args": {"selector": "#memo", "text": "b", "clear": true}},
+		{"id": "tab", "op": "browser.press", "args": {"selector": "#name", "key": "Tab"}},
 		{"id": "k1", "op": "browser.press", "args": {"selector": "#keys", "key": "Control+Shift+K"}},
 		{"id": "k2", "op": "browser.press", "args": {"selector": "#keys", "key": "F5"}},
 		{"id": "dbl", "op": "browser.click", "args": {"selector": "#dbl", "count": 2}},
@@ -89,7 +92,7 @@ func TestInteractions(t *testing.T) {
 		t.Fatalf("%+v %+v", out, j.Events)
 	}
 	got := out.Output.(map[string]any)
-	wantLog := "next;C+S+K;F5;dbl;ctx;shift-click;item;agree=true;pref=27;no;yes;name=アリス;submit;"
+	wantLog := "memo=a;memo=;memo=b;next;C+S+K;F5;dbl;ctx;shift-click;item;agree=true;pref=27;no;yes;name=アリス;submit;"
 	if got["log"] != wantLog {
 		t.Errorf("起きたこと:\n got %v\nwant %v", got["log"], wantLog)
 	}
