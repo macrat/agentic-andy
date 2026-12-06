@@ -1,7 +1,7 @@
 // Package engine はシナリオを実行する。
 //
 // 実行の状態(State)は手順の区切りごとに保存し、止まった所から再開できる。
-// 手順の位置は手順の id で持つので、直したシナリオに切り替えても同じ id の手順から続けられる。
+// 手順の位置は手順の id で持ち、直したシナリオに切り替えるときは State.Rebase で同じ所に移す。
 package engine
 
 import (
@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/macrat/agentic-andy/internal/scenario"
@@ -61,6 +62,51 @@ func (st *State) Position() string {
 		return ""
 	}
 	return fr.Cursors[len(fr.Cursors)-1].Next
+}
+
+// Rebase は止まった位置を、直したシナリオ next の同じ所に移す。止まった手順が消えたり置き換わったりしていても、
+// その列で最後に終えた手順のすぐ後から続ける。列ごと消えた所は、終えたものとして抜ける。
+// 終えた手順がどれも残っていない列は、移さない(Run が再開を断る)。
+// 送信の途中で止まった手順が残っていれば、その手順に置いたままにする(Run が送信済みとみなして先へ進む)。
+func (st *State) Rebase(prev, next *scenario.Scenario) {
+	before, after := prev.Blocks(), next.Blocks()
+	for _, fr := range st.Frames {
+		for i, c := range fr.Cursors {
+			b, ok := after[c.Block]
+			if !ok {
+				fr.Cursors = fr.Cursors[:i]
+				break
+			}
+			if c.Next != "" && c.Next == st.Pending && indexOf(b.Steps, c.Next) >= 0 {
+				continue
+			}
+			c.Next = resumeAt(before[c.Block].Steps, b.Steps, c.Next)
+		}
+	}
+}
+
+// resumeAt は、列 prev で next の前まで終えたとき、直した列 steps で次に実行する手順の id。
+func resumeAt(prev, steps []*scenario.Step, next string) string {
+	end := len(prev)
+	if next != "" {
+		if end = indexOf(prev, next); end < 0 {
+			return next
+		}
+	}
+	for i := end - 1; i >= 0; i-- {
+		if j := indexOf(steps, prev[i].ID); j >= 0 {
+			return firstID(steps[j+1:])
+		}
+	}
+	if end > 0 {
+		// 終えた手順がどれも残っていなければ、どこまで終えたかがわからない。そのまま返して再開を断る。
+		return next
+	}
+	return firstID(steps)
+}
+
+func indexOf(steps []*scenario.Step, id string) int {
+	return slices.IndexFunc(steps, func(s *scenario.Step) bool { return s.ID == id })
 }
 
 func firstID(steps []*scenario.Step) string {

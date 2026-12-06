@@ -19,6 +19,7 @@ import (
 	"github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/fetch"
 	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 
 	"github.com/macrat/agentic-andy/internal/engine"
@@ -206,6 +207,68 @@ func (s *session) run(ctx context.Context, steps ...chromedp.Action[chromedp.Voi
 	defer stop()
 	err := chromedp.Do(tctx, steps...)
 	return s.explain(err)
+}
+
+// navigationGrace は、クリックのあとにページの読み込みが始まるのを待つ時間。
+const navigationGrace = 300 * time.Millisecond
+
+// runSettled は操作をして done を呼び、それでページの読み込みが始まったら、読み込みが終わるまで待つ。
+// フォームの送信やリンクのクリックのあと、次の手順が前のページを読まないようにする。
+func (s *session) runSettled(ctx context.Context, step chromedp.Action[chromedp.Void], done func()) error {
+	lctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+	var mu sync.Mutex
+	loading := map[string]bool{}
+	started, requested := false, false
+	changed := make(chan struct{}, 1)
+	if err := chromedp.Listen(lctx, func(ev any) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch ev := ev.(type) {
+		case *page.EventFrameRequestedNavigation:
+			started, requested = true, true
+		case *page.EventFrameStartedLoading:
+			started, requested, loading[string(ev.FrameID)] = true, false, true
+		case *page.EventFrameStoppedLoading:
+			delete(loading, string(ev.FrameID))
+		default:
+			return
+		}
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	}); err != nil {
+		return err
+	}
+	if err := s.run(ctx, step); err != nil {
+		return err
+	}
+	done()
+	settled := func() (bool, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		return started, started && !requested && len(loading) == 0
+	}
+	grace := time.After(navigationGrace)
+	timeout := time.After(opTimeout)
+	for {
+		start, done := settled()
+		if done {
+			return s.explain(nil)
+		}
+		select {
+		case <-changed:
+		case <-grace:
+			if !start {
+				return nil
+			}
+		case <-timeout:
+			return s.explain(context.DeadlineExceeded)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 func runValue[T any](ctx context.Context, s *session, a chromedp.Action[T]) (T, error) {

@@ -119,6 +119,68 @@ func TestResumeOnFixedVersion(t *testing.T) {
 	}
 }
 
+// AI が止まった手順を消したり置き換えたり、前に手順を足したりして直しても、最後に終えた手順のすぐ後から続ける。
+func TestRebaseOntoFixedVersion(t *testing.T) {
+	failing := `{"steps": [
+		{"id": "a", "set": {"log": "[\"a\"]"}},
+		{"id": "l", "for": "x", "in": "[1, 2]", "do": [
+			{"id": "p", "set": {"log": "$log + [\"p\\($x)\"]"}},
+			{"id": "chk", "if": "$x == 2", "then": [{"id": "bad", "fail": "\"壊れています\""}]},
+			{"id": "q", "set": {"log": "$log + [\"q\"]"}}
+		]},
+		{"id": "z", "set": {"log": "$log + [\"z\"]"}}
+	], "output": "$log"}`
+	for _, c := range []struct {
+		name, fixed string
+		want        []any
+	}{
+		{"止まった手順と、それを囲む if を消す", `{"steps": [
+			{"id": "a", "set": {"log": "[\"a\"]"}},
+			{"id": "l", "for": "x", "in": "[1, 2]", "do": [
+				{"id": "p", "set": {"log": "$log + [\"p\"]"}},
+				{"id": "q", "set": {"log": "$log + [\"q\"]"}}
+			]},
+			{"id": "z", "set": {"log": "$log + [\"z\"]"}}
+		], "output": "$log"}`, []any{"a", "p1", "q", "p2", "q", "z"}},
+		{"止まった手順を別の手順に置き換える", `{"steps": [
+			{"id": "a", "set": {"log": "[\"a\"]"}},
+			{"id": "l", "for": "x", "in": "[1, 2]", "do": [
+				{"id": "p", "set": {"log": "$log + [\"p\"]"}},
+				{"id": "chk", "if": "$x == 2", "then": [{"id": "good", "set": {"log": "$log + [\"good\"]"}}]},
+				{"id": "q", "set": {"log": "$log + [\"q\"]"}}
+			]},
+			{"id": "z", "set": {"log": "$log + [\"z\"]"}}
+		], "output": "$log"}`, []any{"a", "p1", "q", "p2", "good", "q", "z"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			prev := parse(t, failing)
+			m, j := newMachine(t, prev, catalog())
+			if out := m.Run(context.Background()); out.Status != engine.Failed || out.Step != "bad" {
+				t.Fatalf("%+v", out)
+			}
+			fixed := parse(t, c.fixed)
+			st := j.Restore(t)
+			st.Rebase(prev, fixed)
+			m2 := &engine.Machine{Scenario: fixed, Ops: catalog(), State: st, Journal: j, Env: m.Env}
+			out := m2.Run(context.Background())
+			if out.Status != engine.Succeeded || !reflect.DeepEqual(out.Output, c.want) {
+				t.Fatalf("%+v(期待は %v)", out, c.want)
+			}
+		})
+	}
+	// 終えた手順がどれも残っていなければ、どこから続けるかわからないので再開を断る。
+	prev := parse(t, failing)
+	m, j := newMachine(t, prev, catalog())
+	m.Run(context.Background())
+	gone := parse(t, `{"steps": [{"id": "y", "set": {"log": "[]"}}], "output": "$log"}`)
+	st := j.Restore(t)
+	st.Rebase(prev, gone)
+	m2 := &engine.Machine{Scenario: gone, Ops: catalog(), State: st, Journal: j, Env: m.Env}
+	if out := m2.Run(context.Background()); out.Status != engine.Failed || !strings.Contains(out.Error, "止まった位置") {
+		t.Fatalf("%+v", out)
+	}
+}
+
 func TestUncertainSendIsNotRepeated(t *testing.T) {
 	cat := catalog()
 	s := parse(t, `{"steps": [

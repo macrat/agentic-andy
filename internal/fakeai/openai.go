@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,8 +25,26 @@ type Reply struct {
 type OpenAI struct {
 	mu       sync.Mutex
 	queue    []Reply
+	models   map[string]func(Request) Reply
 	requests []json.RawMessage
 	count    int
+}
+
+// Request は受け取った要求のうち、答えを決めるのに使うもの。Text はすべての発言の本文をつないだもの。
+type Request struct {
+	Model string
+	Text  string
+}
+
+// Answer は、モデル名が model の要求に fn の答えを返すようにする。積んだ答えより優先する。
+// 運用を想定したシナリオで、中身に応じて答えを変えるのに使う。
+func (s *OpenAI) Answer(model string, fn func(Request) Reply) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.models == nil {
+		s.models = map[string]func(Request) Reply{}
+	}
+	s.models[model] = fn
 }
 
 func NewOpenAI() *OpenAI {
@@ -99,14 +118,18 @@ func (s *OpenAI) chat(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	s.requests = append(s.requests, json.RawMessage(body))
+	fn := s.models[req.Model]
 	reply := Reply{Text: "OK"}
-	if len(s.queue) > 0 {
+	if fn == nil && len(s.queue) > 0 {
 		reply = s.queue[0]
 		s.queue = s.queue[1:]
 	}
 	s.count++
 	n := s.count
 	s.mu.Unlock()
+	if fn != nil {
+		reply = fn(Request{Model: req.Model, Text: messageText(req.Messages)})
+	}
 
 	msg := map[string]any{"role": "assistant", "content": nil}
 	if reply.Text != "" || len(reply.ToolCalls) == 0 {
@@ -143,6 +166,30 @@ func (s *OpenAI) chat(w http.ResponseWriter, r *http.Request) {
 		},
 		"usage": map[string]any{"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
 	})
+}
+
+// messageText は発言の本文(文字列か、type が text の部分)をつなぐ。
+func messageText(msgs []json.RawMessage) string {
+	var b strings.Builder
+	for _, raw := range msgs {
+		var m struct {
+			Content json.RawMessage `json:"content"`
+		}
+		json.Unmarshal(raw, &m)
+		var text string
+		if json.Unmarshal(m.Content, &text) == nil {
+			b.WriteString(text + "\n")
+			continue
+		}
+		var parts []struct{ Type, Text string }
+		json.Unmarshal(m.Content, &parts)
+		for _, p := range parts {
+			if p.Type == "text" {
+				b.WriteString(p.Text + "\n")
+			}
+		}
+	}
+	return b.String()
 }
 
 func openAIError(w http.ResponseWriter, status int, msg string) {

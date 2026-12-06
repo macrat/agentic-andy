@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -316,6 +317,12 @@ func (a *App) Resume(runID string) error {
 		var trig RunTrigger
 		_ = json.Unmarshal(run.Trigger, &trig)
 		state = *engine.NewState(s, trig.vars())
+	} else if !bytes.Equal(raw, run.Scenario) {
+		prev, err := scenario.Parse(run.Scenario)
+		if err != nil {
+			return err
+		}
+		state.Rebase(prev, s)
 	}
 	if err := os.MkdirAll(run.WorkDir, 0o700); err != nil {
 		return err

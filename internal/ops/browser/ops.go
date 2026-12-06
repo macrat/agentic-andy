@@ -166,11 +166,7 @@ var click = &engine.Op{
 		if err != nil {
 			return nil, err
 		}
-		if err := s.run(ctx, chromedp.Click(sel)); err != nil {
-			return nil, err
-		}
-		c.Sent(origin, "クリック: "+string(sel))
-		return nil, nil
+		return nil, s.runSettled(ctx, chromedp.Click(sel), func() { c.Sent(origin, "クリック: "+string(sel)) })
 	},
 }
 
