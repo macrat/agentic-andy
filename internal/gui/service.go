@@ -18,9 +18,6 @@ type Service struct {
 	a *app.App
 	// files はファイルを選ぶダイアログ(テストでは差し替える)。
 	files fileDialogs
-	// tray は、トレイ(メニューバー)に常駐しているか。なければ画面に一時停止と終了を出す。
-	tray bool
-	quit func()
 }
 
 type fileDialogs interface {
@@ -33,7 +30,6 @@ type State struct {
 	SetupNeeded bool `json:"setupNeeded"`
 	Paused      bool `json:"paused"`
 	Thinking    bool `json:"thinking"`
-	Tray        bool `json:"tray"`
 }
 
 func (s *Service) State() (*State, error) {
@@ -45,7 +41,7 @@ func (s *Service) State() (*State, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &State{SetupNeeded: st.Coordinator == "", Paused: paused, Thinking: s.a.Thinking(), Tray: s.tray}, nil
+	return &State{SetupNeeded: st.Coordinator == "", Paused: paused, Thinking: s.a.Thinking()}, nil
 }
 
 // SettingsView は設定画面の内容。API キーは保存されているかだけを示す。
@@ -85,9 +81,6 @@ func (s *Service) SaveSettings(st app.Settings, keys map[string]string) error {
 }
 
 func (s *Service) SetPaused(paused bool) error { return s.a.SetPaused(paused) }
-
-// Quit はアプリを終了する(トレイがないときに画面から止めるため)。
-func (s *Service) Quit() { s.quit() }
 
 func (s *Service) Secrets() ([]store.SecretRef, error) { return s.a.Secrets() }
 func (s *Service) SetSecret(origin, name, value string) error {

@@ -2,7 +2,7 @@
 // 返す値は src/api.ts の型に合わせる(型が Go の JSON とずれていれば、画面も同じようにずれる)。
 import type { Approval, ChatMessage, Report, Run, RunEvent, Scenario, SecretRef, SecretRequest, Settings, TaskView, Version } from "../src/api";
 
-export function installMock(initial: { setupNeeded?: boolean; noTray?: boolean } = {}) {
+export function installMock(initial: { setupNeeded?: boolean } = {}) {
   type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
   const emit = (topic: string, data?: unknown) => setTimeout(() => (window as Any).__andyEmit?.(topic, data), 0);
   const now = () => new Date().toISOString();
@@ -47,7 +47,6 @@ export function installMock(initial: { setupNeeded?: boolean; noTray?: boolean }
     calls: [] as Any[],
     thinking: false,
     paused: false,
-    tray: !initial.noTray,
   };
   let nextId = 1;
   const post = (m: Omit<ChatMessage, "id" | "at">) => { s.chat.push({ id: nextId++, at: now(), ...m }); emit("chat"); };
@@ -64,8 +63,7 @@ export function installMock(initial: { setupNeeded?: boolean; noTray?: boolean }
     return { ...r, events: [...r.events], taskTitle: "応募の送信", canCancel: open, canResume: open && r.status !== "running", awaitingDecision: open && r.status === "failed" && !r.decision };
   };
   const andy: Record<string, (...a: Any[]) => unknown> = {
-    State: () => ({ setupNeeded: s.settings.coordinator === "", paused: s.paused, thinking: s.thinking, tray: s.tray }),
-    Quit: () => { s.calls.push(["Quit"]); },
+    State: () => ({ setupNeeded: s.settings.coordinator === "", paused: s.paused, thinking: s.thinking }),
     Settings: () => ({ ...s.settings, keys: s.keys, providers: ["openai", "anthropic", "google", "openai-compatible", "typesafe"],
       llmProviders: ["openai", "anthropic", "google", "openai-compatible"] }),
     SaveSettings: (st: Any, keys: Record<string, string>) => {

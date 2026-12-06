@@ -1,4 +1,4 @@
-// 画面の骨組み。左端のアクティビティバー(チャット・タスク・設定)、サイドバー、本体、右側に開けるチャット。
+// 画面の骨組み。左端のアクティビティバー(チャット・タスク・設定)、サイドバー、本体、右側に開けるチャット、下端のステータスバー。
 import { useEffect, useState } from "preact/hooks";
 import { api, useLive } from "./api";
 import { Chat } from "./Chat";
@@ -27,13 +27,7 @@ export function App() {
         </button>
         <button class={showTasks ? "active" : ""} title="タスク" onClick={() => navigate("/tasks")}><i class="codicon codicon-checklist" /></button>
         <div class="spacer" />
-        {state.paused ? (
-          <button title="一時停止中(押すと再開)" onClick={() => api.setPaused(false)}><i class="codicon codicon-debug-pause warn" /></button>
-        ) : !state.tray && (
-          <button title="一時停止" onClick={() => api.setPaused(true)}><i class="codicon codicon-debug-pause" /></button>
-        )}
         <button class={area === "settings" ? "active" : ""} title="設定" onClick={() => navigate("/settings")}><i class="codicon codicon-settings-gear" /></button>
-        {!state.tray && <button title="終了" onClick={() => api.quit()}><i class="codicon codicon-sign-out" /></button>}
       </nav>
       {showTasks && <TaskList selected={area === "tasks" ? route[1] : undefined} />}
       <main class="main">
@@ -42,19 +36,29 @@ export function App() {
         {area === "runs" && route[1] && <RunDetail id={route[1]} />}
         {area === "settings" && <Settings />}
       </main>
-      {area !== "chat" && (
-        sideChat ? (
-          <aside class="side-chat">
-            <div class="sidebar-head"><span>チャット</span><button title="閉じる" onClick={() => setSideChat(false)}><i class="codicon codicon-close" /></button></div>
-            <Chat msgs={chats} thinking={state.thinking} compact />
-          </aside>
-        ) : (
-          <button class="open-chat" title="チャットを右に開く" onClick={() => setSideChat(true)}>
-            <i class="codicon codicon-comment-discussion" />{unread > 0 && <span class="dot" />}
-          </button>
-        )
+      {area !== "chat" && sideChat && (
+        <aside class="side-chat">
+          <div class="sidebar-head"><span>チャット</span><button title="閉じる" onClick={() => setSideChat(false)}><i class="codicon codicon-close" /></button></div>
+          <Chat msgs={chats} thinking={state.thinking} compact />
+        </aside>
       )}
-      {state.paused && <div class="statusbar warn">一時停止中: スケジュールと監視フォルダによる起動を止めています</div>}
+      <footer class={"statusbar" + (state.paused ? " warn" : "")}>
+        {state.paused ? (
+          <button title="スケジュールと監視フォルダによる起動を再開する" onClick={() => api.setPaused(false)}>
+            <i class="codicon codicon-debug-pause" />一時停止中
+          </button>
+        ) : (
+          <button title="スケジュールと監視フォルダによる起動を止める" onClick={() => api.setPaused(true)}>
+            <i class="codicon codicon-play" />自動実行中
+          </button>
+        )}
+        <span class="spacer" />
+        {area !== "chat" && (
+          <button class={sideChat ? "active" : ""} title={sideChat ? "右のチャットを閉じる" : "チャットを右に開く"} onClick={() => setSideChat(!sideChat)}>
+            <i class="codicon codicon-comment-discussion" />チャット{unread > 0 && <span class="dot" />}
+          </button>
+        )}
+      </footer>
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { installMock } from "./mock";
 
-async function open(page: Page, opts: { setupNeeded?: boolean; noTray?: boolean } = {}, hash = "") {
+async function open(page: Page, opts: { setupNeeded?: boolean } = {}, hash = "") {
   await page.addInitScript(installMock, opts);
   await page.goto("/" + hash);
 }
@@ -140,24 +140,13 @@ test("設定で秘密情報を追加・削除でき、値は表示しない", as
   await expect(page.locator(".secrets tr", { hasText: "https://a.example" })).toHaveCount(0);
 });
 
-test("一時停止中はそれが分かり、押すと再開する", async ({ page }) => {
+test("下端のステータスバーで一時停止と再開ができ、画面に終了はない", async ({ page }) => {
   await open(page);
-  await page.evaluate(() => (window as any).__andy.SetPaused(true)); // eslint-disable-line @typescript-eslint/no-explicit-any
-  await expect(page.getByText(/一時停止中: /)).toBeVisible();
-  await page.getByTitle("一時停止中(押すと再開)").click();
-  await expect(page.getByText(/一時停止中: /)).toHaveCount(0);
-});
-
-test("トレイがないときは、画面から一時停止と終了ができる", async ({ page }) => {
-  await open(page, { noTray: true });
-  await page.getByTitle("一時停止", { exact: true }).click();
-  await expect(page.getByText(/一時停止中: /)).toBeVisible();
-  await page.getByTitle("終了").click();
-  expect(await calls(page)).toContainEqual(["Quit"]);
-});
-
-test("トレイがあるときは、画面に終了を出さない", async ({ page }) => {
-  await open(page);
+  const bar = page.locator(".statusbar");
+  await bar.getByRole("button", { name: "自動実行中" }).click();
+  await expect(bar.getByRole("button", { name: "一時停止中" })).toBeVisible();
+  await bar.getByRole("button", { name: "一時停止中" }).click();
+  await expect(bar.getByRole("button", { name: "自動実行中" })).toBeVisible();
   await expect(page.getByTitle("終了")).toHaveCount(0);
 });
 

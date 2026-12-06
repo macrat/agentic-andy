@@ -55,7 +55,7 @@ export type Settings = {
   // providers は接続先に選べるもの、llmProviders はそのうち LLM のもの(コーディネーターなどに選べる)。
   providers: string[]; llmProviders: string[];
 };
-export type State = { setupNeeded: boolean; paused: boolean; thinking: boolean; tray: boolean };
+export type State = { setupNeeded: boolean; paused: boolean; thinking: boolean };
 export type SaveTaskResult = { task?: Task; approval?: string; problems?: Report };
 export type Attachment = { name: string; data: string }; // data は base64
 
@@ -85,7 +85,6 @@ export const api = {
   settings: () => call<Settings>("Settings"),
   saveSettings: (s: Omit<Settings, "keys" | "providers" | "llmProviders">, keys: Record<string, string>) => call<void>("SaveSettings", s, keys),
   setPaused: (p: boolean) => call<void>("SetPaused", p),
-  quit: () => call<void>("Quit"),
   secrets: () => call<SecretRef[]>("Secrets"),
   setSecret: (origin: string, name: string, value: string) => call<void>("SetSecret", origin, name, value),
   deleteSecret: (origin: string, name: string) => call<void>("DeleteSecret", origin, name),

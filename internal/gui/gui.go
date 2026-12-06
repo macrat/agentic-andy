@@ -28,22 +28,22 @@ func Run(a *app.App, lg *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	svc := &Service{a: a, tray: trayAvailable()}
+	svc := &Service{a: a}
+	tray := trayAvailable()
 	wa := application.New(application.Options{
 		Name:     "Agentic Andy",
 		Logger:   lg,
 		Services: []application.Service{application.NewService(svc)},
 		Assets:   application.AssetOptions{Handler: application.AssetFileServerFS(assets)},
-		Mac:      application.MacOptions{ActivationPolicy: application.ActivationPolicyAccessory},
 		Windows:  application.WindowsOptions{WebviewUserDataPath: webviewDataDir(lg)},
-		// 画面のウィンドウを閉じても止めない。止めるのはトレイの「終了」(トレイがなければ画面の「終了」)だけ。
+		// 画面のウィンドウを閉じても止めない。止めるのはメニューかトレイの「終了」だけ。
 		ShouldQuit: func() bool { return true },
 	})
 	svc.files = dialogs{wa}
-	svc.quit = wa.Quit
 	win := wa.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title: "Agentic Andy", Width: 1280, Height: 820, MinWidth: 720, MinHeight: 480, URL: "/",
-		BackgroundColour: application.NewRGB(0x1f, 0x1f, 0x1f),
+		BackgroundColour:   application.NewRGB(0x1f, 0x1f, 0x1f),
+		UseApplicationMenu: true,
 	})
 	show := func() {
 		win.Show()
@@ -53,40 +53,103 @@ func Run(a *app.App, lg *slog.Logger) error {
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		e.Cancel()
 		// トレイがなければ、閉じても見失わないように最小化にとどめる。
-		if svc.tray {
+		if tray {
 			win.Hide()
 		} else {
 			win.Minimise()
 		}
 	})
 
-	menu := wa.NewMenu()
-	menu.Add("開く").OnClick(func(*application.Context) { show() })
-	pause := menu.AddCheckbox("一時停止", paused(a))
-	pause.OnClick(func(*application.Context) {
-		if err := a.SetPaused(pause.Checked()); err != nil {
+	// macOS では Dock のアイコンを押すと、閉じたウィンドウをまた出す。
+	wa.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) { show() })
+
+	setPaused := func(on bool) {
+		if err := a.SetPaused(on); err != nil {
 			lg.Error("一時停止を切り替えられません", "err", err)
 		}
-	})
-	menu.AddSeparator()
-	menu.Add("終了").OnClick(func(*application.Context) { wa.Quit() })
-	tray := wa.SystemTray.New()
-	tray.SetIcon(icon)
-	if runtime.GOOS == "darwin" {
-		tray.SetTemplateIcon(icon)
 	}
-	tray.SetTooltip("Agentic Andy")
-	tray.SetMenu(menu)
-	tray.OnClick(show)
+	appMenu, menuPause := applicationMenu(setPaused, wa.Quit)
+	wa.Menu.Set(appMenu)
 
+	trayMenu := wa.NewMenu()
+	trayMenu.Add("開く").OnClick(func(*application.Context) { show() })
+	trayPause := trayMenu.AddCheckbox("一時停止", paused(a))
+	trayPause.OnClick(func(*application.Context) { setPaused(trayPause.Checked()) })
+	trayMenu.AddSeparator()
+	trayMenu.Add("終了").OnClick(func(*application.Context) { wa.Quit() })
+	st := wa.SystemTray.New()
+	st.SetIcon(icon)
+	if runtime.GOOS == "darwin" {
+		st.SetTemplateIcon(icon)
+	}
+	st.SetTooltip("Agentic Andy")
+	st.SetMenu(trayMenu)
+	st.OnClick(show)
+
+	syncPaused := func() {
+		p := paused(a)
+		trayPause.SetChecked(p)
+		menuPause.SetChecked(p)
+	}
+	syncPaused()
 	unsub := a.Subscribe(func(topic string, data any) {
 		if topic == app.TopicSettings {
-			pause.SetChecked(paused(a))
+			syncPaused()
 		}
 		wa.Event.Emit("andy", map[string]any{"topic": topic, "data": data})
 	})
 	defer unsub()
 	return wa.Run()
+}
+
+// applicationMenu はウィンドウのメニュー(macOS では画面上端のメニュー)。どの OS でも、そのOSのアプリでふつうの場所に「終了」を置く。
+// 返す 2 つめは「一時停止」の項目。
+func applicationMenu(setPaused func(bool), quit func()) (*application.Menu, *application.MenuItem) {
+	m := application.NewMenu()
+	var top *application.Menu
+	if runtime.GOOS == "darwin" {
+		top = m.AddSubmenu("Agentic Andy")
+		role(top, application.About, "Agentic Andy について")
+		top.AddSeparator()
+	} else {
+		top = m.AddSubmenu("ファイル")
+	}
+	pause := top.AddCheckbox("一時停止", false)
+	pause.OnClick(func(*application.Context) { setPaused(pause.Checked()) })
+	top.AddSeparator()
+	if runtime.GOOS == "darwin" {
+		role(top, application.Hide, "Agentic Andy を隠す")
+		role(top, application.HideOthers, "ほかを隠す")
+		role(top, application.UnHide, "すべてを表示")
+		top.AddSeparator()
+		top.Add("Agentic Andy を終了").SetAccelerator("CmdOrCtrl+q").OnClick(func(*application.Context) { quit() })
+	} else {
+		top.Add("終了").SetAccelerator("CmdOrCtrl+q").OnClick(func(*application.Context) { quit() })
+	}
+
+	edit := m.AddSubmenu("編集")
+	role(edit, application.Undo, "元に戻す")
+	role(edit, application.Redo, "やり直す")
+	edit.AddSeparator()
+	role(edit, application.Cut, "切り取り")
+	role(edit, application.Copy, "コピー")
+	role(edit, application.Paste, "貼り付け")
+	role(edit, application.SelectAll, "すべてを選択")
+
+	if runtime.GOOS == "darwin" {
+		win := m.AddSubmenu("ウィンドウ")
+		role(win, application.Minimise, "しまう")
+		role(win, application.CloseWindow, "閉じる")
+	}
+	return m, pause
+}
+
+// role は OS の標準の動きをする項目を、日本語の名前で足す。
+func role(m *application.Menu, r application.Role, label string) {
+	m.AddRole(r)
+	if it := m.FindByRole(r); it != nil {
+		it.SetLabel(label)
+	}
 }
 
 func paused(a *app.App) bool {
