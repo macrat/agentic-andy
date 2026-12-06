@@ -14,10 +14,12 @@ import (
 	"github.com/macrat/agentic-andy/internal/llm"
 )
 
-// Reply は OpenAI 互換サーバーが返す 1 回分の答え。
+// Reply は OpenAI 互換サーバーが返す 1 回分の答え。Status が 0 でなければ、その HTTP の状態と Text のエラーを返す
+// (混雑時の 429 や障害時の 500 を再現する)。
 type Reply struct {
 	Text      string
 	ToolCalls []llm.ToolCall
+	Status    int
 }
 
 // OpenAI は OpenAI 互換の Chat Completions API のダミー。
@@ -30,10 +32,12 @@ type OpenAI struct {
 	count    int
 }
 
-// Request は受け取った要求のうち、答えを決めるのに使うもの。Text はすべての発言の本文をつないだもの。
+// Request は受け取った要求のうち、答えを決めるのに使うもの。Text はすべての発言の本文をつないだもの、
+// Images は添えられた画像の数。
 type Request struct {
-	Model string
-	Text  string
+	Model  string
+	Text   string
+	Images int
 }
 
 // Answer は、モデル名が model の要求に fn の答えを返すようにする。積んだ答えより優先する。
@@ -128,9 +132,14 @@ func (s *OpenAI) chat(w http.ResponseWriter, r *http.Request) {
 	n := s.count
 	s.mu.Unlock()
 	if fn != nil {
-		reply = fn(Request{Model: req.Model, Text: messageText(req.Messages)})
+		text, images := messageContent(req.Messages)
+		reply = fn(Request{Model: req.Model, Text: text, Images: images})
 	}
 
+	if reply.Status != 0 {
+		openAIError(w, reply.Status, reply.Text)
+		return
+	}
 	msg := map[string]any{"role": "assistant", "content": nil}
 	if reply.Text != "" || len(reply.ToolCalls) == 0 {
 		msg["content"] = reply.Text
@@ -168,9 +177,10 @@ func (s *OpenAI) chat(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// messageText は発言の本文(文字列か、type が text の部分)をつなぐ。
-func messageText(msgs []json.RawMessage) string {
+// messageContent は発言の本文(文字列か、type が text の部分)をつなぎ、画像(type が image_url の部分)を数える。
+func messageContent(msgs []json.RawMessage) (string, int) {
 	var b strings.Builder
+	images := 0
 	for _, raw := range msgs {
 		var m struct {
 			Content json.RawMessage `json:"content"`
@@ -184,12 +194,15 @@ func messageText(msgs []json.RawMessage) string {
 		var parts []struct{ Type, Text string }
 		json.Unmarshal(m.Content, &parts)
 		for _, p := range parts {
-			if p.Type == "text" {
+			switch p.Type {
+			case "text":
 				b.WriteString(p.Text + "\n")
+			case "image_url":
+				images++
 			}
 		}
 	}
-	return b.String()
+	return b.String(), images
 }
 
 func openAIError(w http.ResponseWriter, status int, msg string) {

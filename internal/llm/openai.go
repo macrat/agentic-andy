@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -75,7 +76,7 @@ func (c *openAIClient) Chat(ctx context.Context, req Request) (*Response, error)
 
 	res, err := c.client.Chat.Completions.New(ctx, params)
 	if err != nil {
-		return nil, err
+		return nil, explainOpenAI(err)
 	}
 	if len(res.Choices) == 0 {
 		return nil, fmt.Errorf("LLM の答えに choices がありません")
@@ -134,4 +135,14 @@ func openAIMessage(m Message) openai.ChatCompletionMessageParamUnion {
 		}
 		return openai.UserMessage(parts)
 	}
+}
+
+// explainOpenAI は、API の誤りに相手が返した説明を添える(SDK の誤りの文には状態のコードしかない)。
+// 説明はモデル名の誤りや利用枠の不足など、利用者が直すのに要るもの。
+func explainOpenAI(err error) error {
+	var apierr *openai.Error
+	if errors.As(err, &apierr) && apierr.Message != "" {
+		return fmt.Errorf("%w: %s", err, apierr.Message)
+	}
+	return err
 }

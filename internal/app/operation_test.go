@@ -270,7 +270,7 @@ func applyScenario(site, applySelector string, max int) string {
 		{"id": "login", "op": "browser.click", "args": {"selector": "#login"}},
 		{"id": "q", "op": "browser.type", "args": {"selector": "#q", "text": "Go エンジニア"}},
 		{"id": "area", "op": "browser.select", "args": {"selector": "#area", "value": "tokyo"}},
-		{"id": "find", "op": "browser.click", "args": {"selector": "#find"}},
+		{"id": "find", "op": "browser.press", "args": {"selector": "#q", "key": "Enter"}},
 		{"id": "links", "op": "browser.links", "args": {"selector": "#results a.item"}, "as": "urls"},
 		{"id": "tpl", "op": "artifact.read", "args": {"name": "template.txt"}, "as": "template"},
 		{"id": "init", "set": {"sent": "0", "applied": "[]"}},

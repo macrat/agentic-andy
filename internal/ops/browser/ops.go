@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/kb"
 
 	"github.com/macrat/agentic-andy/internal/engine"
 	"github.com/macrat/agentic-andy/internal/ops/core"
@@ -20,7 +22,7 @@ import (
 
 // Ops はブラウザの操作。
 func Ops() []*engine.Op {
-	return []*engine.Op{open, click, typeText, selectOption, text, texts, attr, links, wait, currentURL, back,
+	return []*engine.Op{open, click, press, typeText, selectOption, text, texts, attr, links, wait, currentURL, back,
 		download, screenshot, upload}
 }
 
@@ -167,6 +169,47 @@ var click = &engine.Op{
 			return nil, err
 		}
 		return nil, s.runSettled(ctx, chromedp.Click(sel), func() { c.Sent(origin, "クリック: "+string(sel)) })
+	},
+}
+
+// keys は browser.press で押せるキー。
+var keys = map[string]string{"Enter": kb.Enter, "Tab": kb.Tab, "Escape": kb.Escape, "Space": " ",
+	"ArrowUp": kb.ArrowUp, "ArrowDown": kb.ArrowDown, "Backspace": kb.Backspace}
+
+var press = &engine.Op{
+	OpSpec: &OpSpec{
+		Name:    "browser.press",
+		Summary: "要素でキーを押す。検索欄で Enter を押して送るときなどに使う。フォームの送信になることがあるので、送信として記録する",
+		Doc:     "key は Enter・Tab・Escape・Space・ArrowUp・ArrowDown・Backspace のどれか。",
+		Args:    []ArgSpec{selectorArg, {Name: "key", Type: TString, Required: true, Literal: true}},
+		Analyze: func(c *OpCheck) *Type {
+			if k, _ := c.LitString("key"); keys[k] == "" {
+				c.Errorf("key %q は押せません(Enter・Tab・Escape・Space・ArrowUp・ArrowDown・Backspace のどれか)", k)
+			}
+			sendToPage(c, c.Arg("selector"))
+			return nil
+		},
+	},
+	Sends: true,
+	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+		sel, err := selector(args)
+		if err != nil {
+			return nil, err
+		}
+		name, _ := engine.ArgString(args, "key")
+		key := keys[name]
+		if key == "" {
+			return nil, fmt.Errorf("key %q は押せません", name)
+		}
+		s, err := opened(c)
+		if err != nil {
+			return nil, err
+		}
+		origin, err := s.origin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return nil, s.runSettled(ctx, chromedp.SendKeys(sel, key), func() { c.Sent(origin, name+" キー: "+string(sel)) })
 	},
 }
 
@@ -449,7 +492,7 @@ var download = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "browser.download",
 		Summary: "要素をクリックしてファイルをダウンロードし、作業フォルダに保存したパスを返す",
-		Doc:     "path を省略すると downloads/ の下に、サイトが示したファイル名で保存する。",
+		Doc:     "path を省略すると downloads/ の下に、サイトが示したファイル名で保存する(同じ名前があれば「名前 (2).pdf」のように番号を付ける)。",
 		Args:    []ArgSpec{selectorArg, pathArg},
 		Analyze: func(c *OpCheck) *Type {
 			sendToPage(c, c.Arg("selector"))
@@ -500,7 +543,9 @@ var download = &engine.Op{
 		}
 		dest, _ := engine.ArgString(args, "path")
 		if dest == "" {
-			dest = "downloads/" + safeName(begin.SuggestedFilename)
+			if dest, err = freeName(c, "downloads/"+safeName(begin.SuggestedFilename)); err != nil {
+				return nil, err
+			}
 		}
 		return moveIntoWork(c, filepath.Join(s.downloads, begin.GUID), dest)
 	},
@@ -519,6 +564,26 @@ func safeName(name string) string {
 		return "download"
 	}
 	return name
+}
+
+// freeName は、作業フォルダにまだない名前を返す。同じ名前があれば、ブラウザと同じく「名前 (2).pdf」のように番号を付ける
+// (どのページの PDF も同じ名前で落ちてくるサイトで、前に落としたものを上書きしないため)。
+func freeName(c *engine.Call, name string) (string, error) {
+	root, err := core.OpenWork(c)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	ext := path.Ext(name)
+	base := strings.TrimSuffix(name, ext)
+	for n, try := 2, name; ; n++ {
+		if _, err := root.Stat(try); errors.Is(err, os.ErrNotExist) {
+			return try, nil
+		} else if err != nil {
+			return "", err
+		}
+		try = fmt.Sprintf("%s (%d)%s", base, n, ext)
+	}
 }
 
 func moveIntoWork(c *engine.Call, src, dest string) (any, error) {
