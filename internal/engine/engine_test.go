@@ -110,7 +110,7 @@ func TestResumeOnFixedVersion(t *testing.T) {
 	if out := m2.Run(context.Background()); out.Status != engine.Succeeded || out.Output != 12.0 {
 		t.Fatalf("%+v", out)
 	}
-	// 止まった手順がなくなったシナリオでは再開できない。
+	// 止まったステップがなくなったシナリオでは再開できない。
 	gone := parse(t, `{"steps": [{"id": "z", "set": {"n": "0"}}]}`)
 	j.Saved = failed
 	m3 := &engine.Machine{Scenario: gone, Ops: catalog(), State: j.Restore(t), Journal: j, Env: m.Env}
@@ -119,7 +119,7 @@ func TestResumeOnFixedVersion(t *testing.T) {
 	}
 }
 
-// AI が止まった手順を消したり置き換えたり、前に手順を足したりして直しても、最後に終えた手順のすぐ後から続ける。
+// AI が止まったステップを消したり置き換えたり、前にステップを足したりして直しても、最後に終えたステップのすぐ後から続ける。
 func TestRebaseOntoFixedVersion(t *testing.T) {
 	failing := `{"steps": [
 		{"id": "a", "set": {"log": "[\"a\"]"}},
@@ -134,7 +134,7 @@ func TestRebaseOntoFixedVersion(t *testing.T) {
 		name, fixed string
 		want        []any
 	}{
-		{"止まった手順と、それを囲む if を消す", `{"steps": [
+		{"止まったステップと、それを囲む if を消す", `{"steps": [
 			{"id": "a", "set": {"log": "[\"a\"]"}},
 			{"id": "l", "for": "x", "in": "[1, 2]", "do": [
 				{"id": "p", "set": {"log": "$log + [\"p\"]"}},
@@ -142,7 +142,7 @@ func TestRebaseOntoFixedVersion(t *testing.T) {
 			]},
 			{"id": "z", "set": {"log": "$log + [\"z\"]"}}
 		], "output": "$log"}`, []any{"a", "p1", "q", "p2", "q", "z"}},
-		{"止まった手順を別の手順に置き換える", `{"steps": [
+		{"止まったステップを別のステップに置き換える", `{"steps": [
 			{"id": "a", "set": {"log": "[\"a\"]"}},
 			{"id": "l", "for": "x", "in": "[1, 2]", "do": [
 				{"id": "p", "set": {"log": "$log + [\"p\"]"}},
@@ -168,7 +168,7 @@ func TestRebaseOntoFixedVersion(t *testing.T) {
 			}
 		})
 	}
-	// 終えた手順がどれも残っていなければ、どこから続けるかわからないので再開を断る。
+	// 終えたステップがどれも残っていなければ、どこから続けるかわからないので再開を断る。
 	prev := parse(t, failing)
 	m, j := newMachine(t, prev, catalog())
 	m.Run(context.Background())
@@ -188,22 +188,22 @@ func TestUncertainSendIsNotRepeated(t *testing.T) {
 		{"id": "t", "op": "store.set", "args": {"key": "k2", "value": 2}}
 	]}`)
 	m, j := newMachine(t, s, cat)
-	// 手順 s の送信中にアプリが落ちた状態を作る。
+	// ステップ s の送信中にアプリが落ちた状態を作る。
 	m.State.Pending = "s"
 	m.Run(context.Background())
 	svc := m.Env.Services.(*testutil.Services)
 	if _, ok, _ := svc.StoreGet("k"); ok {
-		t.Fatal("送信の途中で止まった手順をもう一度実行しました")
+		t.Fatal("送信の途中で止まったステップをもう一度実行しました")
 	}
 	if v, _, _ := svc.StoreGet("k2"); v != 2.0 {
-		t.Fatalf("次の手順が実行されていません: %v", v)
+		t.Fatalf("次のステップが実行されていません: %v", v)
 	}
 	if j.Events[0].Kind != "uncertain" {
 		t.Fatalf("%+v", j.Events)
 	}
 }
 
-// 送る操作が何も送らずに失敗したときは、再開するとその手順をやり直す。送ったあとで失敗したときはやり直さない。
+// 送る操作が何も送らずに失敗したときは、再開するとそのステップをやり直す。送ったあとで失敗したときはやり直さない。
 func TestFailedSendIsRetriedOnlyIfNothingWasSent(t *testing.T) {
 	for _, sentBeforeError := range []bool{false, true} {
 		calls := 0
@@ -226,10 +226,10 @@ func TestFailedSendIsRetriedOnlyIfNothingWasSent(t *testing.T) {
 		m2 := &engine.Machine{Scenario: s, Ops: catalog(flaky), State: j.Restore(t), Journal: j, Env: m.Env}
 		out := m2.Run(context.Background())
 		if sentBeforeError && (calls != 1 || out.Output != nil) {
-			t.Fatalf("送ったあとで失敗した手順をやり直しました: calls=%d %+v", calls, out)
+			t.Fatalf("送ったあとで失敗したステップをやり直しました: calls=%d %+v", calls, out)
 		}
 		if !sentBeforeError && (calls != 2 || out.Output != "ok") {
-			t.Fatalf("何も送らずに失敗した手順をやり直していません: calls=%d %+v", calls, out)
+			t.Fatalf("何も送らずに失敗したステップをやり直していません: calls=%d %+v", calls, out)
 		}
 	}
 }

@@ -89,7 +89,7 @@ test("失敗カードは原因と送ったものを示し、修正を頼める",
   await expect(card.getByText("修正を頼みました")).toBeVisible();
 });
 
-test("タスクのフローをその場で直すと、エラーを手順の位置に示し、直せば保存できる", async ({ page }) => {
+test("タスクのフローをその場で直すと、エラーをステップの位置に示し、直せば保存できる", async ({ page }) => {
   await open(page, {}, "#/tasks/t1");
   await expect(page.locator(".task-row.selected")).toContainText("応募の送信");
   await expect(page.locator(".flow-node[data-step=send].stopped")).toBeVisible();
@@ -108,7 +108,7 @@ test("タスクのフローをその場で直すと、エラーを手順の位�
   expect(JSON.parse(saved[3]).steps[0].args.url).toBe("https://example.com/");
 });
 
-test("入れ子の手順を折りたためる", async ({ page }) => {
+test("入れ子のステップを折りたためる", async ({ page }) => {
   await open(page, {}, "#/tasks/t1");
   await expect(page.locator(".flow-node[data-step=send]")).toBeVisible();
   await page.locator(".flow-node[data-step=check] .flow-toggle").first().click();
@@ -117,7 +117,7 @@ test("入れ子の手順を折りたためる", async ({ page }) => {
 
 test("実行の詳細から再開できる", async ({ page }) => {
   await open(page, {}, "#/runs/r1");
-  await expect(page.getByText("手順 send で止まりました: 要素がありません")).toBeVisible();
+  await expect(page.getByText("ステップ send で止まりました: 要素がありません")).toBeVisible();
   await page.getByRole("button", { name: "再開" }).click();
   expect(await calls(page)).toContainEqual(["ResumeRun", "r1"]);
 });

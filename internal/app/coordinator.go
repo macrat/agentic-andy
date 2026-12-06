@@ -228,7 +228,7 @@ func (a *App) agent(ctx context.Context, r role) (*agent.Agent, error) {
 	return &agent.Agent{Client: client, Model: model, System: system, Tools: a.tools(r), MaxTurns: 40}, nil
 }
 
-const coordinatorPrompt = `あなたは Agentic Andy のコーディネーターです。Agentic Andy は、シナリオ(JSON で書く手順)をスケジュールや監視フォルダで動かすエージェントです。
+const coordinatorPrompt = `あなたは Agentic Andy のコーディネーターです。Agentic Andy は、シナリオ(JSON で書くステップ)をスケジュールや監視フォルダで動かすエージェントです。
 利用者の依頼を聞いて、タスク(タイトル・説明文・シナリオ・起動のきっかけ)を作り、直し、実行の記録を調べ、失敗に対応します。
 
 - AI の登録と、読むもの・送るものが変わる変更は、利用者が承認するまで動かない。
@@ -244,9 +244,9 @@ const investigatorPrompt = `あなたは Agentic Andy の調査セッション�
 
 // fixRequest は、利用者が失敗カードで「修正」を選んだときにコーディネーターに伝えること。
 func fixRequest(run *store.Run) string {
-	return fmt.Sprintf("利用者が、タスク %s の実行 %s(手順 %s で失敗: %s)について「修正」を選びました。調査結果: %s\n"+
-		"update_task でシナリオを直してください。直したバージョンが有効になると、止まった手順から自動で続きます"+
-		"(止まった手順とそれを囲む手順の id は変えないこと)。読むもの・送るものが変わる直し方は、利用者の承認のあとで続きます。",
+	return fmt.Sprintf("利用者が、タスク %s の実行 %s(ステップ %s で失敗: %s)について「修正」を選びました。調査結果: %s\n"+
+		"update_task でシナリオを直してください。直したバージョンが有効になると、止まったステップから自動で続きます"+
+		"(止まったステップとそれを囲むステップの id は変えないこと)。読むもの・送るものが変わる直し方は、利用者の承認のあとで続きます。",
 		run.TaskID, run.ID, run.ErrorStep, run.Error, string(run.Investigation))
 }
 
@@ -256,7 +256,7 @@ func (a *App) reportOneShot(run *store.Run, out engine.Outcome) {
 	case engine.Succeeded:
 		a.coord.wake(fmt.Sprintf("単発実行 %s が終わりました。出力: %s", run.ID, truncate(string(run.Output), 20000)))
 	case engine.Failed:
-		a.coord.wake(fmt.Sprintf("単発実行 %s が手順 %s で失敗しました: %s", run.ID, out.Step, out.Error))
+		a.coord.wake(fmt.Sprintf("単発実行 %s がステップ %s で失敗しました: %s", run.ID, out.Step, out.Error))
 	case engine.Canceled:
 		a.coord.note(fmt.Sprintf("単発実行 %s は中止されました。", run.ID))
 	}

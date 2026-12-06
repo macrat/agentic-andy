@@ -194,7 +194,7 @@ func TestFailureInvestigationFixAndResume(t *testing.T) {
 	a, e := openApp(t)
 	e.llm.Push(fakeai.Reply{Text: "調べました"})
 	e.llm.Push(fakeai.Reply{Text: `{"cause": "式のエラー", "confidence": "高", "fix": "fail を消す"}`})
-	e.llm.Push(fakeai.Reply{Text: "手順 b の fail が原因です。fail を消せば直ります。直しますか?"})
+	e.llm.Push(fakeai.Reply{Text: "ステップ b の fail が原因です。fail を消せば直ります。直しますか?"})
 	steps := `[{"id": "a", "op": "store.set", "args": {"key": "a"}, "with": {"value": "1"}},
 		{"id": "b", "fail": "\"だめ\""},
 		{"id": "c", "op": "store.set", "args": {"key": "c"}, "with": {"value": "1"}}]`
@@ -244,7 +244,7 @@ func TestFailureInvestigationFixAndResume(t *testing.T) {
 		}
 	}
 	if n != 1 {
-		t.Fatalf("止まる前の手順をやり直している: %d 回", n)
+		t.Fatalf("止まる前のステップをやり直している: %d 回", n)
 	}
 }
 

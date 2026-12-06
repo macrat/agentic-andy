@@ -1,4 +1,4 @@
-// 実行の詳細。出力、手順ごとの記録、止まった位置と理由、すでに外へ送ったもの。
+// 実行の詳細。出力、ステップごとの記録、止まった位置と理由、すでに外へ送ったもの。
 import { api, useAction, useRun } from "./api";
 import { Flow } from "./Flow";
 import { Investigation, SentList, StatusIcon, statusLabel, timeText, triggerKind } from "./labels";
@@ -28,7 +28,7 @@ export function RunDetail({ id }: { id: string }) {
       <div class="muted">開始 {timeText(run.startedAt)}{run.endedAt && ` ・ 終了 ${timeText(run.endedAt)}`} ・ きっかけ {triggerKind(run.trigger)}</div>
       {error && <div class="error-text">{error}</div>}
       {stopped && run.errorStep && (
-        <div class="notice error"><i class="codicon codicon-debug-pause" /> 手順 {run.errorStep} で止まりました: {run.error}</div>
+        <div class="notice error"><i class="codicon codicon-debug-pause" /> ステップ {run.errorStep} で止まりました: {run.error}</div>
       )}
       {run.status === "waiting" && <div class="notice"><i class="codicon codicon-watch" /> {timeText(run.waitUntil)} に再開します。</div>}
       {run.investigation && <Investigation inv={run.investigation} />}
@@ -40,7 +40,7 @@ export function RunDetail({ id }: { id: string }) {
       {run.scenario && (
         <details><summary>シナリオ</summary><Flow scenario={run.scenario} marks={{ errors: {}, stopped: stopped ? run.errorStep : undefined, stoppedReason: run.error }} /></details>
       )}
-      <h3>手順ごとの記録</h3>
+      <h3>ステップごとの記録</h3>
       <table class="events">
         <tbody>
           {run.events.map((e) => (

@@ -1,7 +1,7 @@
 // Package scenario はシナリオの書式・型・静的チェックを扱う。
 //
 // シナリオは JSON で書く。式は jq で書き、変数は $名前 で参照する。
-// 手順(step)は次のどれか 1 つの形をとり、すべての手順に一意な id を付ける。
+// ステップ(step)は次のどれか 1 つの形をとり、すべてのステップに一意な id を付ける。
 //
 //	{"id": "a", "set": {"count": "$count + 1"}}
 //	{"id": "b", "if": "$count > 3", "then": [...], "else": [...]}
@@ -72,13 +72,13 @@ type Step struct {
 	Fail   *string `json:"fail,omitempty"`
 }
 
-// Limit は op の手順を実行できる回数の上限。同じタスクのすべての実行で数える。
+// Limit は op のステップを実行できる回数の上限。同じタスクのすべての実行で数える。
 type Limit struct {
 	Max int    `json:"max"`
 	Per string `json:"per"` // hour, day, week
 }
 
-// StepKind は手順の形。
+// StepKind はステップの形。
 type StepKind string
 
 const (
@@ -93,7 +93,7 @@ const (
 	KindFail   StepKind = "fail"
 )
 
-// Kind は手順の形を返す。形が 1 つに決まらなければ空文字列。
+// Kind はステップの形を返す。形が 1 つに決まらなければ空文字列。
 func (s *Step) Kind() StepKind {
 	var kinds []StepKind
 	if s.Set != nil {
@@ -129,7 +129,7 @@ func (s *Step) Kind() StepKind {
 	return kinds[0]
 }
 
-// Blocks は手順が持つ入れ子の手順の列を、名前つきで返す。
+// Blocks はステップが持つ入れ子のステップの列を、名前つきで返す。
 func (s *Step) Blocks() []Block {
 	switch s.Kind() {
 	case KindIf:
@@ -140,9 +140,9 @@ func (s *Step) Blocks() []Block {
 	return nil
 }
 
-// Block は手順の列。Ref で一意に指せる。
+// Block はステップの列。Ref で一意に指せる。
 type Block struct {
-	Owner string // 持ち主の手順の id。本体なら空、関数なら "fn:名前"
+	Owner string // 持ち主のステップの id。本体なら空、関数なら "fn:名前"
 	Name  string
 	Steps []*Step
 }
@@ -154,10 +154,10 @@ func (b Block) Ref() string {
 	return b.Owner + "/" + b.Name
 }
 
-// MainRef は本体の手順の列を指す。
+// MainRef は本体のステップの列を指す。
 const MainRef = "main"
 
-// FuncRef は関数の手順の列を指す。
+// FuncRef は関数のステップの列を指す。
 func FuncRef(name string) string { return "fn:" + name }
 
 // Parse は JSON をシナリオとして読む。知らないキーはエラーにする。
@@ -174,7 +174,7 @@ func Parse(data []byte) (*Scenario, error) {
 	return &s, nil
 }
 
-// Walk はすべての手順を、それを含む手順の列とともに深さ優先でたどる。
+// Walk はすべてのステップを、それを含むステップの列とともに深さ優先でたどる。
 func (s *Scenario) Walk(fn func(*Step, Block)) {
 	var walk func(Block)
 	walk = func(b Block) {
@@ -191,7 +191,7 @@ func (s *Scenario) Walk(fn func(*Step, Block)) {
 	}
 }
 
-// Blocks は、すべての手順の列を Ref で引ける形にする。
+// Blocks は、すべてのステップの列を Ref で引ける形にする。
 func (s *Scenario) Blocks() map[string]Block {
 	m := map[string]Block{MainRef: {Owner: MainRef, Steps: s.Steps}}
 	for name, f := range s.Functions {
@@ -207,7 +207,7 @@ func (s *Scenario) Blocks() map[string]Block {
 
 var identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// ValidIdent は変数名・関数名・手順の id に使える名前かを返す。
+// ValidIdent は変数名・関数名・ステップの id に使える名前かを返す。
 func ValidIdent(s string) bool { return identRe.MatchString(s) }
 
 // JSON はシナリオを整形した JSON にする。

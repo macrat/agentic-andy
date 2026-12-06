@@ -1,4 +1,4 @@
-// シナリオをフロー図で示し、その場で編集する。入れ子の手順(分岐・繰り返し)は折りたためる。
+// シナリオをフロー図で示し、その場で編集する。入れ子のステップ(分岐・繰り返し)は折りたためる。
 import { useState } from "preact/hooks";
 import { errorText, type Scenario, type Step } from "./api";
 import { perLabel } from "./labels";
@@ -13,7 +13,7 @@ type Props = {
 };
 
 const blockKeys = ["then", "else", "do"] as const;
-const blockLabel: Record<string, string> = { then: "当てはまるとき", else: "当てはまらないとき", do: "繰り返す手順" };
+const blockLabel: Record<string, string> = { then: "当てはまるとき", else: "当てはまらないとき", do: "繰り返すステップ" };
 
 export function kindOf(s: Step): string {
   if (s.set) return "set";
@@ -115,8 +115,8 @@ function Block({ steps = [], path, scenario, marks, edit }: BlockProps) {
         <Node key={st.id + i} step={st} index={i} steps={steps} path={path} scenario={scenario} marks={marks} edit={edit} />
       ))}
       {edit && (
-        <button class="flow-add" title="手順を足す" onClick={append}>
-          <i class="codicon codicon-add" />{steps.length === 0 ? " 手順を足す" : ""}
+        <button class="flow-add" title="ステップを足す" onClick={append}>
+          <i class="codicon codicon-add" />{steps.length === 0 ? " ステップを足す" : ""}
         </button>
       )}
     </div>
@@ -174,7 +174,7 @@ function Node({ step, index, steps, path, scenario, marks, edit }: NodeProps) {
   );
 }
 
-// StepEditor は 1 つの手順の中身(入れ子の手順を除く)を JSON で直す。
+// StepEditor は 1 つのステップの中身(入れ子のステップを除く)を JSON で直す。
 function StepEditor({ step, onSave, onCancel }: { step: Step; onSave: (s: Step) => void; onCancel: () => void }) {
   const own = { ...step };
   blockKeys.forEach((k) => delete own[k]);
@@ -183,7 +183,7 @@ function StepEditor({ step, onSave, onCancel }: { step: Step; onSave: (s: Step) 
   const save = () => {
     try {
       const v = JSON.parse(text) as Step;
-      if (typeof v !== "object" || !v || Array.isArray(v)) throw new Error("手順はオブジェクトで書いてください");
+      if (typeof v !== "object" || !v || Array.isArray(v)) throw new Error("ステップはオブジェクトで書いてください");
       const next: Step = { ...v };
       blockKeys.forEach((k) => { if (step[k] !== undefined && next[k] === undefined) next[k] = step[k]; });
       onSave(next);
@@ -205,7 +205,7 @@ function StepEditor({ step, onSave, onCancel }: { step: Step; onSave: (s: Step) 
   );
 }
 
-// errorMarks は静的チェックのエラーを手順ごとにまとめる。
+// errorMarks は静的チェックのエラーをステップごとにまとめる。
 export function errorMarks(problems?: { step?: string; message: string }[]): { byStep: Record<string, string[]>; general: string[] } {
   const byStep: Record<string, string[]> = {};
   const general: string[] = [];

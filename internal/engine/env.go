@@ -145,16 +145,16 @@ type Call struct {
 }
 
 // Sent は外へ送ったものを記録する。実行の詳細と失敗カードの「すでに外へ送ったもの」になる。
-// 送ったあとで失敗した手順は、再開しても二重に送らない。
+// 送ったあとで失敗したステップは、再開しても二重に送らない。
 func (c *Call) Sent(dest, what string) {
-	// LLM のツールのシナリオで送ったものは、それを呼んだ手順が送ったものでもある。
+	// LLM のツールのシナリオで送ったものは、それを呼んだステップが送ったものでもある。
 	for p := c; p != nil; p = p.machine.parent {
 		p.sent = true
 	}
 	c.machine.log(Event{Step: c.Step, Kind: EventSent, Message: what, Data: map[string]string{"dest": dest}})
 }
 
-// Log は手順の記録を残す。
+// Log はステップの記録を残す。
 func (c *Call) Log(msg string, data any) {
 	c.machine.log(Event{Step: c.Step, Kind: EventLog, Message: msg, Data: data})
 }
@@ -163,7 +163,7 @@ func (c *Call) Log(msg string, data any) {
 func (c *Call) Ops() Catalog { return c.machine.Ops }
 
 // RunScenario は、この実行の環境で別のシナリオを最後まで実行する(LLM のツールで使う)。
-// 記録はこの手順の記録として残す。状態は保存しないので、待つ手順はこの呼び出しの中で待ってから続ける。
+// 記録はこのステップの記録として残す。状態は保存しないので、待つステップはこの呼び出しの中で待ってから続ける。
 func (c *Call) RunScenario(ctx context.Context, s *scenario.Scenario, ops Catalog) Outcome {
 	sub := &Machine{Scenario: s, Ops: ops, State: NewState(s, nil), Env: c.Env, parent: c,
 		Journal: &subJournal{parent: c.machine.Journal, prefix: c.Step + ">"}}

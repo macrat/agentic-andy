@@ -90,7 +90,7 @@ func TestCheckAndRun(t *testing.T) {
 		t.Fatal(r)
 	}
 	failing := write(t, "f.json", `{"steps": [{"id": "a", "fail": "\"x\""}]}`)
-	if r := andy(t, dir, "", "run", failing); r.code != 1 || !strings.Contains(r.err, "手順 a") {
+	if r := andy(t, dir, "", "run", failing); r.code != 1 || !strings.Contains(r.err, "ステップ a") {
 		t.Fatal(r)
 	}
 	if r := andy(t, dir, "", "nope"); r.code != 2 {

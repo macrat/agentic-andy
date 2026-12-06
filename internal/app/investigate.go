@@ -51,7 +51,7 @@ func (a *App) investigateWithAI(ctx context.Context, run *store.Run, res *Invest
 	if err != nil {
 		return err
 	}
-	prompt := fmt.Sprintf("タスク %s の実行 %s が、手順 %s で失敗しました。\nエラー: %s\nget_run_log と get_task で調べてください。",
+	prompt := fmt.Sprintf("タスク %s の実行 %s が、ステップ %s で失敗しました。\nエラー: %s\nget_run_log と get_task で調べてください。",
 		run.TaskID, run.ID, run.ErrorStep, run.Error)
 	_, answer, err := ag.RunStructured(ctx, []llm.Message{{Role: "user", Text: prompt}}, investigationSchema)
 	if err != nil {
@@ -67,7 +67,7 @@ func (a *App) reportFailure(run *store.Run) {
 	_ = json.Unmarshal(run.Investigation, &res)
 	title := a.taskTitle(run.TaskID)
 	a.coord.enqueue(turn{
-		text: fmt.Sprintf("[お知らせ] タスク「%s」(%s)の実行 %s が手順 %s で失敗しました。\n%s\n"+
+		text: fmt.Sprintf("[お知らせ] タスク「%s」(%s)の実行 %s がステップ %s で失敗しました。\n%s\n"+
 			"利用者に、何が起きたかと直し方の案を短く伝え、直すかを聞いてください。あなたの答えのすぐあとに、"+
 			"「修正」「スキップ」「タスクを無効化」のボタンがある失敗カードが出ます。",
 			title, run.TaskID, run.ID, run.ErrorStep, findings(res)),

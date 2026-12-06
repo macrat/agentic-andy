@@ -62,7 +62,7 @@ type Report struct {
 	Output  *Type       `json:"output"`
 }
 
-// Problem はエラー。Step はエラーのある手順の id(シナリオ全体のエラーなら空)。
+// Problem はエラー。Step はエラーのあるステップの id(シナリオ全体のエラーなら空)。
 type Problem struct {
 	Step    string `json:"step,omitempty"`
 	Message string `json:"message"`
@@ -72,7 +72,7 @@ func (p Problem) Error() string {
 	if p.Step == "" {
 		return p.Message
 	}
-	return fmt.Sprintf("手順 %s: %s", p.Step, p.Message)
+	return fmt.Sprintf("ステップ %s: %s", p.Step, p.Message)
 }
 
 // Read はどこからどんなデータを読むか。
@@ -328,23 +328,23 @@ func (c *checker) structure() {
 	}
 	s.Walk(func(st *Step, b Block) {
 		if st == nil {
-			c.errorf("", "%s に空の手順があります", b.Ref())
+			c.errorf("", "%s に空のステップがあります", b.Ref())
 			return
 		}
 		if !ValidIdent(st.ID) {
-			c.errorf(st.ID, "手順の id %q は使えません(英数字と _ だけで、必ず付けます)", st.ID)
+			c.errorf(st.ID, "ステップの id %q は使えません(英数字と _ だけで、必ず付けます)", st.ID)
 		} else if ids[st.ID] {
-			c.errorf(st.ID, "手順の id %s が重複しています", st.ID)
+			c.errorf(st.ID, "ステップの id %s が重複しています", st.ID)
 		}
 		ids[st.ID] = true
 		kind := st.Kind()
 		if kind == "" {
-			c.errorf(st.ID, "手順は set・if・for・while・break・call・op・return・fail のどれか 1 つだけを書きます")
+			c.errorf(st.ID, "ステップは set・if・for・while・break・call・op・return・fail のどれか 1 つだけを書きます")
 			return
 		}
 		bad := func(field string, present bool) {
 			if present {
-				c.errorf(st.ID, "%s の手順に %s は書けません", kind, field)
+				c.errorf(st.ID, "%s のステップに %s は書けません", kind, field)
 			}
 		}
 		bad("then/else", kind != KindIf && (st.Then != nil || st.Else != nil))

@@ -423,7 +423,7 @@ func TestOperationWaitForApproval(t *testing.T) {
 	})
 }
 
-// よくある失敗が、どの手順で何が起きたかわかる形で止まり、失敗カードになる。
+// よくある失敗が、どのステップで何が起きたかわかる形で止まり、失敗カードになる。
 func TestOperationFailures(t *testing.T) {
 	o := openOperation(t)
 	site := newOffice(t)
@@ -479,7 +479,7 @@ func TestOperationFailures(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			run, _ := o.run(t, c.name, c.scenario, store.RunFailed)
 			if run.ErrorStep != c.step || !strings.Contains(run.Error, c.err) {
-				t.Fatalf("止まった手順 %q、エラー %q(期待は手順 %s で %q を含む)\n%s", run.ErrorStep, run.Error, c.step, c.err, o.log(run.ID))
+				t.Fatalf("止まったステップ %q、エラー %q(期待はステップ %s で %q を含む)\n%s", run.ErrorStep, run.Error, c.step, c.err, o.log(run.ID))
 			}
 			waitFor(t, "失敗カードが出ない", func() bool {
 				msgs, _ := o.a.db.Chat(0, 1000)

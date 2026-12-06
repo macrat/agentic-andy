@@ -69,7 +69,7 @@ func DescribeReport(r *scenario.Report, triggers []Trigger) string {
 	if len(r.Limits) > 0 {
 		b.WriteString("送信の上限:\n")
 		for _, l := range r.Limits {
-			fmt.Fprintf(&b, "  - 手順 %s(%s): %s に %d 回まで\n", l.Step, l.Op, scenario.LimitLabels[l.Per], l.Max)
+			fmt.Fprintf(&b, "  - ステップ %s(%s): %s に %d 回まで\n", l.Step, l.Op, scenario.LimitLabels[l.Per], l.Max)
 		}
 	}
 	if len(triggers) > 0 {

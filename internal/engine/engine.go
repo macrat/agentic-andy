@@ -1,7 +1,7 @@
 // Package engine はシナリオを実行する。
 //
-// 実行の状態(State)は手順の区切りごとに保存し、止まった所から再開できる。
-// 手順の位置は手順の id で持ち、直したシナリオに切り替えるときは State.Rebase で同じ所に移す。
+// 実行の状態(State)はステップの区切りごとに保存し、止まった所から再開できる。
+// ステップの位置はステップの id で持ち、直したシナリオに切り替えるときは State.Rebase で同じ所に移す。
 package engine
 
 import (
@@ -18,7 +18,7 @@ import (
 // State は再開に必要な実行の状態。JSON で保存する。
 type State struct {
 	Frames []*Frame `json:"frames"`
-	// Pending は、送信している途中の手順の id。送信の途中で止まったか、送ったあとで失敗すると残り、
+	// Pending は、送信している途中のステップの id。送信の途中で止まったか、送ったあとで失敗すると残り、
 	// 再開したときは送信済みとみなして先へ進む(二重に送らないため)。
 	Pending string `json:"pending,omitempty"`
 }
@@ -30,7 +30,7 @@ type Frame struct {
 	Cursors []*Cursor      `json:"cursors"`
 }
 
-// Cursor は手順の列の中の位置。Next は次に実行する手順の id で、空なら列の終わり。
+// Cursor はステップの列の中の位置。Next は次に実行するステップの id で、空なら列の終わり。
 type Cursor struct {
 	Block string `json:"block"`
 	Next  string `json:"next"`
@@ -52,7 +52,7 @@ func NewState(s *scenario.Scenario, vars map[string]any) *State {
 	return &State{Frames: []*Frame{{Vars: v, Cursors: []*Cursor{{Block: scenario.MainRef, Next: firstID(s.Steps)}}}}}
 }
 
-// Position は次に実行する手順の id。終わっていれば空。
+// Position は次に実行するステップの id。終わっていれば空。
 func (st *State) Position() string {
 	if len(st.Frames) == 0 {
 		return ""
@@ -64,10 +64,10 @@ func (st *State) Position() string {
 	return fr.Cursors[len(fr.Cursors)-1].Next
 }
 
-// Rebase は止まった位置を、直したシナリオ next の同じ所に移す。止まった手順が消えたり置き換わったりしていても、
-// その列で最後に終えた手順のすぐ後から続ける。列ごと消えた所は、終えたものとして抜ける。
-// 終えた手順がどれも残っていない列は、移さない(Run が再開を断る)。
-// 送信の途中で止まった手順が残っていれば、その手順に置いたままにする(Run が送信済みとみなして先へ進む)。
+// Rebase は止まった位置を、直したシナリオ next の同じ所に移す。止まったステップが消えたり置き換わったりしていても、
+// その列で最後に終えたステップのすぐ後から続ける。列ごと消えた所は、終えたものとして抜ける。
+// 終えたステップがどれも残っていない列は、移さない(Run が再開を断る)。
+// 送信の途中で止まったステップが残っていれば、そのステップに置いたままにする(Run が送信済みとみなして先へ進む)。
 func (st *State) Rebase(prev, next *scenario.Scenario) {
 	before, after := prev.Blocks(), next.Blocks()
 	for _, fr := range st.Frames {
@@ -85,7 +85,7 @@ func (st *State) Rebase(prev, next *scenario.Scenario) {
 	}
 }
 
-// resumeAt は、列 prev で next の前まで終えたとき、直した列 steps で次に実行する手順の id。
+// resumeAt は、列 prev で next の前まで終えたとき、直した列 steps で次に実行するステップの id。
 func resumeAt(prev, steps []*scenario.Step, next string) string {
 	end := len(prev)
 	if next != "" {
@@ -99,7 +99,7 @@ func resumeAt(prev, steps []*scenario.Step, next string) string {
 		}
 	}
 	if end > 0 {
-		// 終えた手順がどれも残っていなければ、どこまで終えたかがわからない。そのまま返して再開を断る。
+		// 終えたステップがどれも残っていなければ、どこまで終えたかがわからない。そのまま返して再開を断る。
 		return next
 	}
 	return firstID(steps)
@@ -130,22 +130,22 @@ const (
 type Outcome struct {
 	Status    Status
 	Output    any
-	Step      string // 失敗した手順の id
+	Step      string // 失敗したステップの id
 	Error     string
 	WaitUntil time.Time
 }
 
 // Journal は実行の記録の書き込み先。
 type Journal interface {
-	// Save は手順を実行する前の状態を保存する。
+	// Save はステップを実行する前の状態を保存する。
 	Save(st *State) error
-	// Log は手順ごとの記録を残す。
+	// Log はステップごとの記録を残す。
 	Log(e Event) error
-	// CountSince は、同じタスクで手順 step の操作を since 以降に実行した回数を返す。
+	// CountSince は、同じタスクでステップ step の操作を since 以降に実行した回数を返す。
 	CountSince(step string, since time.Time) (int, error)
 }
 
-// Event は手順ごとの記録。
+// Event はステップごとの記録。
 type Event struct {
 	Step    string    `json:"step,omitempty"`
 	Kind    EventKind `json:"kind"`
@@ -173,7 +173,7 @@ type Machine struct {
 	Journal  Journal
 	Env      *Env
 
-	// parent は、このシナリオを LLM のツールとして実行している手順の呼び出し。
+	// parent は、このシナリオを LLM のツールとして実行しているステップの呼び出し。
 	parent *Call
 
 	index  map[string]loc
@@ -193,13 +193,13 @@ type ErrWait struct{ Until time.Time }
 
 func (e *ErrWait) Error() string { return "待機: " + e.Until.Format(time.RFC3339) }
 
-// StepError は手順で起きたエラー。
+// StepError はステップで起きたエラー。
 type StepError struct {
 	Step string
 	Err  error
 }
 
-func (e *StepError) Error() string { return fmt.Sprintf("手順 %s: %v", e.Step, e.Err) }
+func (e *StepError) Error() string { return fmt.Sprintf("ステップ %s: %v", e.Step, e.Err) }
 func (e *StepError) Unwrap() error { return e.Err }
 
 func (m *Machine) prepare() error {
@@ -229,7 +229,7 @@ func (m *Machine) prepare() error {
 			if c.Next != "" {
 				l, ok := m.index[c.Next]
 				if !ok || l.block != c.Block {
-					return fmt.Errorf("止まった位置の手順 %s が、シナリオの同じ場所にありません", c.Next)
+					return fmt.Errorf("止まった位置のステップ %s が、シナリオの同じ場所にありません", c.Next)
 				}
 			}
 			if c.Loop != nil {
@@ -271,8 +271,8 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 		return Outcome{Status: Failed, Step: m.State.Position(), Error: err.Error()}
 	}
 	if p := m.State.Pending; p != "" {
-		// 送信の途中で止まった手順は、二重に送らないように送信済みとみなして先へ進む。
-		m.log(Event{Step: p, Kind: EventUncertain, Message: "送信の途中で止まったため、送信済みとみなして次の手順から続けます"})
+		// 送信の途中で止まったステップは、二重に送らないように送信済みとみなして先へ進む。
+		m.log(Event{Step: p, Kind: EventUncertain, Message: "送信の途中で止まったため、送信済みとみなして次のステップから続けます"})
 		m.State.Pending = ""
 		if l, ok := m.index[p]; ok {
 			fr := m.top()
@@ -461,7 +461,7 @@ func (m *Machine) step(ctx context.Context) (bool, any, error) {
 		v, err := m.op(ctx, fr, s)
 		var wait *ErrWait
 		if errors.As(err, &wait) {
-			// 待ち終わったら次の手順から続ける。
+			// 待ち終わったら次のステップから続ける。
 			cur.Next = next
 			m.log(Event{Step: s.ID, Kind: EventWait, Message: "再開の予定: " + wait.Until.Format(time.RFC3339)})
 			return false, nil, err
@@ -479,7 +479,7 @@ func (m *Machine) step(ctx context.Context) (bool, any, error) {
 
 const maxCallDepth = 200
 
-// endOfBlock は手順の列の終わりに来たときの処理。繰り返しなら次の回へ進む。
+// endOfBlock はステップの列の終わりに来たときの処理。繰り返しなら次の回へ進む。
 func (m *Machine) endOfBlock(ctx context.Context, fr *Frame, cur *Cursor) error {
 	if lp := cur.Loop; lp != nil {
 		s := m.index[lp.Step].step
@@ -566,7 +566,7 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 	v, err := op.Run(ctx, x, args)
 	m.State.Pending = ""
 	if op.Sends && err != nil && !x.sent && ctx.Err() == nil {
-		// 何も送らずに失敗したので、再開したらこの手順をやり直す。
+		// 何も送らずに失敗したので、再開したらこのステップをやり直す。
 		if serr := m.Journal.Save(m.State); serr != nil {
 			return nil, serr
 		}

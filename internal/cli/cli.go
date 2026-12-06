@@ -197,7 +197,7 @@ func (c *cmdCtx) run(args []string) error {
 		return err
 	}
 	if r.Status != store.RunSucceeded {
-		return fmt.Errorf("実行が止まりました(手順 %s): %s(実行 ID %s)", r.ErrorStep, r.Error, r.ID)
+		return fmt.Errorf("実行が止まりました(ステップ %s): %s(実行 ID %s)", r.ErrorStep, r.Error, r.ID)
 	}
 	fmt.Fprintln(c.io.Out, string(r.Output))
 	return nil

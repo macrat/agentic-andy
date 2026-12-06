@@ -172,7 +172,7 @@ function FailureCard({ runId, text }: { runId: string; text: string }) {
   return (
     <div class={`card failure${open ? "" : " done"}`}>
       <div class="card-title"><i class="codicon codicon-error" /> {text}</div>
-      <div><a onClick={() => navigate(`/runs/${run.id}`)}>手順 {run.errorStep}</a> で止まりました: {run.error}</div>
+      <div><a onClick={() => navigate(`/runs/${run.id}`)}>ステップ {run.errorStep}</a> で止まりました: {run.error}</div>
       {inv && <Investigation inv={inv} />}
       {!inv && open && <div class="muted"><i class="codicon codicon-loading codicon-modifier-spin" /> 原因を調べています…</div>}
       <div>

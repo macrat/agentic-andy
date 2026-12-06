@@ -426,7 +426,7 @@ func TestOperationFailureFixAndResume(t *testing.T) {
 	site := o.portal.URL
 	o.a.SetSecret(site, "password", "s3cret")
 	o.a.db.ArtifactSave("template.txt", []byte("応募文のテンプレート"), "")
-	// 1 件目は送れるが、2 件目の前に送る手順のセレクタが壊れているシナリオにするため、
+	// 1 件目は送れるが、2 件目の前に送るステップのセレクタが壊れているシナリオにするため、
 	// 案件 1 の応募を送ったあとに #apply を探す送り方を、2 件目から #apply-now に変えたものにする。
 	broken := strings.Replace(applyScenario(site, "#apply", 2),
 		`{"id": "send", "op": "browser.click", "args": {"selector": "#apply"}, "limit": {"max": 10, "per": "day"}},`,
@@ -435,8 +435,8 @@ func TestOperationFailureFixAndResume(t *testing.T) {
 
 	// 調査セッションとコーディネーターの答え(調べた結果と、利用者への問いかけ)。
 	o.llm.Push(fakeai.Reply{Text: "記録を読みました"})
-	o.llm.Push(fakeai.Reply{Text: `{"cause": "応募後の確認ボタン #done-ok がページにない", "confidence": "高", "fix": "手順 next を消す"}`})
-	o.llm.Push(fakeai.Reply{Text: "応募のあとに押すボタンがページにありません。その手順を消せば続けられます。直しますか?"})
+	o.llm.Push(fakeai.Reply{Text: `{"cause": "応募後の確認ボタン #done-ok がページにない", "confidence": "高", "fix": "ステップ next を消す"}`})
+	o.llm.Push(fakeai.Reply{Text: "応募のあとに押すボタンがページにありません。そのステップを消せば続けられます。直しますか?"})
 
 	res, err := o.a.SaveTask(AuthorHuman, "", TaskSpec{Title: "案件への応募", Scenario: json.RawMessage(broken), Triggers: []Trigger{}})
 	if err != nil {

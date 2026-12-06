@@ -128,7 +128,7 @@ func (a *App) tools(r role) []*agent.Tool {
 				runs, err := a.db.Runs(in.TaskID, in.Limit)
 				return agent.JSON(runs), err
 			}),
-		agent.NewTool("get_run_log", "実行のログ。run_id の実行の状態・エラー・手順ごとの記録を返す。",
+		agent.NewTool("get_run_log", "実行のログ。run_id の実行の状態・エラー・ステップごとの記録を返す。",
 			func(ctx context.Context, in RunIDArgs) (string, error) {
 				v, err := a.RunView(in.RunID)
 				return agent.JSON(v), err

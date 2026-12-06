@@ -284,7 +284,7 @@ func (s *session) takeDialogs() []string {
 const navigationGrace = 300 * time.Millisecond
 
 // runSettled は操作をして done を呼び、それでページの読み込みが始まったら、読み込みが終わるまで待つ。
-// フォームの送信やリンクのクリックのあと、次の手順が前のページを読まないようにする。
+// フォームの送信やリンクのクリックのあと、次のステップが前のページを読まないようにする。
 func (s *session) runSettled(ctx context.Context, step chromedp.Action[chromedp.Void], done func()) error {
 	lctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()

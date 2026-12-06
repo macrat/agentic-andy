@@ -40,7 +40,7 @@ const (
 	RunCanceled  = string(engine.Canceled)
 )
 
-// Event は実行の手順ごとの記録。
+// Event は実行のステップごとの記録。
 type Event struct {
 	Seq     int             `json:"seq"`
 	At      time.Time       `json:"at"`
@@ -223,7 +223,7 @@ func (d *DB) Events(runID string, after int) ([]Event, error) {
 	return out, rows.Err()
 }
 
-// CountOps は、手順 step の操作を since 以降に実行した回数。taskID があればそのタスクのすべての実行で、なければ runID の実行の中で数える。
+// CountOps は、ステップ step の操作を since 以降に実行した回数。taskID があればそのタスクのすべての実行で、なければ runID の実行の中で数える。
 func (d *DB) CountOps(taskID, runID, step string, since time.Time) (int, error) {
 	q, key := `SELECT COUNT(*) FROM run_events WHERE task_id = ? AND step = ? AND kind = ? AND at >= ?`, taskID
 	if taskID == "" {

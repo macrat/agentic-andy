@@ -244,7 +244,7 @@ func runSub(ctx context.Context, c *engine.Call, ops engine.Catalog, allow []str
 	}
 	out := c.RunScenario(ctx, sub, ops)
 	if out.Status != engine.Succeeded {
-		return "", fmt.Errorf("シナリオが止まりました(手順 %s): %s", out.Step, out.Error)
+		return "", fmt.Errorf("シナリオが止まりました(ステップ %s): %s", out.Step, out.Error)
 	}
 	return agent.JSON(out.Output), nil
 }
