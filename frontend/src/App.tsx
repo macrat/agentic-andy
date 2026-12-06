@@ -10,6 +10,7 @@ import { navigate, useRoute } from "./route";
 export function App() {
   const [state, , reload] = useLive(() => api.state(), ["settings", "thinking"]);
   const [chats] = useLive(() => api.chat(0), ["chat"]);
+  const [alerts] = useLive(() => api.alerts(), ["alerts"]);
   const route = useRoute();
   const [sideChat, setSideChat] = useState(false);
   const [seen, setSeen] = useState(0);
@@ -21,6 +22,13 @@ export function App() {
   const showTasks = area === "tasks" || area === "runs";
   return (
     <div class="app">
+      {!!alerts?.length && (
+        <div class="alerts notice error" role="alert">
+          <i class="codicon codicon-error" />
+          <div class="alerts-body">{alerts.map((t) => <p key={t}>{t}</p>)}</div>
+          <button title="閉じる" onClick={() => api.dismissAlerts()}><i class="codicon codicon-close" /></button>
+        </div>
+      )}
       <nav class="activity">
         <button class={area === "chat" ? "active" : ""} title="チャット" onClick={() => navigate("/chat")}>
           <i class="codicon codicon-comment-discussion" />{unread > 0 && area !== "chat" && <span class="dot" />}

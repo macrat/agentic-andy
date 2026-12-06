@@ -14,6 +14,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 
 	"github.com/macrat/agentic-andy/frontend"
 	"github.com/macrat/agentic-andy/internal/app"
@@ -60,6 +61,12 @@ func Run(a *app.App, lg *slog.Logger) error {
 		}
 	})
 
+	alerts := &alerter{ns: notifications.New(), show: show, lg: lg}
+	wa.RegisterService(application.NewService(alerts))
+	wa.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+		go alerts.ready(a.Alerts)
+	})
+
 	// macOS では Dock のアイコンを押すと、閉じたウィンドウをまた出す。
 	wa.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) { show() })
 
@@ -93,8 +100,13 @@ func Run(a *app.App, lg *slog.Logger) error {
 	}
 	syncPaused()
 	unsub := a.Subscribe(func(topic string, data any) {
-		if topic == app.TopicSettings {
+		switch topic {
+		case app.TopicSettings:
 			syncPaused()
+		case app.TopicAlerts:
+			if text, ok := data.(string); ok {
+				go alerts.alert(text)
+			}
 		}
 		wa.Event.Emit("andy", map[string]any{"topic": topic, "data": data})
 	})

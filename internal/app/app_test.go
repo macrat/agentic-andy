@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -705,5 +706,53 @@ func TestWaitingRunThatCannotContinueFails(t *testing.T) {
 	waitFor(t, "失敗カードが出ない", func() bool { ok, _ := a.db.HasCard(store.CardFailure, run.ID); return ok })
 	if r, _ := a.db.Run(run.ID); r.Status != store.RunFailed || r.Error != "待機していた実行を再開できません: x" {
 		t.Fatalf("実行: %s %s", r.Status, r.Error)
+	}
+}
+
+// andy.db に書けない・読めないときは、チャットに出せないので、andy.db を通さずに知らせる。
+// 同じ知らせは、利用者が閉じるまで重ねない。
+func TestAlertWhenAndyDBFails(t *testing.T) {
+	a, _ := openApp(t)
+	var mu sync.Mutex
+	var published []string
+	a.Subscribe(func(topic string, data any) {
+		if text, ok := data.(string); ok && topic == TopicAlerts {
+			mu.Lock()
+			published = append(published, text)
+			mu.Unlock()
+		}
+	})
+	_ = a.db.Close()
+
+	a.tick(time.Now(), time.Now(), nil, nil)
+	a.tick(time.Now(), time.Now(), nil, nil)
+	a.notify("タスク「日報」を起動できませんでした: ブラウザがありません")
+	alerts := a.Alerts()
+	count := func(alerts []string, prefix string) int {
+		n := 0
+		for _, s := range alerts {
+			if strings.HasPrefix(s, prefix) {
+				n++
+			}
+		}
+		return n
+	}
+	if count(alerts, "スケジュールと監視フォルダのタスクを読めません: ") != 1 ||
+		count(alerts, "タスク「日報」を起動できませんでした: ブラウザがありません(チャットに出せません): ") != 1 {
+		t.Fatalf("知らせ: %q", alerts)
+	}
+	mu.Lock()
+	if !slices.Equal(published, alerts) {
+		t.Errorf("画面に伝えた知らせ: %q", published)
+	}
+	mu.Unlock()
+
+	a.DismissAlerts()
+	if got := a.Alerts(); len(got) != 0 {
+		t.Fatalf("閉じたあとの知らせ: %q", got)
+	}
+	a.tick(time.Now(), time.Now(), nil, nil)
+	if got := a.Alerts(); count(got, "スケジュールと監視フォルダのタスクを読めません: ") != 1 {
+		t.Errorf("閉じたあとに同じトラブルが起きたら、また知らせる: %q", got)
 	}
 }

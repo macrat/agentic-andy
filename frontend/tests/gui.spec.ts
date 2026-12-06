@@ -162,3 +162,16 @@ test("実行中に増えた記録は、増えた分だけ読んで足す", async
   await expect(page.getByText("三つ目")).toBeVisible();
   expect((await calls(page)).length).toBe(0);
 });
+
+test("チャットに出せなかった知らせは、どの画面でも上端に出て、閉じられる", async ({ page }) => {
+  await open(page, {}, "#/settings");
+  await page.evaluate(() => {
+    const m = (window as any).__mock; // eslint-disable-line @typescript-eslint/no-explicit-any
+    m.alerts.push("タスク「応募の送信」の実行 r1 の結果を保存できません: disk full");
+    (window as any).__andyEmit("alerts", m.alerts[0]); // eslint-disable-line @typescript-eslint/no-explicit-any
+  });
+  const banner = page.getByRole("alert");
+  await expect(banner).toContainText("結果を保存できません: disk full");
+  await banner.getByTitle("閉じる").click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});

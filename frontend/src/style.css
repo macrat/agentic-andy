@@ -84,6 +84,10 @@ label.check, label.switch { display: inline-flex; gap: 6px; align-items: center;
 .desc-input:hover { border-color: var(--border-strong); }
 .notice { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 10px 0; padding: 8px 12px; border-radius: 4px; background: rgba(55, 148, 255, 0.12); border: 1px solid rgba(55, 148, 255, 0.4); }
 .notice.warn { background: rgba(204, 167, 0, 0.12); border-color: rgba(204, 167, 0, 0.4); }
+.alerts { position: fixed; top: 8px; left: 56px; right: 8px; z-index: 20; margin: 0; align-items: flex-start; flex-wrap: nowrap; }
+.alerts-body { flex: 1; min-width: 0; white-space: pre-wrap; }
+.alerts-body p { margin: 0 0 4px; }
+.alerts.notice.error { background: linear-gradient(rgba(241, 76, 76, 0.12), rgba(241, 76, 76, 0.12)) var(--bg); }
 .notice.error { background: rgba(241, 76, 76, 0.12); border-color: rgba(241, 76, 76, 0.4); }
 .confirm { display: inline-flex; gap: 6px; align-items: center; }
 .triggers .row { margin-bottom: 4px; }

@@ -118,7 +118,7 @@ func (c *coordinator) loop(ctx context.Context) {
 		}
 		if err := c.run(ctx, t); err != nil && ctx.Err() == nil {
 			c.a.log.Error("コーディネーターが答えられません", "err", err)
-			_ = c.a.post("答えられませんでした: " + err.Error())
+			c.a.notify("答えられませんでした: " + err.Error())
 		}
 		if t.after != nil {
 			t.after()

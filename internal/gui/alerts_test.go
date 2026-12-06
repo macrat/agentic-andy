@@ -1,0 +1,24 @@
+package gui
+
+import (
+	"log/slog"
+	"testing"
+)
+
+// OS の通知を使えないときは、ウィンドウを前に出して画面の知らせを見せる。アプリが起動する前の知らせは、起動したときに出す。
+func TestAlerterWithoutOSNotifications(t *testing.T) {
+	shown := 0
+	n := &alerter{show: func() { shown++ }, lg: slog.New(slog.DiscardHandler)}
+	n.alert("起動する前の知らせ")
+	if shown != 0 {
+		t.Fatal("アプリが起動する前にウィンドウを出そうとした")
+	}
+	n.ready(func() []string { return []string{"起動する前の知らせ"} })
+	if shown != 1 {
+		t.Fatalf("起動したときに残っている知らせを出していない: shown=%d", shown)
+	}
+	n.alert("起動したあとの知らせ")
+	if shown != 2 {
+		t.Fatalf("起動したあとの知らせでウィンドウを出していない: shown=%d", shown)
+	}
+}

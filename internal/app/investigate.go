@@ -43,7 +43,7 @@ func (a *App) investigate(ctx context.Context, runID string) {
 		rec = investigationRecord{Investigation: Investigation{Cause: run.Error, Confidence: "低"}, Unavailable: err.Error()}
 	}
 	if err := a.db.SetInvestigation(runID, rec); err != nil {
-		a.log.Error("調査の結果を保存できません", "run", runID, "err", err)
+		a.alert(fmt.Sprintf("タスク「%s」の実行 %s が失敗しましたが、調べた結果を保存できません", a.taskTitle(run.TaskID), runID), err)
 		return
 	}
 	run.Investigation = mustJSON(rec)
@@ -77,7 +77,7 @@ func (a *App) reportFailure(run *store.Run) {
 			title, run.TaskID, run.ID, run.ErrorStep, findings(res)),
 		after: func() {
 			if err := a.postCard(fmt.Sprintf("タスク「%s」の実行が失敗しました。", title), store.CardFailure, run.ID); err != nil {
-				a.log.Error("失敗カードを出せません", "run", run.ID, "err", err)
+				a.alert(fmt.Sprintf("タスク「%s」の実行 %s が失敗しましたが、失敗カードを出せません", title, run.ID), err)
 			}
 			a.bus.Publish(TopicRuns, run.ID)
 		},

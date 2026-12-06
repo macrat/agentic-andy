@@ -169,7 +169,9 @@ func (a *App) Decide(id, decision string, edited json.RawMessage) error {
 		}
 		a.coord.note(fmt.Sprintf("利用者がタスク「%s」の無効化を承認しました。", title))
 	case store.ApprovalDelete:
-		a.cancelTaskRuns(ap.TaskID)
+		if err := a.cancelTaskRuns(ap.TaskID); err != nil {
+			return err
+		}
 		if err := a.db.DeleteTask(ap.TaskID); err != nil {
 			return err
 		}

@@ -97,6 +97,10 @@ func (s *Service) SaveSettings(st app.Settings, keys map[string]string) error {
 
 func (s *Service) SetPaused(paused bool) error { return s.a.SetPaused(paused) }
 
+// Alerts と DismissAlerts は、andy.db に書けないなどでチャットに出せなかった知らせ。
+func (s *Service) Alerts() []string { return s.a.Alerts() }
+func (s *Service) DismissAlerts()   { s.a.DismissAlerts() }
+
 func (s *Service) Secrets() ([]store.SecretRef, error) { return s.a.Secrets() }
 func (s *Service) SetSecret(origin, name, value string) error {
 	return s.a.SetSecret(origin, name, value)

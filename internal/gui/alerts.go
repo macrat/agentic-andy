@@ -1,0 +1,78 @@
+package gui
+
+import (
+	"context"
+	"crypto/rand"
+	"log/slog"
+	"sync"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/services/notifications"
+)
+
+// alerter は、チャットに出せなかった知らせ(app.App.Alerts)を OS の通知で出す。
+// 通知を使えない(macOS で .app に入っていない、Linux で通知のデーモンがないなど)か、出せなかったときは、
+// ウィンドウを前に出して、画面の上端の知らせを見せる。
+type alerter struct {
+	ns   *notifications.NotificationService
+	show func()
+	lg   *slog.Logger
+
+	mu      sync.Mutex
+	started bool // アプリが起動したか(起動する前の知らせは、起動したときに ready でまとめて出す)
+	usable  bool // OS の通知を使えるか
+}
+
+// ServiceStartup は OS の通知を使えるようにする。使えなくてもアプリは起動する。
+func (n *alerter) ServiceStartup(ctx context.Context, opts application.ServiceOptions) error {
+	usable := false
+	if err := n.ns.ServiceStartup(ctx, opts); err != nil {
+		n.lg.Warn("OS の通知を使えません", "err", err)
+	} else if ok, err := n.ns.RequestNotificationAuthorization(); !ok {
+		n.lg.Warn("OS の通知が許可されていません", "err", err)
+		_ = n.ns.ServiceShutdown()
+	} else {
+		usable = true
+	}
+	n.mu.Lock()
+	n.usable = usable
+	n.mu.Unlock()
+	return nil
+}
+
+func (n *alerter) ServiceShutdown() error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if !n.usable {
+		return nil
+	}
+	return n.ns.ServiceShutdown()
+}
+
+// alert は知らせを 1 つ出す。アプリが起動する前なら何もしない(起動したときに ready で出す)。
+func (n *alerter) alert(text string) {
+	n.mu.Lock()
+	started, usable := n.started, n.usable
+	n.mu.Unlock()
+	if !started {
+		return
+	}
+	if usable {
+		err := n.ns.SendNotification(notifications.NotificationOptions{ID: rand.Text(), Title: "Agentic Andy", Body: text})
+		if err == nil {
+			return
+		}
+		n.lg.Warn("OS の通知を出せません", "err", err)
+	}
+	n.show()
+}
+
+// ready は、アプリが起動したときに呼び、起動する前から残っている知らせ(alerts が返すもの)を出す。
+func (n *alerter) ready(alerts func() []string) {
+	n.mu.Lock()
+	n.started = true
+	n.mu.Unlock()
+	for _, t := range alerts() {
+		n.alert(t)
+	}
+}

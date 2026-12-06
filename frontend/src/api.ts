@@ -85,6 +85,8 @@ export const api = {
   settings: () => call<Settings>("Settings"),
   saveSettings: (s: Omit<Settings, "keys" | "providers" | "llmProviders">, keys: Record<string, string>) => call<void>("SaveSettings", s, keys),
   setPaused: (p: boolean) => call<void>("SetPaused", p),
+  alerts: () => call<string[]>("Alerts"),
+  dismissAlerts: () => call<void>("DismissAlerts"),
   secrets: () => call<SecretRef[]>("Secrets"),
   setSecret: (origin: string, name: string, value: string) => call<void>("SetSecret", origin, name, value),
   deleteSecret: (origin: string, name: string) => call<void>("DeleteSecret", origin, name),
@@ -113,7 +115,7 @@ export const api = {
   saveArtifact: (name: string) => call<boolean>("SaveArtifact", name),
 };
 
-type Topic = "tasks" | "runs" | "runlog" | "chat" | "settings" | "thinking";
+type Topic = "tasks" | "runs" | "runlog" | "chat" | "settings" | "thinking" | "alerts";
 type Listener = (topic: Topic, data: unknown) => void;
 const listeners = new Set<Listener>();
 

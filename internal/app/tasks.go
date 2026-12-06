@@ -221,7 +221,9 @@ func (a *App) DeleteTask(author, id string) (approval string, err error) {
 	if author == AuthorAI {
 		return a.requestApproval(store.ApprovalDelete, id, 0, nil)
 	}
-	a.cancelTaskRuns(id)
+	if err := a.cancelTaskRuns(id); err != nil {
+		return "", err
+	}
 	if err := a.db.DeleteTask(id); err != nil {
 		return "", err
 	}

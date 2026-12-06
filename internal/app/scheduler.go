@@ -45,7 +45,7 @@ func (a *App) schedule(ctx context.Context) {
 func (a *App) tick(last, now time.Time, sizes, next folderFiles) {
 	active, err := a.db.ActiveTriggers()
 	if err != nil {
-		a.log.Error("タスクを読めません", "err", err)
+		a.alert("スケジュールと監視フォルダのタスクを読めません", err)
 		return
 	}
 	for taskID, raw := range active {
@@ -73,10 +73,10 @@ func (a *App) start(taskID string, trigger RunTrigger, file string) {
 	}
 }
 
-// notify は、アプリが利用者に知らせることをチャットに出す。出せなければログに残す。
+// notify は、アプリが利用者に知らせることをチャットに出す。出せなければ andy.db を通さずに知らせる。
 func (a *App) notify(text string) {
 	if err := a.post(text); err != nil {
-		a.log.Error(text, "err", err)
+		a.alert(text+"(チャットに出せません)", err)
 	}
 }
 

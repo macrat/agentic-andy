@@ -233,7 +233,7 @@ func (a *App) finish(ar *activeRun, run *store.Run, out engine.Outcome) {
 		run.WaitUntil = &w
 	}
 	if err := a.db.UpdateRun(run); err != nil {
-		a.log.Error("実行の結果を保存できません", "run", run.ID, "err", err)
+		a.alert(fmt.Sprintf("タスク「%s」の実行 %s の結果を保存できません", a.taskTitle(run.TaskID), run.ID), err)
 	}
 	switch {
 	case run.Ended():
@@ -299,7 +299,7 @@ func (a *App) failToContinue(runID, msg string) {
 	}
 	run, err := a.db.Run(runID)
 	if err != nil {
-		a.log.Error(msg, "run", runID, "err", err)
+		a.alert(fmt.Sprintf("実行 %s を失敗として終えられません(%s)", runID, msg), err)
 		return
 	}
 	a.finish(a.activeFor(runID, true), run, engine.Outcome{Status: engine.Failed, Error: msg})
@@ -319,7 +319,7 @@ func (a *App) Resume(runID string) error {
 		return err
 	}
 	if run.EndedAt != nil {
-		return errors.New("この実行は終わっています")
+		return errRunEnded
 	}
 	raw := run.Scenario
 	if run.TaskID != "" {
@@ -364,6 +364,8 @@ func (a *App) Resume(runID string) error {
 	return nil
 }
 
+var errRunEnded = errors.New("この実行は終わっています")
+
 // Cancel は実行を中止する。
 func (a *App) Cancel(runID string) error {
 	if ar := a.activeFor(runID, false); ar != nil && ar.running() {
@@ -375,7 +377,7 @@ func (a *App) Cancel(runID string) error {
 		return err
 	}
 	if run.EndedAt != nil {
-		return errors.New("この実行は終わっています")
+		return errRunEnded
 	}
 	return a.endStopped(run, store.RunCanceled, FailureSkip)
 }
@@ -439,7 +441,7 @@ func (a *App) DecideFailure(runID, decision string) error {
 func (a *App) versionActivated(taskID string) {
 	runs, err := a.db.OpenRuns(taskID)
 	if err != nil {
-		a.log.Error("修正を待つ実行を探せません", "err", err)
+		a.alert(fmt.Sprintf("タスク「%s」を直しましたが、修正を待つ実行を探せません", a.taskTitle(taskID)), err)
 		return
 	}
 	for _, r := range runs {
@@ -453,11 +455,17 @@ func (a *App) versionActivated(taskID string) {
 }
 
 // cancelTaskRuns はタスクの終わっていない実行をすべて中止する(タスクを消すとき)。
-func (a *App) cancelTaskRuns(taskID string) {
-	runs, _ := a.db.OpenRuns(taskID)
-	for _, r := range runs {
-		_ = a.Cancel(r.ID)
+func (a *App) cancelTaskRuns(taskID string) error {
+	runs, err := a.db.OpenRuns(taskID)
+	if err != nil {
+		return err
 	}
+	for _, r := range runs {
+		if err := a.Cancel(r.ID); err != nil && !errors.Is(err, errRunEnded) {
+			return err
+		}
+	}
+	return nil
 }
 
 // recoverRuns は起動したときに、前回止まった実行を続け、前回利用者に伝える前に終了した失敗を、
@@ -471,7 +479,9 @@ func (a *App) recoverRuns() error {
 		if err := a.Resume(r.ID); err != nil {
 			a.log.Error("前回の実行を再開できません", "run", r.ID, "err", err)
 			r.Status, r.Error = store.RunFailed, "前回の実行を再開できません: "+err.Error()
-			_ = a.db.UpdateRun(r)
+			if err := a.db.UpdateRun(r); err != nil {
+				a.alert(fmt.Sprintf("タスク「%s」の実行 %s を再開できず、失敗として保存することもできません", a.taskTitle(r.TaskID), r.ID), err)
+			}
 		}
 	}
 	open, err := a.db.OpenRuns("")

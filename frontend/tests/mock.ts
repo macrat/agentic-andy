@@ -47,6 +47,7 @@ export function installMock(initial: { setupNeeded?: boolean } = {}) {
     calls: [] as Any[],
     thinking: false,
     paused: false,
+    alerts: [] as string[],
   };
   let nextId = 1;
   const post = (m: Omit<ChatMessage, "id" | "at">) => { s.chat.push({ id: nextId++, at: now(), ...m }); emit("chat"); };
@@ -73,6 +74,8 @@ export function installMock(initial: { setupNeeded?: boolean } = {}) {
       emit("settings");
     },
     SetPaused: (p: boolean) => { s.paused = p; emit("settings"); },
+    Alerts: () => [...s.alerts],
+    DismissAlerts: () => { s.alerts = []; emit("alerts"); },
     Secrets: () => s.secrets,
     SetSecret: (origin: string, name: string, value: string) => {
       if (!/^https?:\/\/[^/]+$/.test(origin)) throw new Error("オリジンが正しくありません");

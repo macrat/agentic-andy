@@ -44,6 +44,7 @@ type App struct {
 
 	mu     sync.Mutex
 	active map[string]*activeRun
+	alerts []string
 
 	coord *coordinator
 }
@@ -252,7 +253,7 @@ func (s services) Connection(name string) (*engine.Connection, error) {
 func (a *App) cleanupLoop(ctx context.Context) {
 	for {
 		if err := a.Cleanup(); err != nil {
-			a.log.Error("古い記録を消せません", "err", err)
+			a.alert("古い記録を消せません", err)
 		}
 		select {
 		case <-ctx.Done():
