@@ -58,7 +58,7 @@ func (j *Journal) Restore(t testing.TB) *engine.State {
 	return &st
 }
 
-// Parse はシナリオを読む。誤りがあればテストを止める。
+// Parse はシナリオを読む。エラーがあればテストを止める。
 func Parse(t testing.TB, src string) *scenario.Scenario {
 	t.Helper()
 	s, err := scenario.Parse([]byte(src))

@@ -85,7 +85,7 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
     const res = await api.saveTask(ap.task!.id, {
       title: ap.task!.title, description: ap.task!.description, scenario: draft!, triggers: ap.version!.triggers, browserVisible: ap.task!.browserVisible,
     });
-    if (res.problems) { setDraftReport(res.problems); throw new Error("シナリオに誤りがあるので保存できません。"); }
+    if (res.problems) { setDraftReport(res.problems); throw new Error("シナリオにエラーがあるので保存できません。"); }
     setDraft(undefined);
   });
   return (

@@ -155,7 +155,7 @@ func googleContents(msgs []Message) ([]*genai.Content, error) {
 }
 
 // Gemini はツールを呼ぶとき、考えた内容の署名 (thought signature) を付けてくる。
-// 次に会話を送るとき、その署名を同じ呼び出しに付けて返さないと誤りになる。
+// 次に会話を送るとき、その署名を同じ呼び出しに付けて返さないとエラーになる。
 // ToolCall には署名を入れる所がないので、ID の後ろに "|" と署名の base64 を付けて持ち回る。
 // Gemini が ID を付けなかった呼び出しには、こちらで googleIDPrefix から始まる ID を付け、送り返すときに外す。
 const googleIDPrefix = "gemini-"

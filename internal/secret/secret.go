@@ -20,7 +20,7 @@ type Store interface {
 	Delete(account string) error
 }
 
-// ErrNotFound は値がないときの誤り。
+// ErrNotFound は値がないときのエラー。
 var ErrNotFound = errors.New("秘密情報がありません")
 
 // Keychain は OS のキーチェーン(Windows の資格情報マネージャー、macOS のキーチェーン、Linux の Secret Service)。

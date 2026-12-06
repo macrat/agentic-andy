@@ -77,7 +77,7 @@ func tool[In any](s *mcp.Server, name, desc string, fn func(context.Context, In)
 // NewMCPServer は CLI と同じ機能を持つ MCP サーバー。
 func NewMCPServer(a *app.App) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "agentic-andy", Version: "1"}, nil)
-	tool(s, "check_scenario", "シナリオ(と起動のきっかけ)を静的チェックし、誤り・読むもの・送るものを返す", func(ctx context.Context, in scenarioArg) (any, error) {
+	tool(s, "check_scenario", "シナリオ(と起動のきっかけ)を静的チェックし、エラー・読むもの・送るものを返す", func(ctx context.Context, in scenarioArg) (any, error) {
 		_, rep := a.Check(in.Scenario, in.Triggers)
 		return rep, nil
 	})

@@ -75,7 +75,7 @@ type TaskSpec struct {
 	BrowserVisible bool            `json:"browserVisible,omitempty" jsonschema:"ブラウザの画面を出すか(既定は出さない)"`
 }
 
-// Check はシナリオと起動のきっかけを確かめ、読むもの・送るものを洗い出す。誤りは Report.Errors に入る。
+// Check はシナリオと起動のきっかけを確かめ、読むもの・送るものを洗い出す。エラーは Report.Errors に入る。
 func (a *App) Check(raw json.RawMessage, triggers []Trigger) (*scenario.Scenario, *scenario.Report) {
 	s, err := scenario.Parse(raw)
 	if err != nil {
@@ -108,11 +108,11 @@ const (
 	AuthorImport = "import"
 )
 
-// ProblemsError は静的チェックの誤り。
+// ProblemsError は静的チェックのエラー。
 type ProblemsError struct{ Report *scenario.Report }
 
 func (e *ProblemsError) Error() string {
-	return "シナリオに誤りがあります:\n" + e.Report.Err().Error()
+	return "シナリオにエラーがあります:\n" + e.Report.Err().Error()
 }
 
 // SaveResult は SaveTask の結果。

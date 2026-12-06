@@ -193,7 +193,7 @@ func TestRunTaskAndCleanup(t *testing.T) {
 func TestFailureInvestigationFixAndResume(t *testing.T) {
 	a, e := openApp(t)
 	e.llm.Push(fakeai.Reply{Text: "調べました"})
-	e.llm.Push(fakeai.Reply{Text: `{"cause": "式の誤り", "confidence": "高", "fix": "fail を消す"}`})
+	e.llm.Push(fakeai.Reply{Text: `{"cause": "式のエラー", "confidence": "高", "fix": "fail を消す"}`})
 	e.llm.Push(fakeai.Reply{Text: "手順 b の fail が原因です。fail を消せば直ります。直しますか?"})
 	steps := `[{"id": "a", "op": "store.set", "args": {"key": "a"}, "with": {"value": "1"}},
 		{"id": "b", "fail": "\"だめ\""},
@@ -220,7 +220,7 @@ func TestFailureInvestigationFixAndResume(t *testing.T) {
 	r, _ := a.db.Run(run.ID)
 	var inv Investigation
 	json.Unmarshal(r.Investigation, &inv)
-	if inv.Cause != "式の誤り" || inv.Confidence != "高" {
+	if inv.Cause != "式のエラー" || inv.Confidence != "高" {
 		t.Fatalf("調査の結果: %s", r.Investigation)
 	}
 	// 「修正」はコーディネーターに直させる。ここでは AI の代わりに直す。
@@ -340,7 +340,7 @@ func TestFailureIsInvestigatedAfterRestart(t *testing.T) {
 	}
 	db.Close()
 	e.llm.Push(fakeai.Reply{Text: "調べました"})
-	e.llm.Push(fakeai.Reply{Text: `{"cause": "式の誤り", "confidence": "高", "fix": "fail を消す"}`})
+	e.llm.Push(fakeai.Reply{Text: `{"cause": "式のエラー", "confidence": "高", "fix": "fail を消す"}`})
 	e.llm.Push(fakeai.Reply{Text: "直しますか?"})
 	a = e.open()
 	defer a.Close()
@@ -521,7 +521,7 @@ func TestOneShotApprovalWithEditedScenario(t *testing.T) {
 	msgs, _ := a.db.Chat(0, 10)
 	id := msgs[len(msgs)-1].CardRef
 	if err := a.Decide(id, DecisionOnce, json.RawMessage(`{"steps": [{"id": "s", "op": "nope"}]}`)); err == nil {
-		t.Fatal("誤りのあるシナリオで承認できる")
+		t.Fatal("エラーのあるシナリオで承認できる")
 	}
 	edited := json.RawMessage(`{"steps": [{"id": "s", "op": "artifact.save", "args": {"name": "x", "content": "人"}}]}`)
 	if err := a.Decide(id, DecisionAlways, edited); err != nil {
@@ -540,7 +540,7 @@ func TestOneShotApprovalWithEditedScenario(t *testing.T) {
 func TestFixResumesAtOnceIfAlreadyFixed(t *testing.T) {
 	a, e := openApp(t)
 	e.llm.Push(fakeai.Reply{Text: "調べました"})
-	e.llm.Push(fakeai.Reply{Text: `{"cause": "式の誤り", "confidence": "高", "fix": "fail を消す"}`})
+	e.llm.Push(fakeai.Reply{Text: `{"cause": "式のエラー", "confidence": "高", "fix": "fail を消す"}`})
 	e.llm.Push(fakeai.Reply{Text: "直しますか?"})
 	res, err := a.SaveTask(AuthorHuman, "", spec(`[{"id": "b", "fail": "\"だめ\""}]`))
 	if err != nil {
@@ -584,7 +584,7 @@ func TestInvestigatedFailureIsReportedAfterRestart(t *testing.T) {
 	if err := db.UpdateRun(run); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetInvestigation("r1", Investigation{Cause: "式の誤り", Confidence: "高", Fix: "fail を消す"}); err != nil {
+	if err := db.SetInvestigation("r1", Investigation{Cause: "式のエラー", Confidence: "高", Fix: "fail を消す"}); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
@@ -625,7 +625,8 @@ func TestScenarioPostsToChat(t *testing.T) {
 	}
 }
 
-// モデルの一覧は、LLM の接続先ごとに接続先へ問い合わせる。Jev の接続先は含めず、問い合わせられない接続先は理由を返す。
+// モデルの一覧は、LLM の接続先ごとに接続先へ問い合わせた、llm.chat の model に書ける名前。
+// Jev の接続先と、一覧を返さない接続先のモデルは含めない。
 func TestModels(t *testing.T) {
 	a, e := openApp(t)
 	e.llm.Answer("summary-large", func(fakeai.Request) fakeai.Reply { return fakeai.Reply{} })
@@ -639,14 +640,14 @@ func TestModels(t *testing.T) {
 		t.Fatal(err)
 	}
 	list, err := a.Models(context.Background(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(list) != 2 || !reflect.DeepEqual(list[0].Models, []string{"fake/fake-model", "fake/summary-large"}) || list[1].Connection != "local" || list[1].Error == "" {
-		t.Fatalf("一覧: %+v", list)
+	if err != nil || !reflect.DeepEqual(list, []string{"fake/fake-model", "fake/summary-large"}) {
+		t.Fatalf("一覧: %v %v", list, err)
 	}
 	out, err := callTool(t, a.tools(roleCoordinator), "list_models", map[string]any{"query": "SUMMARY"})
-	if err != nil || !strings.Contains(out, `"fake/summary-large"`) || strings.Contains(out, "fake-model") {
+	if err != nil || out != `["fake/summary-large"]` {
 		t.Fatalf("語で絞り込んだ一覧: %s %v", out, err)
+	}
+	if out, _ := callTool(t, a.tools(roleCoordinator), "list_models", map[string]any{"query": "none"}); out != "[]" {
+		t.Fatalf("当てはまるものがないとき: %s", out)
 	}
 }

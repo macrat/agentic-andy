@@ -64,7 +64,7 @@ func (s *OpenAI) Push(r Reply) {
 	s.queue = append(s.queue, r)
 }
 
-// Requests は受け付けた /v1/chat/completions の要求の本文を、受け取った順に返す。誤りを返した要求は入らない。
+// Requests は受け付けた /v1/chat/completions の要求の本文を、受け取った順に返す。エラーを返した要求は入らない。
 func (s *OpenAI) Requests() []json.RawMessage {
 	s.mu.Lock()
 	defer s.mu.Unlock()

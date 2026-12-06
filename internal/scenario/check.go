@@ -62,7 +62,7 @@ type Report struct {
 	Output  *Type       `json:"output"`
 }
 
-// Problem は誤り。Step は誤りのある手順の id(シナリオ全体の誤りなら空)。
+// Problem はエラー。Step はエラーのある手順の id(シナリオ全体のエラーなら空)。
 type Problem struct {
 	Step    string `json:"step,omitempty"`
 	Message string `json:"message"`
@@ -99,10 +99,10 @@ type LimitUse struct {
 	Per  string `json:"per"`
 }
 
-// OK は誤りがないかを返す。
+// OK はエラーがないかを返す。
 func (r *Report) OK() bool { return len(r.Errors) == 0 }
 
-// Err は誤りをまとめて 1 つの error にする。誤りがなければ nil。
+// Err はエラーをまとめて 1 つの error にする。エラーがなければ nil。
 func (r *Report) Err() error {
 	if r.OK() {
 		return nil
@@ -180,7 +180,7 @@ type CheckOptions struct {
 // TriggerVar は起動したきっかけを入れる変数の名前。
 const TriggerVar = "trigger"
 
-// Check はシナリオの誤りを探し、読むもの・送るものを洗い出す。
+// Check はシナリオのエラーを探し、読むもの・送るものを洗い出す。
 func Check(s *Scenario, cat Catalog, opts CheckOptions) *Report {
 	c := &checker{s: s, cat: cat, opts: opts, report: &Report{}, reads: map[string]*Type{}, sends: map[string][]Value{},
 		secrets: map[SecretUse]bool{}, exprs: map[string]*Expr{}, calls: map[string]*assumption{}, limits: map[string]LimitUse{}}
@@ -271,7 +271,7 @@ type frame struct {
 	ret   Value
 }
 
-// errorf は誤りを記録する。繰り返しや再帰で同じステップを何度も調べるので、同じ誤りは 1 つにまとめる。
+// errorf はエラーを記録する。繰り返しや再帰で同じステップを何度も調べるので、同じエラーは 1 つにまとめる。
 func (c *checker) errorf(step, format string, args ...any) {
 	p := Problem{Step: step, Message: fmt.Sprintf(format, args...)}
 	if !slices.Contains(c.report.Errors, p) {
@@ -279,7 +279,7 @@ func (c *checker) errorf(step, format string, args ...any) {
 	}
 }
 
-// structure は値の流れに関係しない形の誤りを探す。
+// structure は値の流れに関係しない形のエラーを探す。
 func (c *checker) structure() {
 	s := c.s
 	if s.Steps == nil {
@@ -482,7 +482,7 @@ func assigned(steps []*Step) []string {
 	return names
 }
 
-// expr は式をコンパイルし、誤りなら記録して nil を返す。
+// expr は式をコンパイルし、エラーなら記録して nil を返す。
 func (c *checker) expr(step, src string, scope []string) *Expr {
 	key := strings.Join(scope, ",") + "\x00" + src
 	if e, ok := c.exprs[key]; ok {
@@ -784,7 +784,7 @@ func (o *OpCheck) Args(names ...string) Value {
 	return v
 }
 
-// Errorf は誤りを記録する。
+// Errorf はエラーを記録する。
 func (o *OpCheck) Errorf(format string, args ...any) { o.c.errorf(o.step.ID, format, args...) }
 
 // Read は読むものを記録し、結果の値の出どころに加える。
@@ -826,7 +826,7 @@ func (o *OpCheck) AddPool(name string, sources []string) {
 // MCP はシナリオで定義した MCP サーバー。
 func (o *OpCheck) MCP(name string) *MCPServer { return o.c.s.MCP[name] }
 
-// ProblemReport は、静的チェックまで進めなかったときの、誤りだけの結果。
+// ProblemReport は、静的チェックまで進めなかったときの、エラーだけの結果。
 func ProblemReport(p ...Problem) *Report {
 	return (&Report{Errors: p}).normalize()
 }

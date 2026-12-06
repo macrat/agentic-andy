@@ -29,22 +29,14 @@ func (a *App) investigate(ctx context.Context, runID string) {
 	if err != nil {
 		return
 	}
+	// 調べられなかったときは、原因を失敗の内容のままにし、直し方の案を空にする。
 	res := Investigation{Cause: run.Error, Confidence: "低"}
-	if ag, err := a.agent(ctx, roleInvestigator); err != nil {
-		res.Fix = "調査できませんでした: " + err.Error()
-	} else {
-		prompt := fmt.Sprintf("タスク %s の実行 %s が、手順 %s で失敗しました。\n誤り: %s\nget_run_log と get_task で調べてください。",
-			run.TaskID, run.ID, run.ErrorStep, run.Error)
-		_, answer, err := ag.RunStructured(ctx, []llm.Message{{Role: "user", Text: prompt}}, investigationSchema)
+	if err := a.investigateWithAI(ctx, run, &res); err != nil {
 		if ctx.Err() != nil {
 			return
 		}
-		if err == nil {
-			err = json.Unmarshal([]byte(answer), &res)
-		}
-		if err != nil {
-			res = Investigation{Cause: run.Error, Confidence: "低", Fix: "調査できませんでした: " + err.Error()}
-		}
+		a.log.Warn("失敗を調べられません", "run", runID, "err", err)
+		res = Investigation{Cause: run.Error, Confidence: "低"}
 	}
 	if err := a.db.SetInvestigation(runID, res); err != nil {
 		a.log.Error("調査の結果を保存できません", "run", runID, "err", err)
@@ -54,6 +46,20 @@ func (a *App) investigate(ctx context.Context, runID string) {
 	a.reportFailure(run)
 }
 
+func (a *App) investigateWithAI(ctx context.Context, run *store.Run, res *Investigation) error {
+	ag, err := a.agent(ctx, roleInvestigator)
+	if err != nil {
+		return err
+	}
+	prompt := fmt.Sprintf("タスク %s の実行 %s が、手順 %s で失敗しました。\nエラー: %s\nget_run_log と get_task で調べてください。",
+		run.TaskID, run.ID, run.ErrorStep, run.Error)
+	_, answer, err := ag.RunStructured(ctx, []llm.Message{{Role: "user", Text: prompt}}, investigationSchema)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal([]byte(answer), res)
+}
+
 // reportFailure は調査の結果をコーディネーターに伝える。コーディネーターが直し方を添えて利用者に直すかを
 // 聞いたあとに、失敗カードを出す。
 func (a *App) reportFailure(run *store.Run) {
@@ -61,11 +67,10 @@ func (a *App) reportFailure(run *store.Run) {
 	_ = json.Unmarshal(run.Investigation, &res)
 	title := a.taskTitle(run.TaskID)
 	a.coord.enqueue(turn{
-		text: fmt.Sprintf("[お知らせ] タスク「%s」(%s)の実行 %s が手順 %s で失敗し、調査セッションが調べました。\n"+
-			"原因: %s(確度 %s)\n直し方の案: %s\n"+
+		text: fmt.Sprintf("[お知らせ] タスク「%s」(%s)の実行 %s が手順 %s で失敗しました。\n%s\n"+
 			"利用者に、何が起きたかと直し方の案を短く伝え、直すかを聞いてください。あなたの答えのすぐあとに、"+
 			"「修正」「スキップ」「タスクを無効化」のボタンがある失敗カードが出ます。",
-			title, run.TaskID, run.ID, run.ErrorStep, res.Cause, res.Confidence, res.Fix),
+			title, run.TaskID, run.ID, run.ErrorStep, findings(res)),
 		after: func() {
 			if err := a.postCard(fmt.Sprintf("タスク「%s」の実行が失敗しました。", title), store.CardFailure, run.ID); err != nil {
 				a.log.Error("失敗カードを出せません", "run", run.ID, "err", err)
@@ -73,4 +78,12 @@ func (a *App) reportFailure(run *store.Run) {
 			a.bus.Publish(TopicRuns, run.ID)
 		},
 	})
+}
+
+// findings は、コーディネーターに伝える調査の結果。
+func findings(res Investigation) string {
+	if res.Fix == "" {
+		return "エラー: " + res.Cause + "\n調査セッションは原因を調べられませんでした。get_run_log と get_task で調べてから伝えてください。"
+	}
+	return fmt.Sprintf("調査セッションの結果: 原因は %s(確度 %s)。直し方の案: %s", res.Cause, res.Confidence, res.Fix)
 }

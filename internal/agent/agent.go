@@ -26,7 +26,7 @@ type Tool struct {
 	// Guide はツールを使うのに要る説明(シナリオの書き方など)。同じ Guide を持つツールの定義を初めて読んだときに一度だけ渡す。
 	Guide  string
 	Schema map[string]any
-	// Run はツールを実行し、LLM に返す文字列を返す。誤りは LLM に伝えて直させる。
+	// Run はツールを実行し、LLM に返す文字列を返す。エラーは LLM に伝えて直させる。
 	Run func(ctx context.Context, args json.RawMessage) (string, error)
 }
 
@@ -42,7 +42,7 @@ type Agent struct {
 	MaxTurns int
 }
 
-// ErrTooManyTurns は、決められた回数のうちに答えが出なかったときの誤り。
+// ErrTooManyTurns は、決められた回数のうちに答えが出なかったときのエラー。
 var ErrTooManyTurns = errors.New("決められた回数のうちに答えが出ませんでした")
 
 func (a *Agent) tool(name string) *Tool {
@@ -192,7 +192,7 @@ func (a *Agent) call(ctx context.Context, history []llm.Message, call llm.ToolCa
 		if ctx.Err() != nil {
 			return "中止されました"
 		}
-		out = "誤り: " + err.Error()
+		out = "エラー: " + err.Error()
 	}
 	if len(out) > maxToolResult {
 		out = out[:maxToolResult] + "\n…(長いので省略しました)"
@@ -223,7 +223,7 @@ func JSONSchema[T any]() *jsonschema.Schema {
 		reflect.TypeFor[any]():             {},
 	}})
 	if err != nil {
-		panic(err) // 引数の型の誤りで、プログラムの誤り
+		panic(err) // 引数の型のエラーで、プログラムのエラー
 	}
 	return s
 }
@@ -266,7 +266,7 @@ func dropNull(v any) {
 func JSON(v any) string {
 	b, err := json.Marshal(v)
 	if err != nil {
-		return "誤り: " + err.Error()
+		return "エラー: " + err.Error()
 	}
 	return string(b)
 }

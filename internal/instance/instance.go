@@ -37,7 +37,7 @@ func DefaultDataDir() (string, error) {
 	}
 }
 
-// ErrRunning は、同じデータフォルダを別のプロセス(GUI か CLI)が開いているときの誤り。
+// ErrRunning は、同じデータフォルダを別のプロセス(GUI か CLI)が開いているときのエラー。
 var ErrRunning = errors.New("Agentic Andy はすでに起動しています(GUI か CLI が同じデータフォルダを使っています)")
 
 // Lock は同じデータフォルダを開くプロセスを 1 つに限る。返した関数でロックを外す。

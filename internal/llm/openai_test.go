@@ -86,7 +86,7 @@ func TestOpenAIRetry(t *testing.T) {
 
 	rec.reset(500, 500, 500, 500)
 	if _, err := c.Chat(context.Background(), llm.Request{Model: "m", Messages: []llm.Message{{Role: "user", Text: "hi"}}}); err == nil {
-		t.Error("誤りが続いたのに成功しました")
+		t.Error("エラーが続いたのに成功しました")
 	}
 	if rec.count() != 3 {
 		t.Errorf("calls = %d, want 3", rec.count())

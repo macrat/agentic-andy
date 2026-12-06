@@ -170,7 +170,7 @@ func TestStructuralErrors(t *testing.T) {
 	for src, want := range cases {
 		r := check(t, src)
 		if r.OK() || !strings.Contains(r.Err().Error(), want) {
-			t.Errorf("%s: %q を含む誤りを期待しましたが %v", src, want, r.Err())
+			t.Errorf("%s: %q を含むエラーを期待しましたが %v", src, want, r.Err())
 		}
 	}
 }

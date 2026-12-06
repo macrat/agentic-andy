@@ -4,7 +4,7 @@ import { Flow } from "./Flow";
 import { Investigation, SentList, StatusIcon, statusLabel, timeText, triggerKind } from "./labels";
 import { navigate } from "./route";
 
-const kindLabel: Record<string, string> = { op: "操作", sent: "送信", uncertain: "送信済みとみなした", error: "誤り", wait: "待機", log: "記録" };
+const kindLabel: Record<string, string> = { op: "操作", sent: "送信", uncertain: "送信済みとみなした", error: "エラー", wait: "待機", log: "記録" };
 
 export function RunDetail({ id }: { id: string }) {
   const [run, loadError] = useRun(id);

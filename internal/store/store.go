@@ -22,7 +22,7 @@ type DB struct {
 	dir string
 }
 
-// ErrNotFound は探したものがないときの誤り。
+// ErrNotFound は探したものがないときのエラー。
 var ErrNotFound = errors.New("見つかりません")
 
 const schema = `

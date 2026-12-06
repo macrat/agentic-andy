@@ -205,7 +205,7 @@ function StepEditor({ step, onSave, onCancel }: { step: Step; onSave: (s: Step) 
   );
 }
 
-// errorMarks は静的チェックの誤りを手順ごとにまとめる。
+// errorMarks は静的チェックのエラーを手順ごとにまとめる。
 export function errorMarks(problems?: { step?: string; message: string }[]): { byStep: Record<string, string[]>; general: string[] } {
   const byStep: Record<string, string[]> = {};
   const general: string[] = [];

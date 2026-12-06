@@ -91,13 +91,13 @@ func (s *Service) DeleteSecret(origin, name string) error { return s.a.DeleteSec
 func (s *Service) Tasks() ([]*app.TaskRow, error)        { return s.a.TaskRows() }
 func (s *Service) Task(id string) (*app.TaskView, error) { return s.a.TaskView(id) }
 
-// Check はシナリオを確かめる(編集中に誤りを示すため)。
+// Check はシナリオを確かめる(編集中にエラーを示すため)。
 func (s *Service) Check(scen json.RawMessage, triggers []app.Trigger) *scenario.Report {
 	_, r := s.a.Check(scen, triggers)
 	return r
 }
 
-// SaveTaskResult は SaveTask の結果。シナリオに誤りがあれば Problems に入り、保存しない。
+// SaveTaskResult は SaveTask の結果。シナリオにエラーがあれば Problems に入り、保存しない。
 type SaveTaskResult struct {
 	*app.SaveResult
 	Problems *scenario.Report `json:"problems,omitempty"`

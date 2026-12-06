@@ -49,7 +49,7 @@ type (
 	}
 )
 
-// errRefused は、調査セッションが承認の要る操作かタスクの変更を求めたときの誤り。
+// errRefused は、調査セッションが承認の要る操作かタスクの変更を求めたときのエラー。
 var errRefused = errors.New("調査セッションでは、利用者の承認が要る操作とタスクの変更はできません")
 
 // tools はコーディネーターと調査セッションのツール。調査セッションは同じツールを持つが、承認が要る操作とタスクの変更は断る。
@@ -71,7 +71,7 @@ func (a *App) tools(r role) []*agent.Tool {
 				v, err := a.TaskView(in.ID)
 				return agent.JSON(v), err
 			}),
-		scenarioTool(agent.NewTool("add_task", "タスクを登録する。シナリオに誤りがあれば誤りを返す。利用者が承認するまで動かない。",
+		scenarioTool(agent.NewTool("add_task", "タスクを登録する。シナリオにエラーがあればエラーを返す。利用者が承認するまで動かない。",
 			func(ctx context.Context, in TaskSpec) (string, error) {
 				if !mayAsk {
 					return "", errRefused
@@ -82,7 +82,7 @@ func (a *App) tools(r role) []*agent.Tool {
 				}
 				return fmt.Sprintf("タスク %s を登録しました。承認カードを出したので、利用者が承認すると動きます。", res.Task.ID), nil
 			})),
-		scenarioTool(agent.NewTool("update_task", "タスクを変える。id のタスクを、渡した内容に置き換える(項目はすべて渡す)。シナリオに誤りがあれば誤りを返す。読むもの・送り先と送るデータの組み合わせが変わるときは、利用者の承認を待つ。",
+		scenarioTool(agent.NewTool("update_task", "タスクを変える。id のタスクを、渡した内容に置き換える(項目はすべて渡す)。シナリオにエラーがあればエラーを返す。読むもの・送り先と送るデータの組み合わせが変わるときは、利用者の承認を待つ。",
 			func(ctx context.Context, in UpdateTaskArgs) (string, error) {
 				if !mayAsk {
 					return "", errRefused
@@ -128,7 +128,7 @@ func (a *App) tools(r role) []*agent.Tool {
 				runs, err := a.db.Runs(in.TaskID, in.Limit)
 				return agent.JSON(runs), err
 			}),
-		agent.NewTool("get_run_log", "実行のログ。run_id の実行の状態・誤り・手順ごとの記録を返す。",
+		agent.NewTool("get_run_log", "実行のログ。run_id の実行の状態・エラー・手順ごとの記録を返す。",
 			func(ctx context.Context, in RunIDArgs) (string, error) {
 				v, err := a.RunView(in.RunID)
 				return agent.JSON(v), err
@@ -146,7 +146,7 @@ func (a *App) tools(r role) []*agent.Tool {
 			func(ctx context.Context, in RunIDArgs) (string, error) {
 				return "再開しました。", a.Resume(in.RunID)
 			}),
-		agent.NewTool("list_models", "llm.chat の model に書ける \"接続先の名前/モデル名\" を、設定の接続先ごとに返す。接続先に問い合わせて、いま使えるモデルを調べる。",
+		agent.NewTool("list_models", "llm.chat の model に書ける \"接続先の名前/モデル名\" の一覧を返す。",
 			func(ctx context.Context, in ModelsArgs) (string, error) {
 				list, err := a.Models(ctx, in.Query)
 				return agent.JSON(list), err

@@ -160,7 +160,7 @@ const MainRef = "main"
 // FuncRef は関数の手順の列を指す。
 func FuncRef(name string) string { return "fn:" + name }
 
-// Parse は JSON をシナリオとして読む。知らないキーは誤りにする。
+// Parse は JSON をシナリオとして読む。知らないキーはエラーにする。
 func Parse(data []byte) (*Scenario, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()

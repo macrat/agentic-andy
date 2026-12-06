@@ -59,7 +59,7 @@ export function TaskDetail({ id }: { id: string }) {
   const [showFlow, setShowFlow] = useState(true);
   const [showJson, setShowJson] = useState(false);
 
-  // 編集中は、保存する前に誤りを示す。
+  // 編集中は、保存する前にエラーを示す。
   const [problems, setProblems] = useCheck(draft?.scenario, draft?.triggers);
   const reset = (d?: TaskSpec) => setDraft(d);
   useEffect(() => reset(isNew ? newDraft() : undefined), [id]);
@@ -73,7 +73,7 @@ export function TaskDetail({ id }: { id: string }) {
   const edit = (patch: Partial<TaskSpec>) => setDraft({ ...shown, ...patch });
   const save = () => act(async () => {
     const res = await api.saveTask(isNew ? "" : id, shown);
-    if (res.problems) { setProblems(res.problems); throw new Error("シナリオに誤りがあるので保存できません。"); }
+    if (res.problems) { setProblems(res.problems); throw new Error("シナリオにエラーがあるので保存できません。"); }
     setDraft(undefined);
     if (isNew && res.task) navigate(`/tasks/${res.task.id}`);
   });

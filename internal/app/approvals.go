@@ -181,7 +181,7 @@ func (a *App) Decide(id, decision string, edited json.RawMessage) error {
 			}
 		}
 		if _, err := a.startOneShot(oneShot.Scenario, oneShot.Purpose); err != nil {
-			a.coord.note("承認された単発実行を始められませんでした: " + err.Error())
+			return fmt.Errorf("承認しましたが、実行を始められませんでした: %w", err)
 		}
 	}
 	a.bus.Publish(TopicTasks, ap.TaskID)

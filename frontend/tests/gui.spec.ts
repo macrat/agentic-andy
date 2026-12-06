@@ -89,7 +89,7 @@ test("失敗カードは原因と送ったものを示し、修正を頼める",
   await expect(card.getByText("修正を頼みました")).toBeVisible();
 });
 
-test("タスクのフローをその場で直すと、誤りを手順の位置に示し、直せば保存できる", async ({ page }) => {
+test("タスクのフローをその場で直すと、エラーを手順の位置に示し、直せば保存できる", async ({ page }) => {
   await open(page, {}, "#/tasks/t1");
   await expect(page.locator(".task-row.selected")).toContainText("応募の送信");
   await expect(page.locator(".flow-node[data-step=send].stopped")).toBeVisible();
@@ -98,7 +98,7 @@ test("タスクのフローをその場で直すと、誤りを手順の位置�
   await page.getByRole("button", { name: "適用" }).click();
   await expect(page.locator(".flow-node[data-step=open] .flow-error")).toContainText("操作 nope はありません");
   await page.getByRole("button", { name: "保存", exact: true }).click();
-  await expect(page.getByText("シナリオに誤りがあるので保存できません。")).toBeVisible();
+  await expect(page.getByText("シナリオにエラーがあるので保存できません。")).toBeVisible();
   await page.locator(".flow-node[data-step=open] .flow-head").click();
   await page.locator(".step-editor textarea").fill('{"id": "open", "op": "browser.open", "args": {"url": "https://example.com/"}}');
   await page.getByRole("button", { name: "適用" }).click();

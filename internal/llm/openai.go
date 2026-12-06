@@ -137,8 +137,8 @@ func openAIMessage(m Message) openai.ChatCompletionMessageParamUnion {
 	}
 }
 
-// explainOpenAI は、API の誤りに相手が返した説明を添える(SDK の誤りの文には状態のコードしかない)。
-// 説明はモデル名の誤りや利用枠の不足など、利用者が直すのに要るもの。
+// explainOpenAI は、API のエラーに相手が返した説明を添える(SDK のエラーの文にはステータスコードしかない)。
+// 説明はモデル名のエラーや利用枠の不足など、利用者が直すのに要るもの。
 func explainOpenAI(err error) error {
 	var apierr *openai.Error
 	if errors.As(err, &apierr) && apierr.Message != "" {

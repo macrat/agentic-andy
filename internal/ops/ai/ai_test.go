@@ -70,7 +70,7 @@ func TestChatToolsRespectAllowedDestinations(t *testing.T) {
 	}
 	reqs := oa.Requests()
 	if !strings.Contains(string(reqs[2]), "許されていません") {
-		t.Fatalf("LLM に誤りが伝わっていません: %s", reqs[2])
+		t.Fatalf("LLM にエラーが伝わっていません: %s", reqs[2])
 	}
 }
 

@@ -37,14 +37,14 @@ func (j *Jev) Set(question string, answer map[string]any) {
 	j.answers[question] = maps.Clone(answer)
 }
 
-// Requests は受け付けた /v1/systemone の要求の本文を、受け取った順に返す。誤りを返した要求は入らない。
+// Requests は受け付けた /v1/systemone の要求の本文を、受け取った順に返す。エラーを返した要求は入らない。
 func (j *Jev) Requests() []json.RawMessage {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return append([]json.RawMessage(nil), j.requests...)
 }
 
-// jevIssue は 422 の答えに入れる 1 つの誤り。FastAPI と同じ形。
+// jevIssue は 422 の答えに入れる 1 つのエラー。FastAPI と同じ形。
 type jevIssue struct {
 	Loc  []any  `json:"loc"`
 	Msg  string `json:"msg"`
@@ -114,7 +114,7 @@ type jevQuestion struct {
 	Levels  []string
 }
 
-// checkJevRequest は要求を確かめ、誤りがあれば全部集めて返す。
+// checkJevRequest は要求を確かめ、エラーがあれば全部集めて返す。
 func checkJevRequest(req map[string]json.RawMessage) (string, map[string]jevQuestion, []jevIssue) {
 	var issues []jevIssue
 	add := func(msg, typ string, loc ...any) {

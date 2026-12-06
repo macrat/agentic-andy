@@ -31,7 +31,7 @@ func TestService(t *testing.T) {
 	}
 	res, err := s.SaveTask("", app.TaskSpec{Title: "x", Scenario: json.RawMessage(`{"steps": [{"id": "a", "op": "nope"}]}`)})
 	if err != nil || res.Problems == nil || !strings.Contains(res.Problems.Errors[0].Message, "nope") {
-		t.Fatalf("誤りを返さない: %+v %v", res, err)
+		t.Fatalf("エラーを返さない: %+v %v", res, err)
 	}
 	res, err = s.SaveTask("", app.TaskSpec{Title: "x", Scenario: json.RawMessage(`{"steps": []}`)})
 	if err != nil || res.Task.ActiveVersion != 1 {

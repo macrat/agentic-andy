@@ -106,11 +106,11 @@ func TestOpenAIErrors(t *testing.T) {
 			t.Errorf("%s %s %s: code = %d, want %d", tt.method, tt.path, tt.body, code, tt.code)
 		}
 		if e, ok := res["error"].(map[string]any); !ok || e["message"] == "" {
-			t.Errorf("%s %s %s: 誤りの形が違います: %v", tt.method, tt.path, tt.body, res)
+			t.Errorf("%s %s %s: エラーの形が違います: %v", tt.method, tt.path, tt.body, res)
 		}
 	}
 	if n := len(s.Requests()); n != 0 {
-		t.Errorf("誤りの要求を %d 個記録しました", n)
+		t.Errorf("エラーの要求を %d 個記録しました", n)
 	}
 }
 
@@ -219,7 +219,7 @@ func TestJevValidation(t *testing.T) {
 	j := fakeai.NewJev()
 	for _, tt := range []struct {
 		body string
-		loc  string // 誤りのどれかがこの場所を指すこと
+		loc  string // エラーのどれかがこの場所を指すこと
 	}{
 		{`[]`, `["body"]`},
 		{`{"state":1,"questions":{"a":{"type":"noul"}}}`, `["body","model"]`},
@@ -242,18 +242,18 @@ func TestJevValidation(t *testing.T) {
 		for _, d := range res["detail"].([]any) {
 			d := d.(map[string]any)
 			if d["msg"] == "" || d["type"] == "" {
-				t.Errorf("%s: 誤りの形が違います: %v", tt.body, d)
+				t.Errorf("%s: エラーの形が違います: %v", tt.body, d)
 			}
 			if jsonOf(t, d["loc"]) == tt.loc {
 				found = true
 			}
 		}
 		if !found {
-			t.Errorf("%s: %s を指す誤りがありません: %v", tt.body, tt.loc, res["detail"])
+			t.Errorf("%s: %s を指すエラーがありません: %v", tt.body, tt.loc, res["detail"])
 		}
 	}
 	if n := len(j.Requests()); n != 0 {
-		t.Errorf("誤りの要求を %d 個記録しました", n)
+		t.Errorf("エラーの要求を %d 個記録しました", n)
 	}
 }
 

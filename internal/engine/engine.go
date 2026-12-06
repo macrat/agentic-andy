@@ -193,7 +193,7 @@ type ErrWait struct{ Until time.Time }
 
 func (e *ErrWait) Error() string { return "待機: " + e.Until.Format(time.RFC3339) }
 
-// StepError は手順で起きた誤り。
+// StepError は手順で起きたエラー。
 type StepError struct {
 	Step string
 	Err  error

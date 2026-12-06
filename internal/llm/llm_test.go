@@ -175,7 +175,7 @@ func TestBadMessages(t *testing.T) {
 	}
 }
 
-// 誤りの文に API キーが入らないこと。
+// エラーの文に API キーが入らないこと。
 func TestErrorHidesKey(t *testing.T) {
 	for _, p := range llm.Providers {
 		rec, url := newRecorder(t, `{}`)
@@ -188,7 +188,7 @@ func TestErrorHidesKey(t *testing.T) {
 		if err == nil {
 			t.Errorf("%s: 401 なのに成功しました", p)
 		} else if strings.Contains(err.Error(), "very-secret-key") {
-			t.Errorf("%s: 誤りの文に API キーが入っています: %v", p, err)
+			t.Errorf("%s: エラーの文に API キーが入っています: %v", p, err)
 		}
 	}
 }

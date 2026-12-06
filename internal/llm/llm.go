@@ -71,7 +71,7 @@ const (
 // Providers は New に渡せるプロバイダーの名前の一覧。
 var Providers = []string{ProviderOpenAI, ProviderAnthropic, ProviderGoogle, ProviderOpenAICompatible}
 
-// maxRetries は、混んでいる(429)ときやサーバーの誤り(5xx)のときにやり直す回数。
+// maxRetries は、混んでいる(429)ときやサーバーのエラー(5xx)のときにやり直す回数。
 const maxRetries = 2
 
 // New はプロバイダーのクライアントを作る。
@@ -127,7 +127,7 @@ func argsJSON(args json.RawMessage) json.RawMessage {
 
 // parseArgs はモデルが返した引数の文字列を JSON にする。
 // JSON として読めないときは、その文字列を JSON の文字列にして返す。
-// こうすると呼ぶ側の引数の検査で誤りになり、モデルに直させられる。
+// こうすると呼ぶ側の引数の検査でエラーになり、モデルに直させられる。
 func parseArgs(s string) json.RawMessage {
 	if strings.TrimSpace(s) == "" {
 		return json.RawMessage("{}")
