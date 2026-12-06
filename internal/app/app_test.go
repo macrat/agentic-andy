@@ -598,23 +598,27 @@ func TestInvestigatedFailureIsReportedAfterRestart(t *testing.T) {
 	}
 }
 
-// シナリオからチャット画面にメッセージを送れる。送り先として承認に出る。
+// シナリオからチャット画面にメッセージを送れる。チャット画面はアプリの中なので、送り先にならず承認も要らない。
 func TestScenarioPostsToChat(t *testing.T) {
 	a, _ := openApp(t)
-	res, err := a.SaveTask(AuthorHuman, "", spec(`[{"id": "c", "op": "chat.send", "with": {"text": "\"3 件送りました\""}}]`))
+	chat := `[{"id": "c", "op": "chat.send", "with": {"text": "\"3 件送りました\""}}]`
+	_, rep := a.Check(json.RawMessage(`{"steps": `+chat+`}`), nil)
+	if ds := testutil.Dests(rep); len(ds) != 0 {
+		t.Fatalf("送り先: %v", ds)
+	}
+	if msg, err := a.requestOneShot(json.RawMessage(`{"steps": `+chat+`}`), "報告", true); err != nil || !strings.HasPrefix(msg, "実行 ") {
+		t.Fatalf("承認なしで始まらない: %q %v", msg, err)
+	}
+	res, err := a.SaveTask(AuthorHuman, "", spec(chat))
 	if err != nil {
 		t.Fatal(err)
-	}
-	v, _ := a.TaskView(res.Task.ID)
-	var rep scenario.Report
-	json.Unmarshal(v.Active.Report, &rep)
-	if ds := testutil.Dests(&rep); !slices.Equal(ds, []string{scenario.DestChat}) {
-		t.Fatalf("送り先: %v", ds)
 	}
 	run, _ := a.StartTask(res.Task.ID, RunTrigger{Type: TriggerManual}, "")
 	waitRun(t, a, run.ID, store.RunSucceeded)
 	msgs, _ := a.db.Chat(0, 10)
-	if m := msgs[len(msgs)-1]; m.Role != "coordinator" || !strings.Contains(m.Text, "タスク「テスト」") || !strings.Contains(m.Text, "3 件送りました") {
-		t.Fatalf("チャットのメッセージ: %+v", m)
+	if !slices.ContainsFunc(msgs, func(m *store.ChatMessage) bool {
+		return m.Role == "coordinator" && strings.Contains(m.Text, "タスク「テスト」") && strings.Contains(m.Text, "3 件送りました")
+	}) {
+		t.Fatalf("チャットのメッセージ: %+v", msgs)
 	}
 }

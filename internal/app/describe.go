@@ -25,8 +25,6 @@ func endpointLabel(name string) string {
 		return "データストア"
 	case scenario.SrcArtifact:
 		return "アーティファクト"
-	case scenario.DestChat:
-		return "チャット画面"
 	case scenario.SrcTrigger:
 		return "起動のきっかけ"
 	case scenario.DestJev:

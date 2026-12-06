@@ -478,12 +478,7 @@ var chatSend = &engine.Op{
 		Name:    "chat.send",
 		Summary: "アプリのチャット画面にメッセージを送る(結果の報告など)。Markdown で書ける",
 		Args:    []ArgSpec{{Name: "text", Type: TString, Required: true}},
-		Analyze: func(c *OpCheck) *Type {
-			c.Send(DestChat, c.Arg("text"))
-			return nil
-		},
 	},
-	Sends: true,
 	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
 		text, err := engine.ArgString(args, "text")
 		if err != nil {
