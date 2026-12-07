@@ -24,9 +24,10 @@ type State struct {
 	// Pending は、送信している途中のステップの id。送信の途中で止まったか、送ったあとで失敗すると残り、
 	// 再開したときは送信済みとみなして先へ進む(二重に送らないため)。
 	Pending string `json:"pending,omitempty"`
-	// Counted は、Pending のステップを上限の回数にもう数えたか(再開で二度数えないため)。
+	// Counted は、Pending のステップを上限の回数にもう数えたか、数えるよう Uncounted に入れたか(再開で二度数えないため)。
 	Counted bool `json:"counted,omitempty"`
-	// Uncounted は、実行したのに記録を残せず、上限の回数に数えられなかったもの(再開で数える)。
+	// Uncounted は、上限の回数にまだ数えていないもの(再開で数える)。実行したのに記録を残せなかったものと、
+	// 送信の途中で止まったステップ。
 	Uncounted []Uncounted `json:"uncountedOps,omitempty"`
 }
 
@@ -470,6 +471,25 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 	if err := m.prepare(); err != nil {
 		return Outcome{Status: Failed, Step: m.State.Position(), Error: err.Error()}
 	}
+	if p := m.State.Pending; p != "" && !m.State.Counted {
+		// 送ったものとして、上限の回数に数える(直したシナリオなら、Rebase が直す前の操作で入れてある)。
+		if ix, ok := m.index[p]; ok {
+			m.State.Uncounted = append(m.State.Uncounted, Uncounted{Step: p, Op: ix.step.Op})
+		}
+		m.State.Counted = true
+	}
+	// 数えていないものは、先へ進めないとき(結果のない送信の途中など)も数える。
+	// 1 つずつ残し、途中で失敗しても数えた分は数え直さない。
+	for len(m.State.Uncounted) > 0 {
+		u := m.State.Uncounted[0]
+		if err := m.Journal.Log(Event{Step: u.Step, Kind: EventOp, Message: u.Op}); err != nil {
+			return m.fail(u.Step, "実行の記録を保存できません: "+err.Error())
+		}
+		m.State.Uncounted = m.State.Uncounted[1:]
+		if err := m.Journal.Save(m.State); err != nil {
+			return m.fail(u.Step, "実行の状態を保存できません: "+err.Error())
+		}
+	}
 	if p := m.State.Pending; p != "" {
 		// 送ったあとで止まったか失敗したステップは、二重に送らないように送信済みとみなして先へ進む。
 		// その結果は分からないので、結果を変数に入れるステップなら進まない(型のとおりの値を入れられないため)。
@@ -486,10 +506,6 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 		if err := m.takeLogErr(); err != nil {
 			return Outcome{Status: Failed, Step: p, Error: err.Err.Error()}
 		}
-		if ix, ok := m.index[p]; ok && !m.State.Counted {
-			// 送ったものとして、上限の回数に数える(直したシナリオなら、Rebase が直す前の操作で入れてある)。
-			m.State.Uncounted = append(m.State.Uncounted, Uncounted{Step: p, Op: ix.step.Op})
-		}
 		m.State.Pending, m.State.Counted = "", false
 		// 送信の途中のステップが列ごと消えていれば、終えたものとして抜けている(Rebase)。
 		if atPending {
@@ -497,17 +513,6 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 		}
 		if err := m.Journal.Save(m.State); err != nil { // 越えたことを残す(次のステップの前に終わっても、再開で二度送らない)
 			return m.fail(p, "実行の状態を保存できません: "+err.Error())
-		}
-	}
-	// 記録を残せずに数えられなかったものを数える。1 つずつ残し、途中で失敗しても数えた分は数え直さない。
-	for len(m.State.Uncounted) > 0 {
-		u := m.State.Uncounted[0]
-		if err := m.Journal.Log(Event{Step: u.Step, Kind: EventOp, Message: u.Op}); err != nil {
-			return m.fail(u.Step, "実行の記録を保存できません: "+err.Error())
-		}
-		m.State.Uncounted = m.State.Uncounted[1:]
-		if err := m.Journal.Save(m.State); err != nil {
-			return m.fail(u.Step, "実行の状態を保存できません: "+err.Error())
 		}
 	}
 	for {
@@ -888,12 +893,13 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 		if m.parent == nil {
 			// 送ったなら送信の途中のまま残し、再開で送信済みとみなす(もう数えたので、再開では数えない)。
 			// 何も送らなかったなら、再開でこのステップをやり直す。
-			if sent {
+			wait := errors.As(err, new(*ErrWait))
+			if sent && !wait { // 待つなら、送り終えて次へ進む
 				m.State.Pending, m.State.Counted = s.ID, true
 			}
 			if serr := m.Journal.Save(m.State); serr != nil {
 				serr = fmt.Errorf("実行の状態を保存できません: %w", serr)
-				if errors.As(err, new(*ErrWait)) {
+				if wait {
 					return nil, serr // 待つことに紛れさせず、失敗にする
 				}
 				return nil, errors.Join(err, serr)

@@ -526,7 +526,7 @@ func TestUncertainSendIsNotRepeated(t *testing.T) {
 	if out := m.Run(context.Background()); out.Status != engine.Failed {
 		t.Fatalf("%+v", out)
 	}
-	if j.Events[0].Kind != "uncertain" {
+	if !slices.ContainsFunc(j.Events, func(e engine.Event) bool { return e.Kind == engine.EventUncertain }) {
 		t.Fatalf("%+v", j.Events)
 	}
 	m2 := &engine.Machine{Scenario: s, Ops: cat, State: j.Restore(t), Journal: j, Env: m.Env}
@@ -541,6 +541,28 @@ func TestUncertainSendIsNotRepeated(t *testing.T) {
 		t.Fatalf("次のステップが実行されていません: %v", v)
 	}
 	// 送ったものとして、上限の回数に一度だけ数える。
+	if n, _ := j.CountSince("s", time.Time{}); n != 1 {
+		t.Fatalf("上限の回数に %d 回数えました", n)
+	}
+}
+
+// 送信の途中で止まったのが最後のステップなら、次のステップの前の保存がないまま終わることがあるので、越えたことを再開ですぐ残す。
+func TestUncertainLastSendIsNotRepeated(t *testing.T) {
+	s := parse(t, `{"steps": [{"id": "s", "op": "store.set", "args": {"key": "k", "value": 1}}], "output": "\"x\" | tonumber"}`)
+	m, j := newMachine(t, s, catalog())
+	m.State.Pending = "s"
+	if err := j.Save(m.State); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		m2 := &engine.Machine{Scenario: s, Ops: catalog(), State: j.Restore(t), Journal: j, Env: m.Env}
+		if out := m2.Run(context.Background()); out.Status != engine.Failed {
+			t.Fatalf("%+v", out)
+		}
+	}
+	if _, ok, _ := m.Env.Services.(*testutil.Services).StoreGet("k"); ok {
+		t.Fatal("送信の途中で止まったステップをもう一度実行しました")
+	}
 	if n, _ := j.CountSince("s", time.Time{}); n != 1 {
 		t.Fatalf("上限の回数に %d 回数えました", n)
 	}
@@ -1314,5 +1336,23 @@ func TestUncertainSendIsCountedAsPreviousOp(t *testing.T) {
 	}
 	if !slices.Equal(ops, []string{"s:store.set"}) {
 		t.Fatalf("%v", ops)
+	}
+}
+
+// 結果のない送信の途中で先へ進めなくても、数えていないものと送信の途中のステップは数える。
+func TestUncountedAreCountedEvenIfResumeStops(t *testing.T) {
+	s := parse(t, `{"steps": [{"id": "s", "op": "store.set", "args": {"key": "k", "value": 1}, "as": "r"}]}`)
+	m, j := newMachine(t, s, catalog())
+	m.State.Pending = "s"
+	m.State.Uncounted = []engine.Uncounted{{Step: "a", Op: "test.send"}}
+	if out := m.Run(context.Background()); out.Status != engine.Failed || !strings.Contains(out.Error, "結果 r がありません") {
+		t.Fatalf("%+v", out)
+	}
+	m2 := &engine.Machine{Scenario: s, Ops: catalog(), State: j.Restore(t), Journal: j, Env: m.Env}
+	m2.Run(context.Background())
+	for _, id := range []string{"a", "s"} {
+		if n, _ := j.CountSince(id, time.Time{}); n != 1 {
+			t.Fatalf("%s を上限の回数に %d 回数えました", id, n)
+		}
 	}
 }
