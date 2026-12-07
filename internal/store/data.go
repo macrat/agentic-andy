@@ -134,7 +134,7 @@ func (d *DB) ArtifactSave(name string, data []byte) error {
 	d.artifactMu.Lock() // 使われていないファイルを消すのと重ねない
 	defer d.artifactMu.Unlock()
 	file := strings.ToLower(rand.Text())
-	if err := roots.content.WriteFile(file, data, 0o600); err != nil {
+	if err := writeSynced(roots.content, file, data); err != nil {
 		return errors.Join(err, removeIfExists(roots.content, file))
 	}
 	var old sql.NullString
@@ -155,6 +155,19 @@ func (d *DB) ArtifactSave(name string, data []byte) error {
 	return nil
 }
 
+// writeSynced はファイルを書き、ディスクに届くまで待つ(行を変えたあとに、電源が落ちても中身が残るように)。
+func writeSynced(root *os.Root, name string, data []byte) error {
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	return errors.Join(err, f.Close())
+}
+
 func removeIfExists(root *os.Root, name string) error {
 	if err := root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -173,7 +186,8 @@ func (d *DB) ArtifactRead(name string) ([]byte, error) {
 	}
 	defer roots.Close()
 	// 読む前に置き換えられて前の中身が消えたら、新しい中身を読み直す。
-	for try := 0; ; try++ {
+	missing := ""
+	for {
 		var file string
 		err := d.db.QueryRow(`SELECT file FROM artifacts WHERE name = ?`, name).Scan(&file)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -184,13 +198,13 @@ func (d *DB) ArtifactRead(name string) ([]byte, error) {
 		}
 		root, p := roots.of(name, file)
 		b, err := root.ReadFile(p)
-		if errors.Is(err, os.ErrNotExist) {
-			if try < 2 {
-				continue
-			}
+		if !errors.Is(err, os.ErrNotExist) {
+			return b, err
+		}
+		if file == missing { // 置き換えられていないのに、中身がない
 			return nil, fmt.Errorf("アーティファクト %s の中身のファイルがありません(データフォルダから消されたかもしれません)", name)
 		}
-		return b, err
+		missing = file
 	}
 }
 
@@ -214,64 +228,65 @@ func (d *DB) ArtifactList(prefix string) ([]engine.ArtifactInfo, error) {
 	return out, rows.Err()
 }
 
-// DeleteArtifactsBefore は t より前に保存したアーティファクトを消す。
+// DeleteArtifactsBefore は t より前に保存したアーティファクトを消し、どの行も指していない中身のファイルを片付ける。
 func (d *DB) DeleteArtifactsBefore(t time.Time) (int, error) {
-	res, err := d.db.Exec(`DELETE FROM artifacts WHERE saved_at < ?`, t.UnixMilli())
-	if err != nil {
-		return 0, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	return int(n), d.sweepArtifacts()
-}
-
-// sweepArtifacts は、表のどの行も指していないファイルと、空になったフォルダを消す。
-func (d *DB) sweepArtifacts() error {
 	roots, err := d.artifactRoots()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer roots.Close()
-	d.artifactMu.Lock()
+	d.artifactMu.Lock() // 保存と重ねない
 	defer d.artifactMu.Unlock()
-	used := map[*os.Root]map[string]bool{roots.named: {}, roots.content: {}}
-	rows, err := d.db.Query(`SELECT name, file FROM artifacts`)
+	rows, err := d.db.Query(`DELETE FROM artifacts WHERE saved_at < ? RETURNING name, file`, t.UnixMilli())
 	if err != nil {
-		return err
+		return 0, err
 	}
+	var named []string
+	n := 0
 	for rows.Next() {
 		var name, file string
 		if err := rows.Scan(&name, &file); err != nil {
 			rows.Close()
-			return err
+			return 0, err
 		}
-		root, p := roots.of(name, file)
-		used[root][p] = true
+		n++
+		if file == "" {
+			named = append(named, name)
+		}
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return 0, err
+	}
+	var errs []error
+	// artifacts/<名前> の中身は、消した行のものだけを消す(ファイル名の表し方が OS で変わることがあり、行と突き合わせられないため)。
+	for _, name := range named {
+		errs = append(errs, inUseLater(removeIfExists(roots.named, name)))
+		for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
+			errs = append(errs, inUseLater(removeIfEmpty(roots.named, dir)))
+		}
+	}
+	errs = append(errs, d.sweepContent(roots))
+	return n, errors.Join(errs...)
+}
+
+// sweepContent は、どの行も指していない中身のファイルを消す。
+func (d *DB) sweepContent(roots *artifactRoots) error {
+	used := map[string]bool{}
+	files, err := queryStrings(d.db, `SELECT file FROM artifacts WHERE file != ''`)
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		used[f] = true
+	}
+	entries, err := fs.ReadDir(roots.content.FS(), ".")
+	if err != nil {
 		return err
 	}
 	var errs []error
-	for _, root := range []*os.Root{roots.named, roots.content} {
-		var dirs []string
-		err := fs.WalkDir(root.FS(), ".", func(p string, e fs.DirEntry, err error) error {
-			switch {
-			case err != nil:
-				errs = append(errs, err)
-			case e.IsDir():
-				if p != "." {
-					dirs = append(dirs, p)
-				}
-			case !used[root][p]:
-				errs = append(errs, inUseLater(removeIfExists(root, p)))
-			}
-			return nil
-		})
-		errs = append(errs, err)
-		for i := len(dirs) - 1; i >= 0; i-- { // 深いものから
-			errs = append(errs, inUseLater(removeIfEmpty(root, dirs[i])))
+	for _, e := range entries {
+		if !used[e.Name()] {
+			errs = append(errs, inUseLater(roots.content.RemoveAll(e.Name())))
 		}
 	}
 	return errors.Join(errs...)
