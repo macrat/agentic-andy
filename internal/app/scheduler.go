@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -93,7 +92,9 @@ func (a *App) notify(text string) {
 
 // folderFiles は監視フォルダで前回見たファイル(タスクとパスごと)。
 // 書き込み中のファイルを渡さないように、大きさが変わらなくなってから渡す。渡したものは andy.db に問い合わせ直さない。
-type folderFiles map[string]folderFile
+type folderFiles map[fileKey]folderFile
+
+type fileKey struct{ task, path string }
 
 // keep は、タスク taskID(空ならすべて)について前に見たもの sizes を引き継ぐ。
 func (next folderFiles) keep(sizes folderFiles, taskID string) {
@@ -101,7 +102,7 @@ func (next folderFiles) keep(sizes folderFiles, taskID string) {
 		return
 	}
 	for k, v := range sizes {
-		if taskID == "" || strings.HasPrefix(k, taskID+"\x00") {
+		if taskID == "" || k.task == taskID {
 			next[k] = v
 		}
 	}
@@ -119,7 +120,7 @@ func (a *App) scanFolder(taskID string, tr Trigger, sizes, next folderFiles) {
 	entries, err := os.ReadDir(folder)
 	if err != nil {
 		// 読めない間は監視できないので、読めなくなったときに一度だけ知らせる。
-		key := taskID + "\x00" + folder
+		key := fileKey{taskID, folder}
 		if !sizes[key].unreadable && !next[key].unreadable { // 同じフォルダを見るトリガーが複数あっても一度だけ
 			a.notify(fmt.Sprintf("タスク「%s」の監視フォルダ %s を読めないので、監視できません: %v", a.taskTitle(taskID), folder, err))
 		}
@@ -138,7 +139,7 @@ func (a *App) scanFolder(taskID string, tr Trigger, sizes, next folderFiles) {
 			continue
 		}
 		path := filepath.Join(folder, e.Name())
-		key := taskID + "\x00" + path
+		key := fileKey{taskID, path}
 		cur := folderFile{size: info.Size(), mtime: info.ModTime().UnixMilli()}
 		prev, ok := sizes[key]
 		if ok && prev.size == cur.size && prev.mtime == cur.mtime {
