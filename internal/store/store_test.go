@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -94,7 +95,17 @@ func TestArtifactsStayInDataFolder(t *testing.T) {
 	if b, err := d.ArtifactRead("a/b.txt"); err != nil || string(b) != "hi" {
 		t.Fatal(b, err)
 	}
-	if l, _ := d.ArtifactList("a/"); len(l) != 1 || l[0].Size != 2 {
+	// 上書きは置き換えでするので、書くために使ったファイルは残らない。
+	if err := d.ArtifactSave("a/b.txt", []byte("hey"), "t"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := d.ArtifactRead("a/b.txt"); string(b) != "hey" {
+		t.Fatal(string(b))
+	}
+	if files, _ := filepath.Glob(filepath.Join(d.dir, "artifacts", "a", "*")); len(files) != 1 {
+		t.Fatal(files)
+	}
+	if l, _ := d.ArtifactList("a/"); len(l) != 1 || l[0].Size != 3 {
 		t.Fatal(l)
 	}
 	if n, _ := d.DeleteArtifactsBefore(time.Now().Add(time.Second)); n != 1 {

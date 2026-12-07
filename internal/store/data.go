@@ -1,6 +1,7 @@
 package store
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -97,13 +98,25 @@ func (d *DB) ArtifactSave(name string, data []byte, taskID string) error {
 			return err
 		}
 	}
-	if err := root.WriteFile(name, data, 0o600); err != nil {
-		return err
+	// 別の名前に書いてから置き換える。書いている途中で読んでも、失敗しても、前のものか新しいもののどちらかになる。
+	tmp := name + ".saving-" + rand.Text()
+	if err := root.WriteFile(tmp, data, 0o600); err != nil {
+		return errors.Join(err, removeIfExists(root, tmp))
+	}
+	if err := root.Rename(tmp, name); err != nil {
+		return errors.Join(err, removeIfExists(root, tmp))
 	}
 	_, err = d.db.Exec(`INSERT INTO artifacts (name, size, task_id, saved_at) VALUES (?, ?, ?, ?)
 		ON CONFLICT(name) DO UPDATE SET size = excluded.size, task_id = excluded.task_id, saved_at = excluded.saved_at`,
 		name, len(data), taskID, now())
 	return err
+}
+
+func removeIfExists(root *os.Root, name string) error {
+	if err := root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func (d *DB) ArtifactRead(name string) ([]byte, error) {
