@@ -721,8 +721,8 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 	v, err := op.Run(ctx, x, args)
 	m.State.Pending = ""
 	if op.Sends && m.parent != nil {
-		// 成功したか、送り始めてから失敗したなら、呼んだステップも送ったものとする(Op.Sends の決まり)。
-		if err == nil || x.sent {
+		// 送ったなら、呼んだステップも送ったものとする(Op.Sends の決まり)。
+		if x.sent.Load() {
 			m.parent.markSent()
 		}
 		if serr := m.parent.sending(false); serr != nil {
@@ -736,10 +736,10 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 		}
 	}
 	if err != nil {
-		if x.sent {
+		if x.sent.Load() {
 			// 送ってから失敗したものも、上限の回数に数える。
 			m.log(Event{Step: s.ID, Kind: EventOp, Message: s.Op})
-		} else if op.Sends && ctx.Err() == nil {
+		} else if op.Sends {
 			// 何も送らずに失敗したので、再開したらこのステップをやり直す。
 			if serr := m.Journal.Save(m.State); serr != nil {
 				return nil, errors.Join(err, fmt.Errorf("実行の状態を保存できません: %w", serr))

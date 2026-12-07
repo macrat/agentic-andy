@@ -483,15 +483,16 @@ func TestToolScenarioSendMarksTheCallerPending(t *testing.T) {
 		t.Fatalf("問い合わせをやり直していません: asks=%d %+v", asks, out)
 	}
 
-	// ツールのシナリオの送る操作を終えてから止まったとき、その操作が送ったなら(Sent を呼ばない store.set のように、
-	// 成功したことで送ったと分かるものも)、二重に送らないよう送信の途中のままにする。送る前に失敗したか
-	// 止められたなら(Sent を呼んでいない)、何も送っていないので再開でやり直す。
+	// ツールのシナリオの送る操作を終えてから止まったとき、その操作が送ったなら(Sent を呼んだなら)、
+	// 二重に送らないよう送信の途中のままにする。送らずに終えたか、送る前に失敗したか止められたなら、
+	// 何も送っていないので再開でやり直す。
 	for _, c := range []struct {
 		name    string
 		run     func(ctx context.Context, stop func()) error
 		pending string
 	}{
-		{"成功した", func(context.Context, func()) error { return nil }, "ask"},
+		{"送って成功した", func(context.Context, func()) error { return nil }, "ask"},
+		{"何も送らずに成功した", func(context.Context, func()) error { return errNothingToSend }, ""},
 		{"送ってから失敗した", func(context.Context, func()) error { return errSentThenFailed }, "ask"},
 		{"送る前に失敗した", func(context.Context, func()) error { return errors.New("要素が見つかりません") }, ""},
 		{"送る前に止められた", func(ctx context.Context, stop func()) error { stop(); return ctx.Err() }, ""},
@@ -501,8 +502,11 @@ func TestToolScenarioSendMarksTheCallerPending(t *testing.T) {
 			op := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.send"}, Sends: true,
 				Run: func(ctx context.Context, call *engine.Call, args map[string]any) (any, error) {
 					err := c.run(ctx, stop)
-					if err == errSentThenFailed {
+					if err == nil || err == errSentThenFailed {
 						call.Sent("https://example.com", "送信")
+					}
+					if err == errNothingToSend {
+						err = nil // チェックがもう付いていた browser.check のように、送らずに終えた
 					}
 					return "ok", err
 				}}
@@ -567,7 +571,10 @@ func TestUnsavedPendingIsSavedWhenTheStepEnds(t *testing.T) {
 	}
 }
 
-var errSentThenFailed = errors.New("送ったあとで失敗しました")
+var (
+	errSentThenFailed = errors.New("送ったあとで失敗しました")
+	errNothingToSend  = errors.New("送るものがありませんでした")
+)
 
 // brokenLog は、記録(Log)だけが書けない Journal。
 type brokenLog struct{ *testutil.Journal }

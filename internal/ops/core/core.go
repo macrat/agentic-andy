@@ -356,7 +356,11 @@ var storeSet = &engine.Op{
 		if err != nil {
 			return nil, err
 		}
-		return nil, c.Env.Services.StoreSet(key, args["value"])
+		if err := c.Env.Services.StoreSet(key, args["value"]); err != nil {
+			return nil, err
+		}
+		c.Sent(DestStore, "キー "+key+" に書きました")
+		return nil, nil
 	},
 }
 
@@ -376,7 +380,11 @@ var storeDelete = &engine.Op{
 		if err != nil {
 			return nil, err
 		}
-		return nil, c.Env.Services.StoreDelete(key)
+		if err := c.Env.Services.StoreDelete(key); err != nil {
+			return nil, err
+		}
+		c.Sent(DestStore, "キー "+key+" を消しました")
+		return nil, nil
 	},
 }
 
@@ -450,7 +458,11 @@ var artifactSave = &engine.Op{
 				return nil, err
 			}
 		}
-		return nil, c.Env.Services.ArtifactSave(name, data, c.Env.TaskID)
+		if err := c.Env.Services.ArtifactSave(name, data, c.Env.TaskID); err != nil {
+			return nil, err
+		}
+		c.Sent(DestArtifact, name+" を残しました")
+		return nil, nil
 	},
 }
 

@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/macrat/agentic-andy/internal/scenario"
@@ -16,8 +17,8 @@ import (
 type Op struct {
 	*scenario.OpSpec
 	// Sends は外へ送る操作か。送信の途中で止まったときは、再開しても二重に送らない。
-	// 送る操作は、送ったかもしれない時点で Call.Sent を呼ぶ。成功したことで送ったと分かり、失敗したら何も
-	// 送っていない操作(andy.db への書き込みなど)は呼ばなくてよい。この決まりで、操作を終えたときに送ったかが分かる。
+	// 送る操作は、送ったかもしれない時点で Call.Sent を呼ぶ(呼ばずに終えたら、何も送っていない)。
+	// この決まりで、操作を終えたときに送ったかが分かる。分からないのは、操作の途中でアプリが落ちたときだけ。
 	// LLM のツールのシナリオを通してだけ送る操作(ai.chat)は false にする。そのシナリオで送り始めたときに、
 	// 呼んだステップを送信の途中にする(問い合わせだけなら、止まっても再開でやり直せる)。
 	Sends bool
@@ -146,8 +147,8 @@ type Call struct {
 	Step     string
 	Scenario *scenario.Scenario
 	machine  *Machine
-	sent     bool
-	unsaved  bool // 送信の途中を外したことを保存できていない
+	sent     atomic.Bool // Sent はほかの goroutine から呼ばれてもよい
+	unsaved  bool        // 送信の途中を外したことを保存できていない
 
 	sharedMu sync.Mutex
 	shared   map[string]bool
@@ -187,7 +188,7 @@ func (c *Call) Shared(dest, what string) {
 func (c *Call) sending(started bool) error {
 	m := c.machine
 	want := ""
-	if started || c.sent {
+	if started || c.sent.Load() {
 		want = c.Step
 	}
 	if m.State.Pending == want {
@@ -210,7 +211,7 @@ func (c *Call) sending(started bool) error {
 // markSent は、このステップと、それを呼んだステップを送ったものとする。
 func (c *Call) markSent() {
 	for p := c; p != nil; p = p.machine.parent {
-		p.sent = true
+		p.sent.Store(true)
 	}
 }
 
