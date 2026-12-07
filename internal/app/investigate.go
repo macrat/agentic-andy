@@ -57,7 +57,7 @@ func (a *App) investigate(ctx context.Context, runID string) {
 		return
 	}
 	run.Investigation = mustJSON(rec)
-	a.reportFailure(run)
+	a.reportFailure(run, rec)
 }
 
 func (a *App) investigateWithAI(ctx context.Context, run *store.Run, res *Investigation) error {
@@ -76,12 +76,7 @@ func (a *App) investigateWithAI(ctx context.Context, run *store.Run, res *Invest
 
 // reportFailure は調査の結果をコーディネーターに伝える。コーディネーターが直し方を添えて利用者に直すかを
 // 聞いたあとに、失敗カードを出す。
-func (a *App) reportFailure(run *store.Run) {
-	var res investigationRecord
-	if err := json.Unmarshal(run.Investigation, &res); err != nil {
-		a.Alert(fmt.Sprintf("実行 %s の調べた結果を読めません", run.ID), err)
-		res = investigationRecord{Investigation: Investigation{Cause: run.Error, Confidence: "低"}, Unavailable: "調べた結果を読めません: " + err.Error()}
-	}
+func (a *App) reportFailure(run *store.Run, res investigationRecord) {
 	title := a.taskTitle(run.TaskID)
 	a.coord.enqueue(turn{
 		text: fmt.Sprintf("[お知らせ] タスク「%s」(%s)の実行 %s がステップ %s で失敗しました。\n%s\n"+

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -352,8 +353,14 @@ func TestProbeDoesNotWaitOrResume(t *testing.T) {
 	}
 }
 
-// 調べ終える前に終了した失敗は、次に起動したときに調べ直して失敗カードを出す。
+// 調べ終える前に終了した失敗と、調べた結果を読めない失敗は、次に起動したときに調べ直して失敗カードを出す。
 func TestFailureIsInvestigatedAfterRestart(t *testing.T) {
+	for _, broken := range []bool{false, true} {
+		t.Run(fmt.Sprint(broken), func(t *testing.T) { testFailureIsInvestigatedAfterRestart(t, broken) })
+	}
+}
+
+func testFailureIsInvestigatedAfterRestart(t *testing.T, broken bool) {
 	e := newEnv(t)
 	a := e.open()
 	res, err := a.SaveTask(AuthorHuman, "", spec(`[{"id": "b", "fail": "\"だめ\""}]`))
@@ -372,6 +379,11 @@ func TestFailureIsInvestigatedAfterRestart(t *testing.T) {
 	run.Status, run.ErrorStep, run.Error = store.RunFailed, "b", "だめ"
 	if err := db.UpdateRun(run); err != nil {
 		t.Fatal(err)
+	}
+	if broken {
+		if _, err := db.SetInvestigation(run, "読めない"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	db.Close()
 	e.llm.Push(fakeai.Reply{Text: "調べました"})

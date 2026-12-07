@@ -211,6 +211,12 @@ func (d *DB) SetInvestigation(r *Run, v any) (bool, error) {
 	return n > 0, err
 }
 
+// ClearInvestigation は、実行の調べた結果を消す(読めない結果を調べ直すとき)。
+func (d *DB) ClearInvestigation(id string) error {
+	_, err := d.db.Exec(`UPDATE runs SET investigation = NULL WHERE id = ?`, id)
+	return err
+}
+
 // AddEvent は実行の記録を足す。
 func (d *DB) AddEvent(runID, taskID string, e Event) error {
 	_, err := d.db.Exec(`INSERT INTO run_events (run_id, seq, task_id, at, step, kind, message, data)
