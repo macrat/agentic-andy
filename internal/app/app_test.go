@@ -402,9 +402,14 @@ func TestFolderTrigger(t *testing.T) {
 	folder := t.TempDir()
 	sp := spec(`[{"id": "r", "op": "file.read", "with": {"path": "$trigger.file // \"\""}, "as": "x"},
 		{"id": "s", "op": "store.set", "args": {"key": "got"}, "with": {"value": "$x"}}]`)
-	sp.Triggers = []Trigger{{Type: TriggerFolder, Folder: folder, Pattern: "[*.txt"}}
-	if _, err := a.SaveTask(AuthorHuman, "", sp); err == nil || !strings.Contains(err.Error(), "パターン") {
-		t.Fatalf("読めないパターンを通します: %v", err)
+	for _, bad := range []string{"[*.txt", "a*[", "report*[", "*.pdf*[a-"} {
+		sp.Triggers = []Trigger{{Type: TriggerFolder, Folder: folder, Pattern: bad}}
+		if _, err := a.SaveTask(AuthorHuman, "", sp); err == nil || !strings.Contains(err.Error(), "パターン") {
+			t.Fatalf("読めないパターン %s を通します: %v", bad, err)
+		}
+	}
+	if err := checkPattern("[*]x*.pdf"); err != nil {
+		t.Fatal("[ ] の中の * で区切る", err)
 	}
 	sp.Triggers = []Trigger{{Type: TriggerFolder, Folder: folder, Pattern: "sub/*.txt"}}
 	if _, err := a.SaveTask(AuthorHuman, "", sp); err == nil || !strings.Contains(err.Error(), "は書けません") {
@@ -420,10 +425,16 @@ func TestFolderTrigger(t *testing.T) {
 	json.Unmarshal(mustTaskReport(t, a, res.Task.ID), &rep)
 	found := false
 	for _, r := range rep.Reads {
-		found = found || r.Source == scenario.SrcFolder(folder)
+		found = found || r.Source == scenario.SrcFolder(filepath.Join(folder, "*.TXT"))
 	}
 	if !found {
 		t.Fatal("監視フォルダを読むことが承認の情報に出ない", rep)
+	}
+	// AI がパターンを広げる変更は、受け取るファイルが変わるので承認を待つ。
+	wider := sp
+	wider.Triggers = []Trigger{{Type: TriggerFolder, Folder: folder}, {Type: TriggerFolder, Folder: folder, Pattern: "*.md"}}
+	if r, err := a.SaveTask(AuthorAI, res.Task.ID, wider); err != nil || r.Approval == "" {
+		t.Fatalf("パターンを広げる変更が承認を待たない: %+v %v", r, err)
 	}
 	p := filepath.Join(folder, "a.txt")
 	os.WriteFile(p, []byte("hello"), 0o600)

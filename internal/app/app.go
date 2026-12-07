@@ -47,7 +47,9 @@ type App struct {
 	// lifecycle は、実行を始める・終える・中止する・アプリを閉じるのを一つずつにする。
 	lifecycle sync.Mutex
 	closed    bool // andy.db を閉じた。lifecycle で守る
-	alerts    []string
+	// alertMu は、知らせを足す・閉じるのと、それを画面に伝えるのを一つずつにする(伝わる順番が入れ替わらないように)。
+	alertMu sync.Mutex
+	alerts  []string // alertMu で守る
 
 	coord *coordinator
 }

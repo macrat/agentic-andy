@@ -24,6 +24,15 @@ type Trigger struct {
 	Pattern string      `json:"pattern,omitempty" jsonschema:"folder で渡すファイルの名前のパターン(例: *.pdf。* と ? と [ ] が使える。大文字と小文字は区別しない)。省くとすべて。複数の拡張子を渡すときは、同じフォルダのトリガーをパターンごとに分ける"`
 }
 
+// source は、監視フォルダのトリガーで受け取るファイルの出どころ。パターンで受け取るファイルが変わるので、パターンも含める
+// (パターンを広げる変更も承認を求めるため)。
+func (t Trigger) source() string {
+	if t.Pattern == "" {
+		return scenario.SrcFolder(filepath.Clean(t.Folder))
+	}
+	return scenario.SrcFolder(filepath.Join(filepath.Clean(t.Folder), t.Pattern))
+}
+
 // matches は、監視フォルダのファイルの名前が pattern に当てはまるか(pattern は validate で確かめてある)。
 func (t Trigger) matches(name string) bool {
 	if t.Pattern == "" {
@@ -55,7 +64,7 @@ func (t Trigger) validate() error {
 		if !filepath.IsAbs(t.Folder) {
 			return fmt.Errorf("監視するフォルダ %q は絶対パスで書いてください", t.Folder)
 		}
-		if _, err := filepath.Match(t.Pattern, ""); err != nil {
+		if err := checkPattern(t.Pattern); err != nil {
 			return fmt.Errorf("ファイルの名前のパターン %q を読めません: %v", t.Pattern, err)
 		}
 		if strings.ContainsAny(t.Pattern, `/\`) {
@@ -63,6 +72,30 @@ func (t Trigger) validate() error {
 		}
 	default:
 		return fmt.Errorf("起動のきっかけ %q はありません(schedule か folder)", t.Type)
+	}
+	return nil
+}
+
+// checkPattern はパターンの全体を確かめる。filepath.Match は、当てはまらないとわかったところから先を確かめないので、
+// * で区切った部分([ ] の中の * では区切らない)ごとに確かめる。
+func checkPattern(p string) error {
+	start, inClass := 0, false
+	for i := 0; i <= len(p); i++ {
+		if i < len(p) {
+			switch p[i] {
+			case '[':
+				inClass = true
+			case ']':
+				inClass = false
+			}
+			if p[i] != '*' || inClass {
+				continue
+			}
+		}
+		if _, err := filepath.Match(p[start:i], ""); err != nil {
+			return err
+		}
+		start = i + 1
 	}
 	return nil
 }
@@ -105,7 +138,7 @@ func (a *App) Check(raw json.RawMessage, triggers []Trigger) (*scenario.Scenario
 	var folders []string
 	for _, t := range triggers {
 		if t.Type == TriggerFolder {
-			folders = append(folders, scenario.SrcFolder(filepath.Clean(t.Folder)))
+			folders = append(folders, t.source())
 		}
 	}
 	trig := scenario.Value{Type: triggerType, Sources: append([]string{scenario.SrcTrigger}, folders...)}
@@ -308,17 +341,19 @@ type TaskView struct {
 type VersionView struct {
 	*store.Version
 	Triggers []Trigger `json:"triggers"`
+	// Problem は、保存したトリガーを読めなかったときのエラー。読めないバージョンも見せて、直したり消したりできるようにする。
+	Problem string `json:"problem,omitempty"`
 }
 
-func versionView(v *store.Version) (*VersionView, error) {
+func versionView(v *store.Version) *VersionView {
 	if v == nil {
-		return nil, nil
+		return nil
 	}
 	triggers, err := parseTriggers(v.Triggers)
 	if err != nil {
-		return nil, err
+		return &VersionView{Version: v, Triggers: []Trigger{}, Problem: err.Error()}
 	}
-	return &VersionView{Version: v, Triggers: triggers}, nil
+	return &VersionView{Version: v, Triggers: triggers}
 }
 
 // versionView はタスクのバージョンを、トリガーを読んだ形で返す。
@@ -327,7 +362,7 @@ func (a *App) versionView(taskID string, version int) (*VersionView, error) {
 	if err != nil {
 		return nil, err
 	}
-	return versionView(v)
+	return versionView(v), nil
 }
 
 // parseTriggers は andy.db に保存したトリガーを読む。
@@ -354,18 +389,14 @@ func (a *App) TaskView(id string) (*TaskView, error) {
 		if err != nil {
 			return nil, err
 		}
-		if v.Active, err = versionView(av); err != nil {
-			return nil, err
-		}
+		v.Active = versionView(av)
 		triggers = v.Active.Triggers
 	}
 	pv, err := a.db.PendingVersion(id)
 	if err != nil {
 		return nil, err
 	}
-	if v.Pending, err = versionView(pv); err != nil {
-		return nil, err
-	}
+	v.Pending = versionView(pv)
 	if pv != nil {
 		if v.Approval, err = a.db.PendingApproval(id, store.ApprovalTask); err != nil {
 			return nil, err
@@ -393,6 +424,7 @@ type TaskRow struct {
 	Triggers   []Trigger `json:"triggers"`
 	Pending    bool      `json:"pending"`              // 承認待ちのバージョンがある
 	LastStatus string    `json:"lastStatus,omitempty"` // 最後の実行の状態
+	Problem    string    `json:"problem,omitempty"`    // 保存したトリガーを読めなかったときのエラー
 }
 
 // TaskRows はタスクの一覧を作った順に返す。
@@ -411,11 +443,12 @@ func (a *App) TaskRows() ([]*TaskRow, error) {
 	}
 	out := make([]*TaskRow, len(ss))
 	for i, s := range ss {
-		triggers, err := parseTriggers(s.Triggers)
-		if err != nil {
-			return nil, fmt.Errorf("タスク「%s」: %w", s.Title, err)
+		row := &TaskRow{Task: s.Task, Pending: s.Pending, LastStatus: s.LastStatus, Triggers: []Trigger{}}
+		if triggers, err := parseTriggers(s.Triggers); err != nil {
+			row.Problem = err.Error() // ほかのタスクは見せ、このタスクも開いて直せるようにする
+		} else {
+			row.Triggers = triggers
 		}
-		row := &TaskRow{Task: s.Task, Pending: s.Pending, LastStatus: s.LastStatus, Triggers: triggers}
 		row.TaskProgress = progress(s.Task, row.Triggers, byTask[s.ID])
 		out[i] = row
 	}

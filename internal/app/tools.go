@@ -123,8 +123,10 @@ func (a *App) tools(r role) []*agent.Tool {
 			}),
 		agent.NewTool("list_runs", "実行の記録の一覧。新しい順に返す。task_id を渡すとそのタスクだけ。",
 			func(ctx context.Context, in listRunsArgs) (string, error) {
-				if in.Limit <= 0 || in.Limit > 100 {
+				if in.Limit <= 0 {
 					in.Limit = 20
+				} else if in.Limit > 100 {
+					in.Limit = 100
 				}
 				runs, err := a.db.Runs(in.TaskID, in.Limit)
 				return agent.JSON(runs), err

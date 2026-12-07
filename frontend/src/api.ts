@@ -22,7 +22,7 @@ export type Task = {
 };
 export type Version = {
   taskId: string; version: number; scenario: Scenario; triggers: Trigger[]; report: Report;
-  author: "human" | "ai" | "import"; status: string; createdAt: string;
+  author: "human" | "ai" | "import"; status: string; createdAt: string; problem?: string;
 };
 export type Run = {
   id: string; taskId?: string; version?: number; trigger: Record<string, unknown>; status: RunStatus;
@@ -35,7 +35,7 @@ export type RunEvent = { seq: number; at: string; step: string; kind: string; me
 export type RunView = Run & { taskTitle?: string; events: RunEvent[]; canResume: boolean; canCancel: boolean; awaitingDecision: boolean };
 export type TaskProgress = { nextRun?: string; running: number; waiting: string[] };
 export type TaskView = Task & TaskProgress & { active?: Version; pending?: Version; approval?: string; lastRun?: Run };
-export type TaskRow = Task & TaskProgress & { triggers: Trigger[]; pending: boolean; lastStatus?: RunStatus };
+export type TaskRow = Task & TaskProgress & { triggers: Trigger[]; pending: boolean; lastStatus?: RunStatus; problem?: string };
 export type ChatMessage = {
   id: number; at: string; role: "user" | "coordinator"; text: string;
   cardKind?: "approval" | "secret" | "failure"; cardRef?: string; attachments?: string[];

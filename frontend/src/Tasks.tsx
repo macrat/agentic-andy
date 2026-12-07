@@ -44,6 +44,7 @@ function Row({ t, selected }: { t: TaskRow; selected: boolean }) {
         {t.nextRun && ` ・ 次回 ${timeText(t.nextRun)}`}
         {t.waiting.length > 0 && ` ・ 待機中(${t.waiting.map(timeText).join("、")} に再開)`}
       </div>
+      {t.problem && <div class="error-text">{t.problem}</div>}
     </div>
   );
 }
@@ -107,6 +108,7 @@ export function TaskDetail({ id }: { id: string }) {
           {!isNew && <button onClick={() => reset()}>キャンセル</button>}
         </div>
       )}
+      {[task?.active, task?.pending].map((v) => v?.problem && <div class="error-text" key={v.version}>バージョン {v.version}: {v.problem}</div>)}
       {error && <div class="error-text">{error}</div>}
       {marks.general.map((m) => <div class="error-text" key={m}>{m}</div>)}
 

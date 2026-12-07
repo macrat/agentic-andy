@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -51,12 +52,14 @@ func (a *App) tick(last, now time.Time, sizes, next folderFiles) {
 	active, err := a.db.ActiveTriggers()
 	if err != nil {
 		a.Alert("スケジュールと監視フォルダのタスクを読めません", err)
+		next.keep(sizes, "") // 見られなかったので、前に見たものを覚えておく
 		return
 	}
 	for taskID, raw := range active {
 		triggers, err := parseTriggers(raw)
 		if err != nil {
 			a.Alert(fmt.Sprintf("タスク「%s」を起動できません", a.taskTitle(taskID)), err)
+			next.keep(sizes, taskID)
 			continue
 		}
 		for _, tr := range triggers {
@@ -91,6 +94,18 @@ func (a *App) notify(text string) {
 // folderFiles は監視フォルダで前回見たファイル(タスクとパスごと)。
 // 書き込み中のファイルを渡さないように、大きさが変わらなくなってから渡す。渡したものは andy.db に問い合わせ直さない。
 type folderFiles map[string]folderFile
+
+// keep は、タスク taskID(空ならすべて)について前に見たもの sizes を引き継ぐ。
+func (next folderFiles) keep(sizes folderFiles, taskID string) {
+	if next == nil {
+		return
+	}
+	for k, v := range sizes {
+		if taskID == "" || strings.HasPrefix(k, taskID+"\x00") {
+			next[k] = v
+		}
+	}
+}
 
 type folderFile struct {
 	size, mtime int64

@@ -97,12 +97,12 @@ func (a *App) ApprovalView(id string) (*ApprovalView, error) {
 		// 読めないバージョンがあっても、カードは出してキャンセルできるようにする。
 		var errs []error
 		if ap.Version > 0 {
-			if v.Version, err = a.versionView(ap.TaskID, ap.Version); err != nil {
+			if v.Version, err = a.readableVersion(ap.TaskID, ap.Version); err != nil {
 				errs = append(errs, fmt.Errorf("承認するバージョン %d を読めません: %w", ap.Version, err))
 			}
 		}
 		if active := v.Task.ActiveVersion; active > 0 && active != ap.Version {
-			if v.Previous, err = a.versionView(ap.TaskID, active); err != nil {
+			if v.Previous, err = a.readableVersion(ap.TaskID, active); err != nil {
 				errs = append(errs, fmt.Errorf("いま動いているバージョン %d を読めません: %w", active, err))
 			}
 		}
@@ -114,6 +114,15 @@ func (a *App) ApprovalView(id string) (*ApprovalView, error) {
 		v.OneShot = ap.Payload
 	}
 	return v, nil
+}
+
+// readableVersion は、トリガーまで読めたバージョン。
+func (a *App) readableVersion(taskID string, version int) (*VersionView, error) {
+	v, err := a.versionView(taskID, version)
+	if err == nil && v.Problem != "" {
+		return nil, errors.New(v.Problem)
+	}
+	return v, err
 }
 
 // Decide は承認カードのボタンを押したときの処理。edited は、単発実行の承認で利用者がカードの上で直したシナリオ(直していなければ空)。
@@ -135,7 +144,7 @@ func (a *App) Decide(id, decision string, edited json.RawMessage) error {
 	approved := decision != DecisionCancel && decision != DecisionReject
 	if approved && ap.Kind == store.ApprovalTask {
 		// 利用者が見られなかったバージョンは承認させない。
-		if _, err := a.versionView(ap.TaskID, ap.Version); err != nil && !errors.Is(err, store.ErrNotFound) {
+		if _, err := a.readableVersion(ap.TaskID, ap.Version); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("承認するバージョンを読めないので承認できません: %w", err)
 		}
 	}
