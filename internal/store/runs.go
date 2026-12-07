@@ -169,7 +169,7 @@ func (r *Run) Ended() bool {
 }
 
 // UpdateRun は実行の結果と状態を保存する。終わったなら終了時刻も入れる。
-// 動き始めた実行は、前の失敗の調べた結果を消す(次に失敗したら調べ直す)。
+// 動き始めた実行と、前と違うエラーで失敗した実行は、前の失敗の調べた結果を消す(新しい失敗を調べ直す)。
 func (d *DB) UpdateRun(r *Run) error {
 	var ended, wait any
 	if r.Ended() {
@@ -185,9 +185,12 @@ func (d *DB) UpdateRun(r *Run) error {
 	if r.Status == RunRunning {
 		r.Investigation = nil
 	}
-	_, err := d.db.Exec(`UPDATE runs SET status = ?, output = ?, error_step = ?, error = ?, wait_until = ?, ended_at = ?, version = ?, scenario = ?, decision = ?,
-		investigation = CASE WHEN ? = ? THEN NULL ELSE investigation END WHERE id = ?`,
-		r.Status, out, r.ErrorStep, r.Error, wait, ended, r.Version, string(r.Scenario), r.Decision, r.Status, RunRunning, r.ID)
+	// SET の右辺の列は、書き換える前の値。
+	_, err := d.db.Exec(`UPDATE runs SET
+		investigation = CASE WHEN ?1 = ?2 OR (?1 = ?3 AND (error_step IS NOT ?4 OR error IS NOT ?5)) THEN NULL ELSE investigation END,
+		status = ?1, output = ?6, error_step = ?4, error = ?5, wait_until = ?7, ended_at = ?8, version = ?9, scenario = ?10, decision = ?11
+		WHERE id = ?12`,
+		r.Status, RunRunning, RunFailed, r.ErrorStep, r.Error, out, wait, ended, r.Version, string(r.Scenario), r.Decision, r.ID)
 	return err
 }
 

@@ -853,3 +853,26 @@ func TestDecideWithNullEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestOldPauseCarriesOver(t *testing.T) {
+	e := newEnv(t)
+	db, err := store.Open(e.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 設定の中に一時停止を置いていたころの andy.db。
+	if err := db.SetSetting(settingsKey, map[string]any{"connections": []any{}, "paused": true}); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	a := e.open() // 開くときに設定を保存するので、古い値はここで消える
+	if p, err := a.Paused(); err != nil || !p {
+		t.Fatalf("一時停止が引き継がれない: %v %v", p, err)
+	}
+	a.Close()
+	a = e.open()
+	defer a.Close()
+	if p, _ := a.Paused(); !p {
+		t.Fatal("開き直すと一時停止が外れる")
+	}
+}

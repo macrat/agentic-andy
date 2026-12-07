@@ -55,6 +55,10 @@ func Open(opts Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := carryOverPause(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("一時停止の設定を読めません: %w", err)
+	}
 	keys := opts.Secrets
 	if keys == nil {
 		keys = secret.NewKeychain(opts.DataDir)
@@ -213,6 +217,22 @@ func (a *App) Paused() (bool, error) {
 	var paused bool
 	_, err := a.db.GetSetting(pausedKey, &paused)
 	return paused, err
+}
+
+// carryOverPause は、設定の中に一時停止を置いていたころの andy.db の一時停止を pausedKey に移す。
+// 設定を保存すると古い値は消えるので、開いたときに移す。
+func carryOverPause(db *store.DB) error {
+	var paused bool
+	if found, err := db.GetSetting(pausedKey, &paused); found || err != nil {
+		return err
+	}
+	var old struct {
+		Paused bool `json:"paused"`
+	}
+	if _, err := db.GetSetting(settingsKey, &old); err != nil || !old.Paused {
+		return err
+	}
+	return db.SetSetting(pausedKey, true)
 }
 
 // SetPaused はスケジュールと監視フォルダによる起動を止める・再開する。

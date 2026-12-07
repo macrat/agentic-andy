@@ -173,6 +173,21 @@ func TestRefailedRunIsInvestigatedAgain(t *testing.T) {
 	if got, _ := d.Run("r1"); got.Investigation != nil {
 		t.Fatalf("前の失敗の調べた結果が残っています: %s", got.Investigation)
 	}
+	// 違うエラーでまた失敗したら(再開できなかったときなど)、前の失敗の調べた結果を消す。同じ失敗の保存では消さない。
+	r.Status, r.Error = RunFailed, "前のエラー"
+	d.UpdateRun(r)
+	d.SetInvestigation(r, map[string]string{"cause": "前"})
+	d.UpdateRun(r)
+	if got, _ := d.Run("r1"); got.Investigation == nil {
+		t.Fatal("同じ失敗の保存で調べた結果を消しました")
+	}
+	r.Error = "続けられません"
+	d.UpdateRun(r)
+	if got, _ := d.Run("r1"); got.Investigation != nil {
+		t.Fatalf("違うエラーの失敗に前の調べた結果が残っています: %s", got.Investigation)
+	}
+	r.Status = RunRunning
+	d.UpdateRun(r)
 	// 再開する前の失敗を調べ終えても、動いている実行には残さない。
 	if ok, err := d.SetInvestigation(&Run{ID: "r1"}, map[string]string{"cause": "古い"}); err != nil || ok {
 		t.Fatal("再開した実行に前の失敗の調べた結果を残しました", err)

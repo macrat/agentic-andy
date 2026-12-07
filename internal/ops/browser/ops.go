@@ -586,8 +586,7 @@ func freeName(c *engine.Call, name string) (string, error) {
 		return "", err
 	}
 	defer root.Close()
-	ext := path.Ext(name)
-	base := strings.TrimSuffix(name, ext)
+	base, ext := splitExt(name)
 	for n, try := 2, name; ; n++ {
 		if _, err := root.Stat(try); errors.Is(err, os.ErrNotExist) {
 			return try, nil
@@ -596,6 +595,19 @@ func freeName(c *engine.Call, name string) (string, error) {
 		}
 		try = fmt.Sprintf("%s (%d)%s", base, n, ext)
 	}
+}
+
+// splitExt は番号を挟む位置で名前を分ける。「.env」は全体を名前とみなし、「a.tar.gz」は「.tar.gz」を拡張子とみなす。
+func splitExt(name string) (base, ext string) {
+	ext = path.Ext(name)
+	base = strings.TrimSuffix(name, ext)
+	if inner := path.Ext(base); strings.EqualFold(inner, ".tar") && base != inner {
+		base, ext = strings.TrimSuffix(base, inner), inner+ext
+	}
+	if base == "" || strings.HasSuffix(base, "/") {
+		return name, ""
+	}
+	return base, ext
 }
 
 func moveIntoWork(c *engine.Call, src, dest string) (any, error) {

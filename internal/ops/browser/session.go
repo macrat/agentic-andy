@@ -170,8 +170,13 @@ func (s *session) init() error {
 	if err := chromedp.Listen(s.ctx, func(ev any) {
 		if d, ok := ev.(*page.EventJavascriptDialogOpening); ok {
 			s.mu.Lock()
-			s.dialogs = append(s.dialogs, d.Message)
 			ans := s.dialog
+			if d.Type == page.DialogTypeBeforeunload {
+				// 「このページを離れますか」は、離れる。断るとクリックしたリンクやフォームの送信が止まるため。
+				ans = dialogAnswer{accept: true}
+			} else {
+				s.dialogs = append(s.dialogs, d.Message)
+			}
 			s.mu.Unlock()
 			// Listen の中ではコマンドを送れないので、別の goroutine で答える。
 			go func() {
@@ -190,16 +195,18 @@ func (s *session) init() error {
 // sameTabJS は、新しいタブで開くはずのリンクとフォームを同じタブで開くスクリプト。
 const sameTabJS = `(() => {
 	const self = e => { if (e && e.target && e.target !== "_self") e.target = "_self" };
-	// Shift や Ctrl を押しながらのクリックと中ボタンのクリックは、リンクを新しいウィンドウで開くので、同じタブで開く。
+	// Shift や Ctrl を押しながらのクリックと、リンクの中ボタンのクリックは新しいウィンドウで開くので、同じタブで開く。
+	// 右クリックは何も開かない。
 	for (const type of ["click", "auxclick"]) document.addEventListener(type, e => {
-		const modified = e.button !== 0 || e.ctrlKey || e.shiftKey || e.metaKey || e.altKey;
+		if (e.button !== 0 && e.button !== 1) return;
+		const keys = e.ctrlKey || e.shiftKey || e.metaKey || e.altKey;
 		const a = e.target.closest && e.target.closest("a[href], area[href]");
 		const b = e.target.closest && e.target.closest("button, input[type=submit], input[type=image]");
 		if (a) {
-			if (!modified) return self(a);
+			if (e.button === 0 && !keys) return self(a);
 			e.preventDefault();
 			location.assign(a.href);
-		} else if (b && b.form && b.type !== "button" && b.type !== "reset" && modified) {
+		} else if (b && b.form && b.type !== "button" && b.type !== "reset" && e.button === 0 && keys) {
 			e.preventDefault();
 			b.form.requestSubmit(b);
 		}

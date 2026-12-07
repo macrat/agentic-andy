@@ -270,3 +270,40 @@ func TestRadioAndWaitAcrossNavigation(t *testing.T) {
 		t.Fatalf("%+v %+v", out, j.Events)
 	}
 }
+
+// 右クリックと中ボタンのクリックで、フォームを送らない(ブラウザと同じ)。
+// 「このページを離れますか」を出すページでも、リンクのクリックで移動する。
+func TestAuxClickAndBeforeUnload(t *testing.T) {
+	needBrowser(t)
+	var posts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		switch {
+		case r.Method == http.MethodPost:
+			posts.Add(1)
+			fmt.Fprint(w, `<h1>送信</h1>`)
+		case r.URL.Path == "/next":
+			fmt.Fprint(w, `<h1>次</h1>`)
+		default:
+			fmt.Fprint(w, `<form method="post"><button id="send">送る</button></form>
+				<input id="memo" oninput="window.onbeforeunload = e => { e.preventDefault(); return '' }">
+				<a id="next" href="/next">次へ</a>`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	s := testutil.Parse(t, fmt.Sprintf(`{"steps": [
+		{"id": "open", "op": "browser.open", "args": {"url": "%s/"}},
+		{"id": "right", "op": "browser.click", "args": {"selector": "#send", "button": "right"}},
+		{"id": "middle", "op": "browser.click", "args": {"selector": "#send", "button": "middle"}},
+		{"id": "memo", "op": "browser.type", "args": {"selector": "#memo", "text": "書きかけ"}},
+		{"id": "next", "op": "browser.click", "args": {"selector": "#next"}},
+		{"id": "h1", "op": "browser.text", "args": {"selector": "h1"}, "as": "h"}
+	], "output": "$h"}`, srv.URL))
+	out, j := testutil.Run(t, s, catalog(), testutil.NewServices())
+	if out.Status != engine.Succeeded || out.Output != "次" {
+		t.Fatalf("%+v %+v", out, j.Events)
+	}
+	if n := posts.Load(); n != 0 {
+		t.Fatalf("右クリックか中ボタンのクリックでフォームを %d 回送りました", n)
+	}
+}

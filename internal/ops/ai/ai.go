@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"path"
 	"slices"
 	"strings"
@@ -55,19 +56,21 @@ func newClient(svc engine.Services, conn string, hc *http.Client) (llm.Client, e
 	return llm.New(c.Provider, c.BaseURL, c.APIKey, hc)
 }
 
-// onResponse は、返事が来るたびに responded を呼ぶ HTTP クライアント。返事が来たなら、エラーの返事でも相手にデータが届いている。
-func onResponse(base *http.Client, responded func()) *http.Client {
+// onDelivered は、要求を書き終えるたびに delivered を呼ぶ HTTP クライアント。書き終えたなら、返事が来なくても
+// (時間切れや中止でも)相手にデータが届いているかもしれない。
+func onDelivered(base *http.Client, delivered func()) *http.Client {
 	hc := *base
 	rt := hc.Transport
 	if rt == nil {
 		rt = http.DefaultTransport
 	}
 	hc.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		res, err := rt.RoundTrip(req)
-		if res != nil {
-			responded()
-		}
-		return res, err
+		trace := &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				delivered()
+			}
+		}}
+		return rt.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
 	})
 	return &hc
 }
@@ -139,7 +142,7 @@ func runChat(ctx context.Context, c *engine.Call, args map[string]any) (any, err
 	if err != nil {
 		return nil, err
 	}
-	client, err := newClient(c.Env.Services, conn, onResponse(http.DefaultClient, func() {
+	client, err := newClient(c.Env.Services, conn, onDelivered(http.DefaultClient, func() {
 		c.Shared(DestLLM(conn), "LLM("+model+")に問い合わせました")
 	}))
 	if err != nil {
@@ -371,7 +374,7 @@ func runJev(ctx context.Context, c *engine.Call, args map[string]any) (any, erro
 	if base == "" {
 		base = "https://api.typesafe.ai/v1"
 	}
-	hc := onResponse(jevHTTP, func() { c.Shared(DestJev, "Jev に判定させました") })
+	hc := onDelivered(jevHTTP, func() { c.Shared(DestJev, "Jev に判定させました") })
 	var res *http.Response
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(base, "/")+"/systemone", bytes.NewReader(data))
