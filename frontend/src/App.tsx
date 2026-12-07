@@ -44,8 +44,8 @@ export function App() {
       {showTasks && <TaskList selected={area === "tasks" ? route[1] : undefined} />}
       <main class="main">
         {area === "chat" && <Chat msgs={chats} thinking={state.thinking} />}
-        {area === "tasks" && (route[1] ? <TaskDetail id={route[1]} /> : <div class="page empty"><p class="muted">タスクを選んでください。</p></div>)}
-        {area === "runs" && route[1] && <RunDetail id={route[1]} />}
+        {area === "tasks" && (route[1] ? <TaskDetail key={route[1]} id={route[1]} /> : <div class="page empty"><p class="muted">タスクを選んでください。</p></div>)}
+        {area === "runs" && route[1] && <RunDetail key={route[1]} id={route[1]} />}
         {area === "settings" && <Settings />}
       </main>
       {area !== "chat" && sideChat && (

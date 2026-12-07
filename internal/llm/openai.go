@@ -152,10 +152,15 @@ func explainOpenAI(err error) error {
 	return err
 }
 
-// notChat は、OpenAI の一覧にある、答えを作る API で使えないモデルの名前に含まれる語(一覧にはモデルの用途がない)。
-var notChat = []string{"embedding", "tts", "whisper", "transcribe", "dall-e", "image", "moderation", "realtime", "babbage", "davinci", "sora"}
+// notChat は、OpenAI の一覧にある、Chat Completions で使えないモデルの名前に含まれる語(一覧にはモデルの用途がない)。
+var notChat = []string{"embedding", "tts", "whisper", "transcribe", "dall-e", "image", "moderation", "realtime", "babbage", "davinci", "sora",
+	"-pro", "codex", "computer-use", "deep-research"}
 
+// chatModel は、Chat Completions で使えそうなモデルか。ファインチューニングしたモデル(ft:元のモデル:...)は元のモデルで決める。
 func chatModel(id string) bool {
+	if base, ok := strings.CutPrefix(id, "ft:"); ok {
+		id, _, _ = strings.Cut(base, ":")
+	}
 	return !slices.ContainsFunc(notChat, func(w string) bool { return strings.Contains(id, w) })
 }
 

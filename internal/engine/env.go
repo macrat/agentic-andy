@@ -226,8 +226,8 @@ func (c *Call) Ops() Catalog { return c.machine.Ops }
 // RunScenario は、この実行の環境で別のシナリオを最後まで実行する(LLM のツールで使う)。
 // 記録はこのステップの記録として残す。状態は保存しないので、待つステップはこの呼び出しの中で待ってから続ける。
 func (c *Call) RunScenario(ctx context.Context, s *scenario.Scenario, ops Catalog) Outcome {
-	if c.machine.hasLogErr() { // 前のツールの記録を残せなかったので、記録の欠けたまま送らない
-		return Outcome{Status: Failed, Error: "実行の記録を保存できないため、シナリオを実行しません"}
+	if err := c.Unrecorded(); err != nil {
+		return Outcome{Status: Failed, Error: err.Error()}
 	}
 	sub := &Machine{Scenario: s, Ops: ops, State: NewState(s, nil), Env: c.Env, parent: c,
 		Journal: &subJournal{call: c, prefix: c.Step + ">"}}
@@ -244,6 +244,15 @@ func (c *Call) RunScenario(ctx context.Context, s *scenario.Scenario, ops Catalo
 		case <-t.C:
 		}
 	}
+}
+
+// Unrecorded は、このステップの記録を残せなくなっていればエラーを返す。LLM のツールが外へ送る前に確かめ、
+// 記録の欠けたまま送らない(前のツールの記録を残せなくても、LLM は次のツールを呼ぶことがある)。
+func (c *Call) Unrecorded() error {
+	if c.machine.hasLogErr() {
+		return errors.New("実行の記録を保存できないため、実行しません")
+	}
+	return nil
 }
 
 // subJournal は、LLM のツールのシナリオの記録を、呼んだステップの記録として残す。状態は保存しない

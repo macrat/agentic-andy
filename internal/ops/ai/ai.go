@@ -242,6 +242,9 @@ func tools(c *engine.Call, allow []string) []*agent.Tool {
 		ts = append(ts, agent.NewTool("jev", "Jev(TypeSafe AI)に判定させる。"+
 			"state(判定の対象)と questions(名前→{type: noul|choice|score, instructions, criteria})を渡す。jev.judge 操作と同じ。",
 			func(ctx context.Context, in jevArgs) (string, error) {
+				if err := c.Unrecorded(); err != nil {
+					return "", err
+				}
 				v, err := runJev(ctx, c, map[string]any{"state": in.State, "questions": in.Questions})
 				return agent.JSON(v), err
 			}))

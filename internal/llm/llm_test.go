@@ -200,7 +200,7 @@ func TestModels(t *testing.T) {
 		want                 []string
 	}{
 		// OpenAI は答えを作れないモデル(埋め込み・音声など)を除く。
-		{"openai", "/models", `{"object": "list", "data": [{"id": "gpt-a", "object": "model"}, {"id": "text-embedding-3-small", "object": "model"}, {"id": "tts-1", "object": "model"}, {"id": "gpt-b", "object": "model"}]}`, []string{"gpt-a", "gpt-b"}},
+		{"openai", "/models", `{"object": "list", "data": [{"id": "gpt-a", "object": "model"}, {"id": "text-embedding-3-small", "object": "model"}, {"id": "tts-1", "object": "model"}, {"id": "o3-pro", "object": "model"}, {"id": "gpt-b", "object": "model"}, {"id": "ft:gpt-b:org:image-captioner:x", "object": "model"}]}`, []string{"gpt-a", "gpt-b", "ft:gpt-b:org:image-captioner:x"}},
 		{"openai-compatible", "/models", `{"object": "list", "data": [{"id": "local-llm", "object": "model"}]}`, []string{"local-llm"}},
 		{"anthropic", "/v1/models", `{"data": [{"id": "claude-a", "type": "model", "display_name": "A", "created_at": "2026-01-01T00:00:00Z"}], "has_more": false, "first_id": "claude-a", "last_id": "claude-a"}`, []string{"claude-a"}},
 		// Google は文章を作れないモデル(埋め込みなど)を除き、"models/" を外す。

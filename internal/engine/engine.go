@@ -9,8 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -74,52 +74,42 @@ func (st *State) Position() string {
 // (Run が送信済みとみなして先へ進む)。次のときは、二重に実行するか、実行するはずのステップを飛ばすので断る。
 //   - 終えたステップがどれも残っていない(どこから続けるかわからない)。
 //   - 送信の途中で止まったステップが、同じ列にない。
-//   - 終えたステップ(送信の途中のものと、終えた分岐や繰り返しの中のものを含む)が、続きの位置より後ろにある。
-//   - まだ実行していなかったステップが、続きの位置より前にある。
+//   - 終えたステップ(送信の途中のものと、終えた分岐や繰り返しの中のものを含む)を、続きから実行するところ
+//     (続きの位置より後ろ、その入れ子、これから呼ぶ関数、続いている繰り返し)に移した。
+//   - まだ実行していなかったステップを、続きから実行するところの外に移した。
 //   - 止まった位置の関数や繰り返しが消えた。
 func (st *State) Rebase(prev, next *scenario.Scenario) error {
 	before, after := prev.Blocks(), next.Blocks()
 	loops := map[string]bool{}
+	present := map[string]bool{}
 	next.Walk(func(s *scenario.Step, _ scenario.Block) {
 		loops[s.ID] = s.Kind() == scenario.KindFor || s.Kind() == scenario.KindWhile
+		present[s.ID] = true
 	})
-	prevIn, nextIn := blockOf(prev), blockOf(next)
+	// 終えたステップ。終えたステップの中の列(終えた分岐や繰り返し)のステップは、実行したかもしれないので終えたものとみなす。
+	done := map[string]bool{}
+	var mark func(steps []*scenario.Step)
+	mark = func(steps []*scenario.Step) {
+		for _, s := range steps {
+			done[s.ID] = true
+			for _, b := range s.Blocks() {
+				mark(b.Steps)
+			}
+		}
+	}
+	for _, fr := range st.Frames {
+		for _, c := range fr.Cursors {
+			steps := before[c.Block].Steps
+			mark(steps[:position(steps, c.Next)])
+		}
+	}
+	if st.Pending != "" {
+		done[st.Pending] = true
+	}
 	frames := make([]*Frame, len(st.Frames))
 	for i, fr := range st.Frames {
 		if fr.Func != "" && next.Functions[fr.Func] == nil {
 			return fmt.Errorf("止まった位置の関数 %s が、直したシナリオにありません", fr.Func)
-		}
-		// 終えたステップの中の列(終えた分岐や繰り返し)のステップは、実行したかもしれないので終えたものとみなす。
-		// 内側の列の位置は外側より正確なので、外側から順に、内側で上書きする。
-		done, waiting := map[string]bool{}, map[string]bool{}
-		var mark func(steps []*scenario.Step, finished bool)
-		mark = func(steps []*scenario.Step, finished bool) {
-			for _, s := range steps {
-				done[s.ID], waiting[s.ID] = finished, !finished
-				for _, b := range s.Blocks() {
-					mark(b.Steps, finished)
-				}
-			}
-		}
-		for _, c := range fr.Cursors {
-			steps := before[c.Block].Steps
-			end := position(steps, c.Next)
-			mark(steps[:end], true)
-			mark(steps[end:], false)
-		}
-		if st.Pending != "" {
-			done[st.Pending], waiting[st.Pending] = true, false
-		}
-		// 終えたステップを関数の中に移すと、その関数を呼ぶたびに二重に実行する。
-		for id, d := range done {
-			if in, ok := nextIn[id]; d && ok && in != prevIn[id] && strings.HasPrefix(in, scenario.FuncRef("")) {
-				return fmt.Errorf("直したシナリオでは、終えたステップ %s が関数の中に移っているので、再開すると二重に実行します。ステップを移さずに直してください", id)
-			}
-		}
-		// 入れ子の列は、カーソルのある列ならそのカーソルで確かめる。
-		own := map[string]bool{}
-		for _, c := range fr.Cursors {
-			own[c.Block] = true
 		}
 		n := &Frame{Func: fr.Func, Vars: fr.Vars, As: fr.As}
 		for _, c := range fr.Cursors {
@@ -136,16 +126,6 @@ func (st *State) Rebase(prev, next *scenario.Scenario) error {
 			} else if indexOf(b.Steps, c.Next) < 0 {
 				return fmt.Errorf("送信の途中で止まったステップ %s が、直したシナリオの同じ場所にありません。二重に送らないよう再開しません(送ったかを確かめ、id を変えずに直してください)", c.Next)
 			}
-			at := position(b.Steps, nc.Next)
-			if id := find(b.Steps[:at], waiting, own); id != "" {
-				return fmt.Errorf("直したシナリオでは、まだ実行していないステップ %s が続きの位置より前にあるので、再開すると飛ばします。ステップの順番を変えずに直してください", id)
-			}
-			if nc.Next == st.Pending && nc.Next != "" {
-				at++
-			}
-			if id := find(b.Steps[at:], done, own); id != "" {
-				return fmt.Errorf("直したシナリオでは、終えたステップ %s が続きの位置より後ろにあるので、再開すると二重に実行します。ステップの順番を変えずに直してください", id)
-			}
 			if c.Loop != nil && !loops[c.Loop.Step] {
 				return fmt.Errorf("止まった位置の繰り返し %s が、直したシナリオにありません", c.Loop.Step)
 			}
@@ -153,33 +133,56 @@ func (st *State) Rebase(prev, next *scenario.Scenario) error {
 		}
 		frames[i] = n
 	}
+	// 続きから実行するところを、直す前と直したあとで比べる。
+	was, will := ahead(prev, st.Frames, st.Pending), ahead(next, frames, st.Pending)
+	for _, id := range slices.Sorted(maps.Keys(present)) {
+		switch {
+		case done[id] && !was[id] && will[id]:
+			return fmt.Errorf("直したシナリオでは、終えたステップ %s が続きから実行するところ(続きの位置より後ろ、これから呼ぶ関数、続いている繰り返しなど)にあるので、再開すると二重に実行します。ステップの順番を変えずに直してください", id)
+		case !done[id] && was[id] && !will[id]:
+			return fmt.Errorf("直したシナリオでは、まだ実行していないステップ %s が続きの位置より前(か、もう実行しないところ)にあるので、再開すると飛ばします。ステップの順番を変えずに直してください", id)
+		}
+	}
 	st.Frames = frames
 	return nil
 }
 
-// find は、steps とその入れ子の列(skip の列を除く)で、is が真のステップの id を返す。なければ空。
-func find(steps []*scenario.Step, is map[string]bool, skip map[string]bool) string {
-	for _, s := range steps {
-		if is[s.ID] {
-			return s.ID
-		}
-		for _, b := range s.Blocks() {
-			if skip[b.Ref()] {
-				continue
+// ahead は、frames の位置から続けたときに実行しうるステップ。続きの位置から後ろのステップと、その中の列、
+// そこから呼ぶ関数、続いている繰り返しの中のすべて。送信の途中のステップ pending は送ったものとして除く。
+func ahead(sc *scenario.Scenario, frames []*Frame, pending string) map[string]bool {
+	blocks := sc.Blocks()
+	r, called := map[string]bool{}, map[string]bool{}
+	var add func(steps []*scenario.Step)
+	add = func(steps []*scenario.Step) {
+		for _, s := range steps {
+			r[s.ID] = true
+			for _, b := range s.Blocks() {
+				add(b.Steps)
 			}
-			if id := find(b.Steps, is, skip); id != "" {
-				return id
+			if f := sc.Functions[s.Call]; f != nil && !called[s.Call] {
+				called[s.Call] = true
+				add(f.Steps)
 			}
 		}
 	}
-	return ""
-}
-
-// blockOf は、ステップの id ごとに、そのステップがある列。
-func blockOf(s *scenario.Scenario) map[string]string {
-	m := map[string]string{}
-	s.Walk(func(st *scenario.Step, b scenario.Block) { m[st.ID] = b.Ref() })
-	return m
+	for _, fr := range frames {
+		for _, c := range fr.Cursors {
+			b, ok := blocks[c.Block]
+			if !ok {
+				continue
+			}
+			if c.Loop != nil { // 次の回で、列のはじめからまた実行する
+				add(b.Steps)
+			}
+			at := position(b.Steps, c.Next)
+			if c.Next != "" && c.Next == pending {
+				at++
+			}
+			add(b.Steps[at:])
+		}
+	}
+	delete(r, pending)
+	return r
 }
 
 // position は、列 steps で id のステップの位置。id が空なら列の終わり。

@@ -46,36 +46,35 @@ func selector(args map[string]any) (target, error) {
 }
 
 // findJS は、要素の指し方に当てはまる要素を、文書の順に配列で返す関数。ページの中の iframe の中も探す。
-// text= は、表示されている文字が同じ要素(なければ文字を含む要素)のうち、いちばん内側のもの。
-// 見えているものがあれば、見えているものだけにする。ボタンの input は value を文字とみなす。
+// text= は、表示されている文字が同じ要素か文字を含む要素のうち、いちばん内側のもの。ページ全体で、
+// 見えていて文字が同じもの、見えていて文字を含むもの、隠れていて文字が同じもの、隠れていて文字を含むものの順に、
+// 最初にあった組だけを返す。ボタンの input は value を文字とみなす。
 const findJS = `((kind, q) => {
 	// ページと、その中の iframe(同じオリジンのもの)の文書。
 	const docs = [];
 	const walk = d => { docs.push(d); for (const f of d.querySelectorAll("iframe, frame")) { try { if (f.contentDocument) walk(f.contentDocument) } catch {} } };
 	walk(document);
-	const find = d => {
-		if (kind === "css") return Array.from(d.querySelectorAll(q));
-		if (kind === "xpath") {
-			const r = d.evaluate(q, d, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-			return Array.from({length: r.snapshotLength}, (_, i) => r.snapshotItem(i));
-		}
-		const norm = s => (s || "").replace(/\s+/g, " ").trim();
-		const want = norm(q);
-		const label = e => e.tagName === "INPUT" && ["button", "submit", "reset"].includes(e.type) ? e.value : e.innerText;
-		// innerText は重いので、空白を除いた textContent に含まれる要素だけを調べる。
-		const bare = want.replace(/ /g, "");
-		const all = Array.from(d.body ? d.body.querySelectorAll("*") : [])
-			.filter(e => e.tagName === "INPUT" || (e.textContent || "").replace(/\s+/g, "").includes(bare));
-		const hit = f => {
-			const xs = all.filter(e => f(norm(label(e))));
-			return xs.filter(e => !xs.some(x => x !== e && e.contains(x)));
-		};
-		const exact = hit(s => s === want);
-		const xs = exact.length ? exact : hit(s => s.includes(want));
-		const shown = xs.filter(e => !e.checkVisibility || e.checkVisibility());
-		return shown.length ? shown : xs;
+	if (kind === "css") return docs.flatMap(d => Array.from(d.querySelectorAll(q)));
+	if (kind === "xpath") return docs.flatMap(d => {
+		const r = d.evaluate(q, d, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+		return Array.from({length: r.snapshotLength}, (_, i) => r.snapshotItem(i));
+	});
+	const norm = s => (s || "").replace(/\s+/g, " ").trim();
+	const want = norm(q);
+	const label = e => e.tagName === "INPUT" && ["button", "submit", "reset"].includes(e.type) ? e.value : e.innerText;
+	// innerText は重いので、空白を除いた textContent に含まれる要素だけを調べる(大文字と小文字は、
+	// text-transform で変わるので区別しない)。
+	const bare = want.replace(/ /g, "").toLowerCase();
+	const all = docs.flatMap(d => Array.from(d.body ? d.body.querySelectorAll("*") : []))
+		.filter(e => e.tagName === "INPUT" || (e.textContent || "").replace(/\s+/g, "").toLowerCase().includes(bare));
+	const hit = f => {
+		const xs = all.filter(e => f(norm(label(e))));
+		return xs.filter(e => !xs.some(x => x !== e && e.contains(x)));
 	};
-	return docs.flatMap(find);
+	const shown = e => !e.checkVisibility || e.checkVisibility();
+	const exact = hit(s => s === want), part = hit(s => s.includes(want));
+	for (const xs of [exact.filter(shown), part.filter(shown), exact, part]) if (xs.length) return xs;
+	return [];
 })`
 
 func (t target) call() string {

@@ -288,7 +288,23 @@ func TestRebaseLooksIntoFinishedBlocks(t *testing.T) {
 			{"id": "c", "set": {"n": "2"}},
 			{"id": "d", "if": "true", "then": [{"id": "send2", "op": "store.set", "args": {"key": "k2", "value": 2}}]},
 			{"id": "e", "call": "f"}
-		]}`, "関数の中に移っている"},
+		]}`, "二重に実行します"},
+		{"終えたステップを関数の分岐に入れる", `{"functions": {"f": {"steps": [{"id": "y", "if": "true", "then": [{"id": "send1", "op": "store.set", "args": {"key": "k1", "value": 1}}]}]}},
+			"steps": [
+			{"id": "a", "if": "true", "then": []},
+			{"id": "b", "set": {"n": "1"}},
+			{"id": "c", "set": {"n": "2"}},
+			{"id": "d", "if": "true", "then": [{"id": "send2", "op": "store.set", "args": {"key": "k2", "value": 2}}]},
+			{"id": "e", "call": "f"}
+		]}`, "二重に実行します"},
+		{"まだのステップを前で呼ぶ関数に入れる", `{"functions": {"f": {"steps": [{"id": "send2", "op": "store.set", "args": {"key": "k2", "value": 2}}]}},
+			"steps": [
+			{"id": "a", "if": "true", "then": [{"id": "send1", "op": "store.set", "args": {"key": "k1", "value": 1}}]},
+			{"id": "e", "call": "f"},
+			{"id": "b", "set": {"n": "1"}},
+			{"id": "c", "set": {"n": "2"}},
+			{"id": "d", "if": "true", "then": []}
+		]}`, "飛ばします"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m, j := newMachine(t, prev, catalog())
@@ -300,6 +316,35 @@ func TestRebaseLooksIntoFinishedBlocks(t *testing.T) {
 				t.Fatalf("再開を断らない: %v", err)
 			}
 		})
+	}
+}
+
+// まだ実行していないステップを、続きの位置より後ろで分岐や関数に入れる直し方はそのまま続ける。
+func TestRebaseAllowsWrappingStepsAhead(t *testing.T) {
+	prev := parse(t, `{"steps": [
+		{"id": "a", "set": {"n": "1"}},
+		{"id": "c", "set": {"n": "2"}},
+		{"id": "d", "op": "store.set", "args": {"key": "k", "value": 1}},
+		{"id": "e", "op": "store.set", "args": {"key": "k2", "value": 2}}
+	]}`)
+	m, j := newMachine(t, prev, catalog())
+	m.State.Frames[0].Cursors[0].Next = "c"
+	if err := j.Save(m.State); err != nil {
+		t.Fatal(err)
+	}
+	fixed := parse(t, `{"functions": {"f": {"steps": [{"id": "e", "op": "store.set", "args": {"key": "k2", "value": 2}}]}},
+		"steps": [
+		{"id": "a", "set": {"n": "1"}},
+		{"id": "c", "set": {"n": "2"}},
+		{"id": "g", "if": "true", "then": [{"id": "d", "op": "store.set", "args": {"key": "k", "value": 1}}]},
+		{"id": "h", "call": "f"}
+	]}`)
+	st := j.Restore(t)
+	if err := st.Rebase(prev, fixed); err != nil {
+		t.Fatal(err)
+	}
+	if pos := st.Position(); pos != "c" {
+		t.Fatal(pos)
 	}
 }
 
