@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -125,5 +126,32 @@ func TestNoExitErrors(t *testing.T) {
 	inst.AlertExitErrors()
 	if got := inst.App.Alerts(); len(got) != 0 {
 		t.Fatalf("残していないのに知らせた: %q", got)
+	}
+}
+
+// 知らせるものへ移せなくても、残したエラーは知らせ、閉じても消さない。
+func TestExitErrorsThatCannotBeMoved(t *testing.T) {
+	inst, err := Open(t.TempDir(), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { inst.Close() })
+	if err := os.Mkdir(filepath.Join(inst.Dir, exitErrorShownFile), 0o700); err != nil { // 読めない
+		t.Fatal(err)
+	}
+	if err := inst.RecordExitError(errors.New("一つめ")); err != nil {
+		t.Fatal(err)
+	}
+	inst.AlertExitErrors()
+	got := inst.App.Alerts()
+	if len(got) != 2 || !slices.ContainsFunc(got, func(s string) bool { return strings.Contains(s, "一つめ") }) {
+		t.Fatalf("%q", got)
+	}
+	inst.App.DismissAlerts()
+	if err := inst.Unlock(); err != nil { // 消す goroutine を終わらせる
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(inst.Dir, exitErrorFile)); err != nil || !strings.Contains(string(b), "一つめ") {
+		t.Fatalf("移せなかった記録を消した: %q %v", b, err)
 	}
 }

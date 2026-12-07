@@ -124,14 +124,24 @@ func (i *Instance) AlertExitErrors() { i.alertsOnce.Do(i.alertExitErrors) }
 
 func (i *Instance) alertExitErrors() {
 	shown := filepath.Join(i.Dir, exitErrorShownFile)
-	b, err := takeExitErrors(filepath.Join(i.Dir, exitErrorFile), shown)
+	b, moved, err := takeExitErrors(filepath.Join(i.Dir, exitErrorFile), shown)
 	if err != nil {
-		// 移せなくても、知らせるものがあれば知らせる。
-		i.App.Alert("前回の終了のときのエラーの記録を整理できません(同じエラーをもう一度知らせることがあります)", err)
+		// 移せなくても、読めたものは知らせる。
+		i.App.Alert("前回の終了のときのエラーの記録を整理できません(閉じても、次の起動で同じエラーをもう一度知らせることがあります)", err)
+	}
+	// 知らせたものを閉じたら消す。移せなかったものは、次の起動でもう一度移して知らせる。
+	forget := func() error {
+		if !moved {
+			return nil
+		}
+		if err := os.Remove(shown); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
 	}
 	prev := strings.TrimSpace(string(b))
 	if prev == "" {
-		if err := os.Remove(shown); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := forget(); err != nil {
 			i.App.Alert("前回の終了のときのエラーの記録を消せません", err)
 		}
 		return
@@ -161,56 +171,54 @@ func (i *Instance) alertExitErrors() {
 				}
 			}
 		}
-		if err := os.Remove(shown); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := forget(); err != nil {
 			i.App.Alert("前回の終了のときのエラーの記録を消せません(次の起動でもう一度知らせます)", err)
 		}
 	})
 }
 
-// exitErrorMu は、エラーを残すことと知らせるものへ移すことを順に行う(移す途中で残したエラーを失わないよう)。
-var exitErrorMu sync.Mutex
-
 // takeExitErrors は、残したエラー records を知らせるもの shown の後ろに移し、知らせるものを返す。
-// 移す途中で止まっても失わないよう、足してから消す(消せなかったら、次の起動で同じエラーをもう一度移す)。
-func takeExitErrors(records, shown string) ([]byte, error) {
-	exitErrorMu.Lock()
-	defer exitErrorMu.Unlock()
-	var err error
-	if _, serr := os.Stat(shown); errors.Is(serr, fs.ErrNotExist) {
-		err = os.Rename(records, shown) // まだ知らせるものがなければ、そのまま移す
-	} else {
-		err = appendFile(records, shown)
+// moved は、知らせるものがすべて shown にあるか(知らせたあとで shown を消してよいか)。
+// 移せなくても、読めたものは返す。移す途中で止まっても失わないよう、shown を書き換えてから records を消す。
+func takeExitErrors(records, shown string) (b []byte, moved bool, err error) {
+	old, err := readIfExists(shown)
+	if err != nil {
+		rec, rerr := readIfExists(records)
+		return rec, false, errors.Join(err, rerr)
 	}
-	if errors.Is(err, fs.ErrNotExist) {
-		err = nil // 残したエラーがない
+	rec, err := readIfExists(records)
+	if err != nil || len(rec) == 0 {
+		return old, true, err
 	}
-	b, rerr := os.ReadFile(shown)
-	if errors.Is(rerr, fs.ErrNotExist) {
-		rerr = nil
+	all := append(old, rec...)
+	if err := replaceFile(shown, all); err != nil {
+		return all, false, err
 	}
-	return b, errors.Join(err, rerr)
+	// 消せなければ、次の起動で同じものをもう一度移す。
+	return all, true, os.Remove(records)
 }
 
-// appendFile は from を to の後ろに足してから消す。
-func appendFile(from, to string) error {
-	b, err := os.ReadFile(from)
-	if err != nil {
-		return err
+func readIfExists(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
 	}
-	f, err := os.OpenFile(to, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
+	return b, err
+}
+
+// replaceFile は path の中身を b に置き換える。途中で止まっても前の中身か b のどちらかが残るよう、別のファイルに書いてから名前を変える。
+func replaceFile(path string, b []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return errors.Join(err, os.Remove(tmp))
 	}
-	_, werr := f.Write(b)
-	if err := errors.Join(werr, f.Close()); err != nil {
-		return err
+	if err := os.Rename(tmp, path); err != nil {
+		return errors.Join(err, os.Remove(tmp))
 	}
-	return os.Remove(from)
+	return nil
 }
 
 func recordExitError(dataDir string, err error) error {
-	exitErrorMu.Lock()
-	defer exitErrorMu.Unlock()
 	f, ferr := os.OpenFile(filepath.Join(dataDir, exitErrorFile), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if ferr != nil {
 		return ferr
