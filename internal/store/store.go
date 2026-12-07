@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS chat (
 	card_kind TEXT NOT NULL DEFAULT '', card_ref TEXT NOT NULL DEFAULT '', attachments TEXT);
 CREATE TABLE IF NOT EXISTS coordinator_history (id INTEGER PRIMARY KEY AUTOINCREMENT, message TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS artifacts (name TEXT PRIMARY KEY, size INTEGER NOT NULL, saved_at INTEGER NOT NULL, file TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS folder_seen (task_id TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL, PRIMARY KEY (task_id, path));
 CREATE TABLE IF NOT EXISTS secrets (origin TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (origin, name));
 CREATE TABLE IF NOT EXISTS always_approved (dest TEXT PRIMARY KEY);
@@ -78,16 +79,52 @@ func Open(dir string) (*DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("andy.db を準備できません: %w", err)
 	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("andy.db を今のバージョンに合わせられません: %w", err)
+	}
 	if err := private(path); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("andy.db をほかの利用者から読めないようにできません: %w", err)
 	}
 	d := &DB{db: db, dir: dir}
-	if err := d.clearSaving(); err != nil {
+	if err := d.sweepArtifacts(); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("保存の途中で残ったアーティファクトを消せません: %w", err)
+		return nil, fmt.Errorf("使われていないアーティファクトのファイルを消せません: %w", err)
 	}
 	return d, nil
+}
+
+// migrate は、前のバージョンで作った andy.db の表を今の形にする。
+func migrate(db *sql.DB) error {
+	cols := map[string]bool{}
+	rows, err := db.Query(`SELECT name FROM pragma_table_info('artifacts')`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			rows.Close()
+			return err
+		}
+		cols[c] = true
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	// 前のバージョンのアーティファクトは、file が空で、名前の場所にファイルがある。
+	if !cols["file"] {
+		if _, err := db.Exec(`ALTER TABLE artifacts ADD COLUMN file TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if cols["task_id"] {
+		if _, err := db.Exec(`ALTER TABLE artifacts DROP COLUMN task_id`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // private はファイルを本人だけが読み書きできるようにする。権限を変えられないファイルシステムでも、

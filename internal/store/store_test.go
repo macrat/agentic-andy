@@ -2,14 +2,17 @@ package store
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
 
-func open(t *testing.T) *DB {
+func open(t *testing.T) *DB { t.Helper(); return openAt(t, t.TempDir()) }
+
+func openAt(t *testing.T, dir string) *DB {
 	t.Helper()
-	d, err := Open(t.TempDir())
+	d, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,14 +98,14 @@ func TestArtifactsStayInDataFolder(t *testing.T) {
 	if b, err := d.ArtifactRead("a/b.txt"); err != nil || string(b) != "hi" {
 		t.Fatal(b, err)
 	}
-	// 上書きは置き換えでするので、書くために使ったファイルは残らない。
+	// 置き換えると、前の中身のファイルは残らない。
 	if err := d.ArtifactSave("a/b.txt", []byte("hey")); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := d.ArtifactRead("a/b.txt"); string(b) != "hey" {
 		t.Fatal(string(b))
 	}
-	if files, _ := filepath.Glob(filepath.Join(d.dir, artifactsDir, "a", "*")); len(files) != 1 {
+	if files, _ := filepath.Glob(filepath.Join(d.dir, "artifacts", filesDir, "*")); len(files) != 1 {
 		t.Fatal(files)
 	}
 	if l, _ := d.ArtifactList("a/"); len(l) != 1 || l[0].Size != 3 {
@@ -208,5 +211,36 @@ func TestRefailedRunIsInvestigatedAgain(t *testing.T) {
 	}
 	if ok, _ := d.HasCard(CardFailure, "r1", time.Time{}); !ok {
 		t.Fatal("カードを数えません")
+	}
+}
+
+// 前のバージョンの andy.db とアーティファクト(名前の場所のファイル)を開いても読め、置き換えられる。
+// どの行も指していないファイルは、開いたときに消す。
+func TestArtifactsFromThePreviousVersion(t *testing.T) {
+	dir := t.TempDir()
+	d := openAt(t, dir)
+	d.db.Exec(`DROP TABLE artifacts`)
+	d.db.Exec(`CREATE TABLE artifacts (name TEXT PRIMARY KEY, size INTEGER NOT NULL, task_id TEXT NOT NULL, saved_at INTEGER NOT NULL)`)
+	d.db.Exec(`INSERT INTO artifacts VALUES ('old/a.txt', 3, 't', ?)`, now())
+	os.MkdirAll(filepath.Join(dir, "artifacts", "old"), 0o700)
+	os.WriteFile(filepath.Join(dir, "artifacts", "old", "a.txt"), []byte("old"), 0o600)
+	os.WriteFile(filepath.Join(dir, "artifacts", "old", ".DS_Store"), []byte("x"), 0o600)
+	d.Close()
+
+	d = openAt(t, dir)
+	if b, err := d.ArtifactRead("old/a.txt"); err != nil || string(b) != "old" {
+		t.Fatal(string(b), err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "artifacts", "old", ".DS_Store")); !os.IsNotExist(err) {
+		t.Fatal("どの行も指していないファイルが残っています")
+	}
+	if err := d.ArtifactSave("old/a.txt", []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := d.ArtifactRead("old/a.txt"); string(b) != "new" {
+		t.Fatal(string(b))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "artifacts", "old", "a.txt")); !os.IsNotExist(err) {
+		t.Fatal("前の中身が残っています")
 	}
 }
