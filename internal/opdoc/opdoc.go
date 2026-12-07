@@ -47,12 +47,13 @@ type Arg struct {
 }
 
 type Definition struct {
-	Name    string `json:"name"`
-	Summary string `json:"summary"`
-	Doc     string `json:"doc,omitempty"`
-	Args    []Arg  `json:"args"`
-	Output  string `json:"output,omitempty"`
-	Note    string `json:"note"`
+	Name      string `json:"name"`
+	Summary   string `json:"summary"`
+	Doc       string `json:"doc,omitempty"`
+	Args      []Arg  `json:"args"`
+	Output    string `json:"output"`
+	OutputDoc string `json:"output_doc,omitempty"`
+	Note      string `json:"note"`
 }
 
 // Define は操作の定義。fixed の引数は args に固定の値で、それ以外は args か with(式)で渡す。
@@ -66,10 +67,9 @@ func Define(op *engine.Op) Definition {
 		}
 		d.Args = append(d.Args, Arg{Name: a.Name, Type: t, Required: a.Required, Literal: a.Literal, Doc: a.Doc})
 	}
+	d.Output, d.OutputDoc = scenario.TNull.String(), op.OutputDoc
 	if op.Output != nil {
 		d.Output = op.Output.String()
-	} else if op.Analyze == nil {
-		d.Output = scenario.TNull.String()
 	}
 	return d
 }

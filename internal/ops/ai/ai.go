@@ -53,8 +53,10 @@ func Client(svc engine.Services, conn string) (llm.Client, error) {
 
 var chat = &engine.Op{
 	OpSpec: &OpSpec{
-		Name:    "llm.chat",
-		Summary: "LLM に文章を作らせる・判断させる。schema を渡すとその形の JSON で答える",
+		Name:      "llm.chat",
+		Summary:   "LLM に文章を作らせる・判断させる。schema を渡すとその形の JSON で答える",
+		Output:    TUnknown,
+		OutputDoc: "schema がなければ答えの文字列。schema があれば、その形の値",
 		Doc: "model は \"接続先の名前/モデル名\"(使える組み合わせは list_models で調べる)。images は作業フォルダの PNG/JPEG のパスの配列。" +
 			"tools に送り先の一覧(オリジン、* を使える。\"jev\" や \"mcp:サーバー名\"、\"store\"、\"artifact\" も書ける)を渡すと、" +
 			"LLM はツールで単発のシナリオを書いて実行できる(送り先は tools の中だけ)。tools の中に \"jev\" があれば Jev も呼べる。LLM はツールとして LLM を呼べない。",
@@ -259,8 +261,10 @@ var jevAnswerType = map[string]*Type{
 
 var jev = &engine.Op{
 	OpSpec: &OpSpec{
-		Name:    "jev.judge",
-		Summary: "Jev(TypeSafe AI)に判定させる。答えは問いの名前ごとの確率や選択",
+		Name:      "jev.judge",
+		Summary:   "Jev(TypeSafe AI)に判定させる。答えは問いの名前ごとの確率や選択",
+		Output:    TMap(TUnknown),
+		OutputDoc: "問いの名前ごとの答え(形は doc)",
 		Doc: `questions は {"名前": {"type": "noul"(はい/いいえ。答えの noul ははいの確率) | "choice"(criteria に {選択肢: 説明}) | "score"(criteria に段階の説明の配列), "instructions": "問い"}}。` +
 			"images は作業フォルダの PNG/JPEG のパスの配列で、state の中で \"$image0\" のように順番で参照する。connection は設定の接続先の名前(既定 typesafe)、model は既定 jev-latest。" +
 			`結果は {"問いの名前": 答え}。noul の答えは {"type": "noul", "noul": はいの確率(0〜1)}。` +

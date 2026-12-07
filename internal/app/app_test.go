@@ -356,7 +356,11 @@ func TestFolderTrigger(t *testing.T) {
 	folder := t.TempDir()
 	sp := spec(`[{"id": "r", "op": "file.read", "with": {"path": "$trigger.file // \"\""}, "as": "x"},
 		{"id": "s", "op": "store.set", "args": {"key": "got"}, "with": {"value": "$x"}}]`)
-	sp.Triggers = []Trigger{{Type: TriggerFolder, Folder: folder}}
+	sp.Triggers = []Trigger{{Type: TriggerFolder, Folder: folder, Pattern: "[*.txt"}}
+	if _, err := a.SaveTask(AuthorHuman, "", sp); err == nil || !strings.Contains(err.Error(), "パターン") {
+		t.Fatalf("読めないパターンを通します: %v", err)
+	}
+	sp.Triggers = []Trigger{{Type: TriggerFolder, Folder: folder, Pattern: "*.txt"}}
 	res, err := a.SaveTask(AuthorHuman, "", sp)
 	if err != nil {
 		t.Fatal(err)
@@ -372,8 +376,11 @@ func TestFolderTrigger(t *testing.T) {
 	}
 	p := filepath.Join(folder, "a.txt")
 	os.WriteFile(p, []byte("hello"), 0o600)
+	other := filepath.Join(folder, "a.pdf") // パターンに当てはまらないファイルは渡さない
+	os.WriteFile(other, []byte("pdf"), 0o600)
 	old := time.Now().Add(-time.Minute)
 	os.Chtimes(p, old, old)
+	os.Chtimes(other, old, old)
 	sizes := folderFiles{}
 	scan := func() {
 		next := folderFiles{}

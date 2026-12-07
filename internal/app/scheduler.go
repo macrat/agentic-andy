@@ -63,7 +63,7 @@ func (a *App) tick(last, now time.Time, sizes, next folderFiles) {
 				}
 			case TriggerFolder:
 				if next != nil {
-					a.scanFolder(taskID, tr.Folder, sizes, next)
+					a.scanFolder(taskID, tr, sizes, next)
 				}
 			}
 		}
@@ -95,7 +95,8 @@ type folderFile struct {
 	unreadable  bool // 監視フォルダを読めず、利用者に知らせた
 }
 
-func (a *App) scanFolder(taskID, folder string, sizes, next folderFiles) {
+func (a *App) scanFolder(taskID string, tr Trigger, sizes, next folderFiles) {
+	folder := tr.Folder
 	entries, err := os.ReadDir(folder)
 	if err != nil {
 		// 読めない間は監視できないので、読めなくなったときに一度だけ知らせる。
@@ -107,7 +108,7 @@ func (a *App) scanFolder(taskID, folder string, sizes, next folderFiles) {
 		return
 	}
 	for _, e := range entries {
-		if !e.Type().IsRegular() {
+		if !e.Type().IsRegular() || !tr.matches(e.Name()) {
 			continue
 		}
 		info, err := e.Info()

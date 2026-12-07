@@ -391,11 +391,12 @@ func TestOperationFolderPDFSummary(t *testing.T) {
 		{"id": "report", "op": "chat.send", "with": {"text": "\"要約を \\($out) に保存しました\""}}
 	]}`
 	res, err := o.a.SaveTask(AuthorHuman, "", TaskSpec{Title: "届いた PDF の要約", Scenario: json.RawMessage(sc),
-		Triggers: []Trigger{{Type: TriggerFolder, Folder: folder}}})
+		Triggers: []Trigger{{Type: TriggerFolder, Folder: folder, Pattern: "*.pdf"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(folder, "invoice.pdf"), testutil.PDF("募集要項 請求書 12 月分", "合計 3,000 円"), 0o600)
+	os.WriteFile(filepath.Join(folder, "メモ.txt"), []byte("PDF ではないファイルは渡さない"), 0o600)
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		if b, err := o.a.ReadArtifact("summary/invoice.pdf.txt"); err == nil {

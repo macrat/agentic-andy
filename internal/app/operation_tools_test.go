@@ -164,15 +164,14 @@ func TestOperationExpenseReport(t *testing.T) {
 		},
 		"steps": [
 			{"id": "list", "op": "browser.open", "args": {"url": "%[1]s/invoices"}},
-			{"id": "names", "op": "browser.texts", "args": {"selector": ".inv .name"}, "as": "names"},
-			{"id": "ids", "op": "browser.attr", "args": {"selector": ".inv", "name": "data-id"}, "as": "ids"},
+			{"id": "invs", "op": "browser.items", "args": {"selector": ".inv", "fields": {"name": ".name", "id": {"selector": "", "attr": "data-id"}}}, "as": "invs"},
 			{"id": "init", "set": {"rows": "[]"}},
-			{"id": "each", "for": "i", "in": "[range($ids | length)]", "do": [
-				{"id": "open", "op": "browser.click", "with": {"selector": "\"tr[data-id='\\($ids[$i])'] a.open\""}},
+			{"id": "each", "for": "inv", "in": "$invs", "do": [
+				{"id": "open", "op": "browser.click", "with": {"selector": "\"tr[data-id='\\($inv.id)'] a.open\""}},
 				{"id": "dl", "op": "browser.download", "args": {"selector": "#pdf"}, "as": "file"},
 				{"id": "back", "op": "browser.back"},
 				{"id": "amt", "call": "amount", "with": {"file": "$file"}, "as": "yen"},
-				{"id": "row", "set": {"rows": "$rows + [\"\\($names[$i]),\\($yen)\"]"}}
+				{"id": "row", "set": {"rows": "$rows + [\"\\($inv.name),\\($yen)\"]"}}
 			]},
 			{"id": "csv", "op": "file.write", "with": {"path": "\"expense.csv\"", "content": "(\"品目,金額\" + \"\\n\" + ($rows | join(\"\\n\")))"}},
 			{"id": "pdfs", "op": "file.list", "args": {"pattern": "downloads/*.pdf"}, "as": "pdfs"},
@@ -779,6 +778,10 @@ func timesheetScenario(site, dialog string) string {
 		{"id": "selall", "op": "browser.press", "args": {"selector": "#remark", "key": "ControlOrMeta+A"}},
 		{"id": "remark", "op": "browser.type", "with": {"selector": "\"#remark\"", "text": "\"合計 \\($total) 時間\""}},
 		{"id": "ok", "op": "browser.check", "args": {"selector": "text=内容を確認しました"}},
+		{"id": "errors", "op": "browser.texts", "args": {"selector": ".error"}, "as": "errors"},
+		{"id": "invalid", "if": "$errors | length > 0", "then": [{"id": "stop", "fail": "\"入力にエラーがあります: \" + ($errors | join(\"、\"))"}]},
+		{"id": "locked", "op": "browser.attr", "args": {"selector": "#submit", "name": "disabled"}, "as": "locked"},
+		{"id": "cannot", "if": "$locked | any(. != null)", "then": [{"id": "stop2", "fail": "\"提出ボタンが押せません\""}]},
 		{"id": "submit", "op": "browser.click", "args": {"selector": "#submit"%[2]s}, "as": "asked"},
 		{"id": "done", "op": "browser.wait", "args": {"selector": "#status", "timeout": 3}},
 		{"id": "re", "op": "browser.reload"},

@@ -74,6 +74,7 @@ var click = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "browser.click",
 		Summary: "要素をクリックする。フォームの送信になることがあるので、送信として記録する。出たダイアログのメッセージを返す",
+		Output:  dialogResult,
 		Doc: `button は "left"(既定)・"right"・"middle"、count は 2 でダブルクリック。` +
 			`modifiers は押したままにするキーの配列(Shift・Control・Alt・Meta・ControlOrMeta)。`,
 		Args: append([]ArgSpec{selectorArg,
@@ -149,6 +150,7 @@ var press = &engine.Op{
 		Name: "browser.press",
 		Summary: `キーを押す。"Enter"・"Control+A"・"ControlOrMeta+V"・"Shift+Tab" のように組み合わせも書ける。` +
 			"フォームの送信になることがあるので、送信として記録する。出たダイアログのメッセージを返す",
+		Output: dialogResult,
 		Doc: "key はキーの名前(Enter・Tab・Escape・Backspace・Delete・Space・ArrowUp などの矢印・Home・End・PageUp・PageDown・F1〜F12)か 1 文字で、" +
 			"前に + でつないで押したままにするキー(Shift・Control・Alt・Meta・ControlOrMeta)を書ける。" +
 			"ControlOrMeta は Windows と Linux では Control、macOS では Meta(⌘)。selector を渡すとその要素で、省略すると今の入力欄で押す。",
@@ -362,6 +364,7 @@ var table = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "browser.table",
 		Summary: "表(table)を、見出しの文字をキーにしたオブジェクトの配列で読む。見出しがない表では列の番号(\"1\" から)をキーにする",
+		Output:  TArray(TMap(TString)),
 		Args:    []ArgSpec{selectorArg},
 		Analyze: func(c *OpCheck) *Type {
 			t := TArray(TMap(TString))
@@ -404,7 +407,8 @@ var wait = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "browser.wait",
 		Summary: `要素が表示されるか、state が "hidden" なら消えるまで待つ`,
-		Doc:     "timeout は待つ秒数の上限(既定 30)。読み込み中の表示が消えるのを待つときは state を \"hidden\" にする。",
+		Doc: "timeout は待つ秒数の上限(既定 30)。上限まで待っても変わらなければ失敗する。読み込み中の表示が消えるのを待つときは state を \"hidden\" にする。" +
+			"要素がないこともあるページでは、待たずに browser.texts などで数を調べる。",
 		Args: []ArgSpec{selectorArg, {Name: "state", Type: TString, Literal: true, Doc: `"visible"(既定)か "hidden"`},
 			{Name: "timeout", Type: TNumber}},
 		Analyze: func(c *OpCheck) *Type {
@@ -460,6 +464,7 @@ func historyOp(name, summary string, step chromedp.Action[chromedp.Void]) *engin
 		OpSpec: &OpSpec{
 			Name:    name,
 			Summary: summary,
+			Output:  pageInfo,
 			Analyze: func(c *OpCheck) *Type {
 				readFromPage(c, pageInfo)
 				return pageInfo

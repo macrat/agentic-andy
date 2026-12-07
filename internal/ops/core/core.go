@@ -230,9 +230,11 @@ var keyArg = ArgSpec{Name: "key", Type: TString, Required: true}
 
 var storeGet = &engine.Op{
 	OpSpec: &OpSpec{
-		Name:    "store.get",
-		Summary: "全タスク共通のデータストアから値を読む。なければ null",
-		Args:    []ArgSpec{keyArg},
+		Name:      "store.get",
+		Summary:   "全タスク共通のデータストアから値を読む。なければ null",
+		Output:    TUnknown,
+		OutputDoc: "保存した値。なければ null",
+		Args:      []ArgSpec{keyArg},
 		Analyze: func(c *OpCheck) *Type {
 			c.Read(SrcStore, TUnknown)
 			return TUnknown
@@ -300,6 +302,7 @@ var storeList = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "store.list",
 		Summary: "全タスク共通のデータストアのキーの一覧",
+		Output:  TArray(TString),
 		Args:    []ArgSpec{{Name: "prefix", Type: TString, Doc: "この文字列で始まるキーだけ"}},
 		Analyze: func(c *OpCheck) *Type {
 			c.Read(SrcStore, TArray(TString))
@@ -324,7 +327,7 @@ var artifactSave = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "artifact.save",
 		Summary: "ファイルをアーティファクトとして残す(作業フォルダは実行が終わると消える)",
-		Doc:     "path(作業フォルダのファイル)か content(文字列)のどちらかを渡す。同じ名前があれば上書きする。",
+		Doc:     "path(作業フォルダのファイル。PDF などもそのまま残す)か content(文字列。encoding で読み方を決める)のどちらかを渡す。同じ名前があれば上書きする。",
 		Args: []ArgSpec{{Name: "name", Type: TString, Required: true, Doc: `アーティファクトの名前(例: "reports/2026-12.pdf")`},
 			{Name: "path", Type: TString, Doc: "作業フォルダの中の相対パス"},
 			{Name: "content", Type: TString}, encodingArg},
@@ -381,7 +384,7 @@ func ArtifactName(args map[string]any) (string, error) {
 var artifactRead = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "artifact.read",
-		Summary: "アーティファクトを読む。path を渡すと作業フォルダに書き出してそのパスを返す",
+		Summary: "アーティファクトを読む。path を渡すと作業フォルダに書き出してそのパスを返す。なければ失敗する(あるかは artifact.list で調べる)",
 		Args: []ArgSpec{{Name: "name", Type: TString, Required: true},
 			{Name: "path", Type: TString, Doc: "書き出す先(作業フォルダの中の相対パス)"}, encodingArg},
 		Output: TString,
@@ -421,6 +424,7 @@ var artifactList = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "artifact.list",
 		Summary: "アーティファクトの一覧",
+		Output:  artifactInfoType,
 		Args:    []ArgSpec{{Name: "prefix", Type: TString}},
 		Analyze: func(c *OpCheck) *Type {
 			c.Read(SrcArtifact, artifactInfoType)

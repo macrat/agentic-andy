@@ -21,7 +21,7 @@ import (
 
 // Ops はブラウザの操作。
 func Ops() []*engine.Op {
-	return []*engine.Op{open, click, press, hover, typeText, selectOption, check, text, texts, attr, links, html, table, wait,
+	return []*engine.Op{open, click, press, hover, typeText, selectOption, check, text, texts, attr, links, items, html, table, wait,
 		currentURL, back, forward, reload, download, screenshot, upload}
 }
 
@@ -55,6 +55,7 @@ var open = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "browser.open",
 		Summary: "ブラウザでページを開く。以後のページ移動は origins の中だけに限られる",
+		Output:  pageInfo,
 		Doc: `origins はページが行き来できるオリジンの一覧(例: ["https://example.com", "https://*.example.com"])。` +
 			"url を固定で書くときは省略でき、そのときは url のオリジンだけになる。url を式で渡すときは必ず書く。",
 		Args: []ArgSpec{{Name: "url", Type: TString, Required: true},
@@ -244,6 +245,7 @@ var text = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "browser.text",
 		Summary: "要素の文字を読む(入力欄は入っている値、選択欄は選んでいる選択肢の文字)。要素が現れるまで待つ",
+		Output:  TString,
 		Args:    []ArgSpec{selectorArg},
 		Analyze: func(c *OpCheck) *Type {
 			readFromPage(c, TString)
@@ -290,6 +292,83 @@ func evalAll(ctx context.Context, c *engine.Call, args map[string]any, expr stri
 	return v, err
 }
 
+// itemField は browser.items の fields の 1 つ: 要素の中の CSS セレクタ(空なら要素そのもの)と、読む属性(空なら文字)。
+type itemField struct {
+	Selector string `json:"selector"`
+	Attr     string `json:"attr,omitempty"`
+}
+
+// itemFields は fields を読む。値は CSS セレクタの文字列か、{"selector", "attr"}。
+func itemFields(v any) (map[string]itemField, error) {
+	m, ok := v.(map[string]any)
+	if !ok || len(m) == 0 {
+		return nil, errors.New("fields は、名前から読むものへのオブジェクトにしてください")
+	}
+	out := map[string]itemField{}
+	for name, f := range m {
+		switch f := f.(type) {
+		case string:
+			out[name] = itemField{Selector: f}
+		case map[string]any:
+			sel, _ := f["selector"].(string)
+			attr, ok := f["attr"].(string)
+			if !ok || attr == "" {
+				return nil, fmt.Errorf("fields の %s の attr は、空でない文字列にしてください", name)
+			}
+			out[name] = itemField{Selector: sel, Attr: attr}
+		default:
+			return nil, fmt.Errorf("fields の %s は、CSS セレクタの文字列か {\"selector\", \"attr\"} にしてください", name)
+		}
+	}
+	return out, nil
+}
+
+var items = &engine.Op{
+	OpSpec: &OpSpec{
+		Name:    "browser.items",
+		Summary: "セレクタに当てはまる要素(一覧の 1 件ずつ)から、fields に書いた値をまとめて読み、オブジェクトの配列で返す",
+		Doc: `fields は {"名前": 読むもの}。読むものは、要素の中の CSS セレクタ(その要素の文字を読む。"" なら要素そのもの)か、` +
+			`{"selector": "CSS セレクタ", "attr": "属性の名前"}(属性の値を読む。href と src は絶対 URL)。` +
+			`例: {"title": "h2", "date": "time", "url": {"selector": "a", "attr": "href"}}。中に当てはまる要素がなければ null。` + noWaitDoc,
+		Output:    TArray(TMap(Union(TString, TNull))),
+		OutputDoc: "fields の名前をキーにしたオブジェクトの配列",
+		Args: []ArgSpec{selectorArg,
+			{Name: "fields", Type: TMap(TUnknown), Required: true, Literal: true, Doc: "名前から読むものへのオブジェクト"}},
+		Analyze: func(c *OpCheck) *Type {
+			fields, err := itemFields(c.Lit("fields"))
+			if err != nil {
+				c.Errorf("%v", err)
+				return nil
+			}
+			fs := map[string]*Type{}
+			for name := range fields {
+				fs[name] = Union(TString, TNull)
+			}
+			t := TArray(TObject(fs))
+			readFromPage(c, t)
+			return t
+		},
+	},
+	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+		fields, err := itemFields(args["fields"])
+		if err != nil {
+			return nil, err
+		}
+		q, _ := json.Marshal(fields)
+		js := fmt.Sprintf(`((fields) => {
+			const read = (e, f) => {
+				const t = f.selector === "" ? e : e.querySelector(f.selector);
+				if (!t) return null;
+				if (!f.attr) return %s(t);
+				if (f.attr === "href" || f.attr === "src") return t[f.attr] || null;
+				return t.getAttribute(f.attr);
+			};
+			return Object.fromEntries(Object.entries(fields).map(([k, f]) => [k, read(e, f)]));
+		})(%s)`, textJS, q)
+		return evalAll(ctx, c, args, js)
+	},
+}
+
 // htmlMax は browser.html が返す HTML の最大の文字数。
 const htmlMax = 50000
 
@@ -308,6 +387,7 @@ var html = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "browser.html",
 		Summary: "要素の HTML を読む。ページの構造を調べて、セレクタの書き方を決めるのに使う。要素が現れるまで待つ",
+		Output:  TString,
 		Doc: fmt.Sprintf(`ページ全体は selector に "html" か "body" を書く。script・style・svg の中身とコメントは除く。`+
 			`%d 文字を超える部分は省き、省いた文字数を末尾に書く。`, htmlMax),
 		Args: []ArgSpec{selectorArg},
@@ -343,6 +423,7 @@ var texts = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "browser.texts",
 		Summary: "当てはまるすべての要素の文字を、配列で読む(入力欄は入っている値)",
+		Output:  TArray(TString),
 		Doc:     noWaitDoc,
 		Args:    []ArgSpec{selectorArg},
 		Analyze: func(c *OpCheck) *Type {
@@ -359,6 +440,7 @@ var attr = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "browser.attr",
 		Summary: "セレクタに当てはまるすべての要素の属性の値を、配列で読む(属性がなければ null)",
+		Output:  TArray(Union(TString, TNull)),
 		Doc:     noWaitDoc,
 		Args:    []ArgSpec{selectorArg, {Name: "name", Type: TString, Required: true}},
 		Analyze: func(c *OpCheck) *Type {
@@ -381,6 +463,7 @@ var links = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "browser.links",
 		Summary: "セレクタに当てはまるすべてのリンク(a 要素)の行き先を、絶対 URL の配列で読む",
+		Output:  TArray(TString),
 		Doc:     noWaitDoc,
 		Args:    []ArgSpec{selectorArg},
 		Analyze: func(c *OpCheck) *Type {
@@ -397,6 +480,7 @@ var currentURL = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "browser.url",
 		Summary: "今のページの URL とタイトル",
+		Output:  pageInfo,
 		Analyze: func(c *OpCheck) *Type {
 			readFromPage(c, pageInfo)
 			return pageInfo
@@ -417,6 +501,7 @@ var download = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "browser.download",
 		Summary: "要素をクリックしてファイルをダウンロードし、作業フォルダに保存したパスを返す",
+		Output:  TString,
 		Doc:     "path を省略すると downloads/ の下に、サイトが示したファイル名で保存する(同じ名前があれば「名前 (2).pdf」のように番号を付ける)。",
 		Args:    []ArgSpec{selectorArg, pathArg},
 		Analyze: func(c *OpCheck) *Type {
@@ -528,6 +613,7 @@ var screenshot = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "browser.screenshot",
 		Summary: "今のページの画面を PNG で作業フォルダに保存し、そのパスを返す。llm.chat の images に渡すと LLM が画面を見られる",
+		Output:  TString,
 		Args:    []ArgSpec{pathArg},
 		Analyze: func(c *OpCheck) *Type {
 			readFromPage(c, TString)

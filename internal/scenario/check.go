@@ -140,8 +140,10 @@ type OpSpec struct {
 	Summary string
 	Doc     string
 	Args    []ArgSpec
-	// Output は結果の型。Analyze が型を返すときは使わない。
+	// Output は結果の型(nil なら null)。Analyze が引数から型を決めるときは、その型をすべて含む型にする。
 	Output *Type
+	// OutputDoc は、結果の型が引数で決まるときの説明。
+	OutputDoc string
 	// Analyze は読むもの・送るものを記録し、結果の型を返す(nil なら Output)。
 	Analyze func(c *OpCheck) *Type
 }
@@ -708,15 +710,17 @@ func (c *checker) op(s *Step, st *state, fr *frame) *state {
 	if cond, ok := st.vars["\x00cond"]; ok {
 		oc.cond = cond.Sources
 	}
-	var out *Type
-	if spec.Analyze != nil {
-		out = spec.Analyze(oc)
-	}
-	if out == nil {
-		out = spec.Output
-	}
+	out := spec.Output
 	if out == nil {
 		out = TNull
+	}
+	if spec.Analyze != nil {
+		if t := spec.Analyze(oc); t != nil {
+			if !out.accepts(t) {
+				c.errorf(s.ID, "操作 %s の結果の型 %s が、定義の型 %s に入りません(Agentic Andy の不具合です)", s.Op, t, out)
+			}
+			out = t
+		}
 	}
 	if s.Limit != nil {
 		c.limits[s.ID] = LimitUse{Step: s.ID, Op: s.Op, Max: s.Limit.Max, Per: s.Limit.Per}

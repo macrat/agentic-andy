@@ -44,7 +44,7 @@ export function cronText(cron: string): string {
 }
 
 export function triggerText(t: Trigger): string {
-  return t.type === "schedule" ? cronText(t.cron ?? "") : `監視フォルダ ${t.folder}`;
+  return t.type === "schedule" ? cronText(t.cron ?? "") : `監視フォルダ ${t.folder}${t.pattern ? `(${t.pattern})` : ""}`;
 }
 
 export function timeText(iso?: string): string {

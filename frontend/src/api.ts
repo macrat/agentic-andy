@@ -15,7 +15,7 @@ export type Report = {
   output: string;
 };
 export type TaskSpec = { title: string; description: string; scenario: Scenario; triggers: Trigger[]; browserVisible: boolean };
-export type Trigger = { type: "schedule" | "folder"; cron?: string; folder?: string };
+export type Trigger = { type: "schedule" | "folder"; cron?: string; folder?: string; pattern?: string };
 export type Task = {
   id: string; title: string; description: string; enabled: boolean; browserVisible: boolean;
   activeVersion: number; createdAt: string; updatedAt: string;

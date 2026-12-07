@@ -82,8 +82,10 @@ var tools = &engine.Op{
 
 var call = &engine.Op{
 	OpSpec: &OpSpec{
-		Name:    "mcp.call",
-		Summary: "MCP サーバーのツールを呼ぶ",
+		Name:      "mcp.call",
+		Summary:   "MCP サーバーのツールを呼ぶ",
+		Output:    TUnknown,
+		OutputDoc: "schema があればその形の値。なければ、ツールが返した構造のある値か、文字列",
 		Doc: `server はシナリオの "mcp" に書いたサーバーの名前。tool はツールの名前、arguments はツールに渡す引数のオブジェクト。` +
 			"結果は、ツールが構造のある値を返せばその値、なければ文字列。" +
 			"schema に結果の JSON Schema を書くと、結果をその型として扱い、合わなければ失敗する(文字列の結果は JSON として読む)。" +

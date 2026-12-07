@@ -183,7 +183,11 @@ function TriggersEditor({ triggers, onChange }: { triggers: Trigger[]; onChange:
           </select>
           {t.type === "schedule"
             ? <input value={t.cron} placeholder="分 時 日 月 曜日(例: 0 9 * * 1-5)" onInput={(e) => set(i, { ...t, cron: (e.target as HTMLInputElement).value })} />
-            : <input value={t.folder} placeholder="フォルダの絶対パス" onInput={(e) => set(i, { ...t, folder: (e.target as HTMLInputElement).value })} />}
+            : <>
+              <input value={t.folder} placeholder="フォルダの絶対パス" onInput={(e) => set(i, { ...t, folder: (e.target as HTMLInputElement).value })} />
+              <input value={t.pattern ?? ""} placeholder="ファイルの名前(例: *.pdf。空ならすべて)" aria-label="ファイルの名前のパターン"
+                onInput={(e) => set(i, { ...t, pattern: (e.target as HTMLInputElement).value || undefined })} />
+            </>}
           <span class="muted">{t.type === "schedule" ? triggerText(t) : ""}</span>
           <button title="削除" onClick={() => onChange(triggers.filter((_, j) => j !== i))}><i class="codicon codicon-close" /></button>
         </div>

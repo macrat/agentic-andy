@@ -18,9 +18,19 @@ import (
 
 // Trigger はタスクを起動するきっかけ。
 type Trigger struct {
-	Type   string `json:"type" jsonschema:"schedule か folder"`
-	Cron   string `json:"cron,omitempty" jsonschema:"schedule の時刻(分 時 日 月 曜日、ローカル時刻)"`
-	Folder string `json:"folder,omitempty" jsonschema:"folder の監視するフォルダの絶対パス。フォルダの直下のファイルを、大きさが変わらなくなってから 1 つずつ渡す(監視を始めたときにすでにあるファイルも渡す。中身が変わったファイルはもう一度渡す。サブフォルダは見ない)。シナリオには作業フォルダへのコピーを渡し、元のファイルは動かさない"`
+	Type    string `json:"type" jsonschema:"schedule か folder"`
+	Cron    string `json:"cron,omitempty" jsonschema:"schedule の時刻(分 時 日 月 曜日、ローカル時刻)"`
+	Folder  string `json:"folder,omitempty" jsonschema:"folder の監視するフォルダの絶対パス。フォルダの直下のファイルを、大きさが変わらなくなってから 1 つずつ渡す(監視を始めたときにすでにあるファイルも渡す。中身が変わったファイルはもう一度渡す。サブフォルダは見ない)。シナリオには作業フォルダへのコピーを渡し、元のファイルは動かさない"`
+	Pattern string `json:"pattern,omitempty" jsonschema:"folder で渡すファイルの名前のパターン(例: *.pdf)。省くとすべて"`
+}
+
+// matches は、監視フォルダのファイルの名前が pattern に当てはまるか(pattern は validate で確かめてある)。
+func (t Trigger) matches(name string) bool {
+	if t.Pattern == "" {
+		return true
+	}
+	ok, _ := filepath.Match(t.Pattern, name)
+	return ok
 }
 
 const (
@@ -39,6 +49,9 @@ func (t Trigger) validate() error {
 	case TriggerFolder:
 		if !filepath.IsAbs(t.Folder) {
 			return fmt.Errorf("監視するフォルダ %q は絶対パスで書いてください", t.Folder)
+		}
+		if _, err := filepath.Match(t.Pattern, ""); err != nil {
+			return fmt.Errorf("ファイルの名前のパターン %q を読めません: %v", t.Pattern, err)
 		}
 	default:
 		return fmt.Errorf("起動のきっかけ %q はありません(schedule か folder)", t.Type)
