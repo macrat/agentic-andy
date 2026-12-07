@@ -87,12 +87,7 @@ func Open(dir string) (*DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("andy.db をほかの利用者から読めないようにできません: %w", err)
 	}
-	d := &DB{db: db, dir: dir}
-	if err := d.sweepArtifacts(); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("使われていないアーティファクトのファイルを消せません: %w", err)
-	}
-	return d, nil
+	return &DB{db: db, dir: dir}, nil
 }
 
 // migrate は、前のバージョンで作った andy.db の表を今の形にする。
@@ -113,7 +108,6 @@ func migrate(db *sql.DB) error {
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	// 前のバージョンのアーティファクトは、file が空で、名前の場所にファイルがある。
 	if !cols["file"] {
 		if _, err := db.Exec(`ALTER TABLE artifacts ADD COLUMN file TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err

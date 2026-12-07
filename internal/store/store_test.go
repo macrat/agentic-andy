@@ -105,7 +105,7 @@ func TestArtifactsStayInDataFolder(t *testing.T) {
 	if b, _ := d.ArtifactRead("a/b.txt"); string(b) != "hey" {
 		t.Fatal(string(b))
 	}
-	if files, _ := filepath.Glob(filepath.Join(d.dir, "artifacts", filesDir, "*")); len(files) != 1 {
+	if files, _ := filepath.Glob(filepath.Join(d.dir, contentDir, "*")); len(files) != 1 {
 		t.Fatal(files)
 	}
 	if l, _ := d.ArtifactList("a/"); len(l) != 1 || l[0].Size != 3 {
@@ -214,33 +214,55 @@ func TestRefailedRunIsInvestigatedAgain(t *testing.T) {
 	}
 }
 
-// 前のバージョンの andy.db とアーティファクト(名前の場所のファイル)を開いても読め、置き換えられる。
-// どの行も指していないファイルは、開いたときに消す。
-func TestArtifactsFromThePreviousVersion(t *testing.T) {
+// artifacts の表に file の列がなく、中身が artifacts/<名前> にある andy.db も読め、置き換えられる。
+// どのアーティファクトでもないファイルは、古いものを消すときに消す。
+func TestArtifactsInNamedFiles(t *testing.T) {
 	dir := t.TempDir()
 	d := openAt(t, dir)
-	d.db.Exec(`DROP TABLE artifacts`)
-	d.db.Exec(`CREATE TABLE artifacts (name TEXT PRIMARY KEY, size INTEGER NOT NULL, task_id TEXT NOT NULL, saved_at INTEGER NOT NULL)`)
-	d.db.Exec(`INSERT INTO artifacts VALUES ('old/a.txt', 3, 't', ?)`, now())
-	os.MkdirAll(filepath.Join(dir, "artifacts", "old"), 0o700)
-	os.WriteFile(filepath.Join(dir, "artifacts", "old", "a.txt"), []byte("old"), 0o600)
-	os.WriteFile(filepath.Join(dir, "artifacts", "old", ".DS_Store"), []byte("x"), 0o600)
-	d.Close()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec := func(q string, args ...any) { t.Helper(); _, err := d.db.Exec(q, args...); must(err) }
+	exec(`DROP TABLE artifacts`)
+	exec(`CREATE TABLE artifacts (name TEXT PRIMARY KEY, size INTEGER NOT NULL, task_id TEXT NOT NULL, saved_at INTEGER NOT NULL)`)
+	exec(`INSERT INTO artifacts VALUES ('old/a.txt', 3, 't', ?)`, now())
+	must(os.MkdirAll(filepath.Join(dir, "artifacts", "old"), 0o700))
+	must(os.WriteFile(filepath.Join(dir, "artifacts", "old", "a.txt"), []byte("old"), 0o600))
+	must(os.WriteFile(filepath.Join(dir, "artifacts", "old", ".DS_Store"), []byte("x"), 0o600))
+	must(d.Close())
 
 	d = openAt(t, dir)
 	if b, err := d.ArtifactRead("old/a.txt"); err != nil || string(b) != "old" {
 		t.Fatal(string(b), err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "artifacts", "old", ".DS_Store")); !os.IsNotExist(err) {
-		t.Fatal("どの行も指していないファイルが残っています")
-	}
-	if err := d.ArtifactSave("old/a.txt", []byte("new")); err != nil {
+	if _, err := d.DeleteArtifactsBefore(time.Time{}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := os.Stat(filepath.Join(dir, "artifacts", "old", ".DS_Store")); !os.IsNotExist(err) {
+		t.Fatal("どのアーティファクトでもないファイルが残っています")
+	}
+	must(d.ArtifactSave("old/a.txt", []byte("new")))
 	if b, _ := d.ArtifactRead("old/a.txt"); string(b) != "new" {
 		t.Fatal(string(b))
 	}
 	if _, err := os.Stat(filepath.Join(dir, "artifacts", "old", "a.txt")); !os.IsNotExist(err) {
 		t.Fatal("前の中身が残っています")
+	}
+}
+
+// 日本語の前方一致でも一覧できる。
+func TestPrefixInJapanese(t *testing.T) {
+	d := open(t)
+	d.ArtifactSave("レポート/a.txt", []byte("x"))
+	d.ArtifactSave("レポ/b.txt", []byte("x"))
+	d.StoreSet("日報:1", 1)
+	if l, err := d.ArtifactList("レポート/"); err != nil || len(l) != 1 {
+		t.Fatal(l, err)
+	}
+	if keys, err := d.StoreList("日報:"); err != nil || len(keys) != 1 {
+		t.Fatal(keys, err)
 	}
 }

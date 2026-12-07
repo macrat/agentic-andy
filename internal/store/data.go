@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -46,7 +47,13 @@ func (d *DB) StoreDelete(key string) error {
 }
 
 func (d *DB) StoreList(prefix string) ([]string, error) {
-	return queryStrings(d.db, `SELECT key FROM kv WHERE substr(key, 1, ?) = ? ORDER BY key`, len(prefix), prefix)
+	return queryStrings(d.db, `SELECT key FROM kv WHERE `+hasPrefix("key")+` ORDER BY key`, len(prefix), prefix)
+}
+
+// hasPrefix は、列 col が引数の文字列で始まるかの SQL。引数は、文字列のバイト数と文字列の 2 つ
+// (SQLite の substr は文字で数えるので、バイトで比べる)。
+func hasPrefix(col string) string {
+	return "substr(CAST(" + col + " AS BLOB), 1, ?) = CAST(? AS BLOB)"
 }
 
 func queryStrings(db *sql.DB, q string, args ...any) ([]string, error) {
@@ -66,11 +73,11 @@ func queryStrings(db *sql.DB, q string, args ...any) ([]string, error) {
 	return out, rows.Err()
 }
 
-// アーティファクトは andy.db の artifacts の表が正で、中身は artifacts/files に、保存のたびに新しい名前の
-// ファイルとして置く(置いたファイルは書き換えない)。保存は、ファイルを書いてから表を変えるので、途中で失敗しても
-// 落ちても、前のものか新しいもののどちらかになる。表から外れたファイルは sweepArtifacts で消す。
-// 前のバージョンのアーティファクトは、file が空で、artifacts の下の名前の場所にある。
-const filesDir = "files"
+// アーティファクトは andy.db の artifacts の表が正。中身は、保存のたびにデータフォルダの contentDir に新しい名前の
+// ファイルとして置き(置いたファイルは書き換えない)、行の file で指す。file が空の行の中身は、artifacts/<名前> にある。
+// 保存は、ファイルを書いてから行を変えるので、途中で失敗しても落ちても、前のものか新しいもののどちらかになる。
+// どの行も指していないファイルは sweepArtifacts で消す。
+const contentDir = "artifact-files"
 
 // artifactName はアーティファクトの名前を確かめる。name は作業フォルダと同じ規則の相対パス。
 func artifactName(name string) (string, error) {
@@ -81,20 +88,36 @@ func artifactName(name string) (string, error) {
 	return clean, nil
 }
 
-// artifactFile は、表の行が指す中身のファイルの、artifacts の中のパス。
-func artifactFile(name, file string) string {
-	if file == "" {
-		return name
+// artifactRoots は、file が空の行の中身を置く artifacts と、ほかの行の中身を置く contentDir。
+type artifactRoots struct{ named, content *os.Root }
+
+func (d *DB) artifactRoots() (*artifactRoots, error) {
+	var roots [2]*os.Root
+	for i, dir := range []string{"artifacts", contentDir} {
+		p := filepath.Join(d.dir, dir)
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			return nil, err
+		}
+		r, err := os.OpenRoot(p)
+		if err != nil {
+			if roots[0] != nil {
+				roots[0].Close()
+			}
+			return nil, err
+		}
+		roots[i] = r
 	}
-	return filesDir + "/" + file
+	return &artifactRoots{named: roots[0], content: roots[1]}, nil
 }
 
-func (d *DB) artifactRoot() (*os.Root, error) {
-	dir := filepath.Join(d.dir, "artifacts", filesDir)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
+func (r *artifactRoots) Close() error { return errors.Join(r.named.Close(), r.content.Close()) }
+
+// of は、行の中身のファイルがある root とその中のパス。
+func (r *artifactRoots) of(name, file string) (*os.Root, string) {
+	if file == "" {
+		return r.named, name
 	}
-	return os.OpenRoot(filepath.Dir(dir))
+	return r.content, file
 }
 
 // ArtifactSave はアーティファクトを保存する。同じ名前があれば置き換える。
@@ -103,16 +126,16 @@ func (d *DB) ArtifactSave(name string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	root, err := d.artifactRoot()
+	roots, err := d.artifactRoots()
 	if err != nil {
 		return err
 	}
-	defer root.Close()
+	defer roots.Close()
 	d.artifactMu.Lock() // 使われていないファイルを消すのと重ねない
 	defer d.artifactMu.Unlock()
 	file := strings.ToLower(rand.Text())
-	if err := root.WriteFile(artifactFile(name, file), data, 0o600); err != nil {
-		return errors.Join(err, removeIfExists(root, artifactFile(name, file)))
+	if err := roots.content.WriteFile(file, data, 0o600); err != nil {
+		return errors.Join(err, removeIfExists(roots.content, file))
 	}
 	var old sql.NullString
 	err = d.db.QueryRow(`SELECT file FROM artifacts WHERE name = ?`, name).Scan(&old)
@@ -122,11 +145,12 @@ func (d *DB) ArtifactSave(name string, data []byte) error {
 			name, len(data), now(), file)
 	}
 	if err != nil {
-		return errors.Join(err, removeIfExists(root, artifactFile(name, file)))
+		return errors.Join(err, removeIfExists(roots.content, file))
 	}
 	if old.Valid {
-		// 前の中身はもう使わない。消せなくても(Windows で読んでいる途中など)、次の sweepArtifacts で消す。
-		_ = removeIfExists(root, artifactFile(name, old.String))
+		// 前の中身はもう使わない。消せなければ(Windows で読んでいる途中など)、次の sweepArtifacts で消す。
+		root, p := roots.of(name, old.String)
+		_ = removeIfExists(root, p)
 	}
 	return nil
 }
@@ -143,11 +167,11 @@ func (d *DB) ArtifactRead(name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	root, err := d.artifactRoot()
+	roots, err := d.artifactRoots()
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
+	defer roots.Close()
 	// 読む前に置き換えられて前の中身が消えたら、新しい中身を読み直す。
 	for try := 0; ; try++ {
 		var file string
@@ -158,9 +182,13 @@ func (d *DB) ArtifactRead(name string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		b, err := root.ReadFile(artifactFile(name, file))
-		if errors.Is(err, os.ErrNotExist) && try < 2 {
-			continue
+		root, p := roots.of(name, file)
+		b, err := root.ReadFile(p)
+		if errors.Is(err, os.ErrNotExist) {
+			if try < 2 {
+				continue
+			}
+			return nil, fmt.Errorf("アーティファクト %s の中身のファイルがありません(データフォルダから消されたかもしれません)", name)
 		}
 		return b, err
 	}
@@ -168,7 +196,7 @@ func (d *DB) ArtifactRead(name string) ([]byte, error) {
 
 // ArtifactList は、名前が prefix で始まるアーティファクトを名前の順に返す。
 func (d *DB) ArtifactList(prefix string) ([]engine.ArtifactInfo, error) {
-	rows, err := d.db.Query(`SELECT name, size, saved_at FROM artifacts WHERE substr(name, 1, ?) = ? ORDER BY name`, len(prefix), prefix)
+	rows, err := d.db.Query(`SELECT name, size, saved_at FROM artifacts WHERE `+hasPrefix("name")+` ORDER BY name`, len(prefix), prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -196,22 +224,19 @@ func (d *DB) DeleteArtifactsBefore(t time.Time) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if n > 0 {
-		err = d.sweepArtifacts()
-	}
-	return int(n), err
+	return int(n), d.sweepArtifacts()
 }
 
 // sweepArtifacts は、表のどの行も指していないファイルと、空になったフォルダを消す。
 func (d *DB) sweepArtifacts() error {
-	root, err := d.artifactRoot()
+	roots, err := d.artifactRoots()
 	if err != nil {
 		return err
 	}
-	defer root.Close()
+	defer roots.Close()
 	d.artifactMu.Lock()
 	defer d.artifactMu.Unlock()
-	used := map[string]bool{}
+	used := map[*os.Root]map[string]bool{roots.named: {}, roots.content: {}}
 	rows, err := d.db.Query(`SELECT name, file FROM artifacts`)
 	if err != nil {
 		return err
@@ -222,38 +247,42 @@ func (d *DB) sweepArtifacts() error {
 			rows.Close()
 			return err
 		}
-		used[artifactFile(name, file)] = true
+		root, p := roots.of(name, file)
+		used[root][p] = true
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	var dirs []string
 	var errs []error
-	err = fs.WalkDir(root.FS(), ".", func(p string, e fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if e.IsDir() {
-			if p != "." && p != filesDir {
-				dirs = append(dirs, p)
+	for _, root := range []*os.Root{roots.named, roots.content} {
+		var dirs []string
+		err := fs.WalkDir(root.FS(), ".", func(p string, e fs.DirEntry, err error) error {
+			switch {
+			case err != nil:
+				errs = append(errs, err)
+			case e.IsDir():
+				if p != "." {
+					dirs = append(dirs, p)
+				}
+			case !used[root][p]:
+				errs = append(errs, inUseLater(removeIfExists(root, p)))
 			}
 			return nil
+		})
+		errs = append(errs, err)
+		for i := len(dirs) - 1; i >= 0; i-- { // 深いものから
+			errs = append(errs, inUseLater(removeIfEmpty(root, dirs[i])))
 		}
-		if !used[p] {
-			// Windows で読んでいる途中のものは消せない。次に消す。
-			if err := removeIfExists(root, p); err != nil && !errors.Is(err, fs.ErrPermission) {
-				errs = append(errs, err)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	for i := len(dirs) - 1; i >= 0; i-- { // 深いものから
-		errs = append(errs, removeIfEmpty(root, dirs[i]))
 	}
 	return errors.Join(errs...)
+}
+
+// inUseLater は、Windows でほかのプログラムが開いているために消せなかったエラーを外す(次に消す)。
+func inUseLater(err error) error {
+	if runtime.GOOS == "windows" && errors.Is(err, fs.ErrPermission) {
+		return nil
+	}
+	return err
 }
 
 func removeIfEmpty(root *os.Root, dir string) error {
