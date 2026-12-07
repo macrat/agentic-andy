@@ -14,9 +14,7 @@ import (
 	"os/signal"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
-	"time"
 
 	"github.com/macrat/agentic-andy/internal/cli"
 	"github.com/macrat/agentic-andy/internal/gui"
@@ -55,47 +53,35 @@ func main() {
 			fmt.Fprintln(os.Stderr, "andy: 終了のときのエラーを残せません:", rerr)
 		}
 	}
-	// 画面が終わる前に閉じる(閉じられなければ、画面がダイアログで知らせるか record に渡す)。戻ったら、閉じ終えるのを待って結果を知らせる。
-	closeOnce := sync.OnceValue(inst.App.Close)
-	reported, err := gui.Run(inst.App, closeOnce, func(err error) {
-		record(fmt.Errorf("データフォルダを正しく閉じられません: %w", err))
-	}, lg)
-	cerr := waitClosed(closeOnce)
-	report := err
-	if cerr != nil && !reported {
-		report = errors.Join(report, fmt.Errorf("データフォルダを正しく閉じられません: %w", cerr))
-	}
-	deliver := func(err error) {
-		if !gui.ShowError(err.Error()) {
-			record(err) // 画面がもうないので、次に起動したときに知らせる
+	pending := func(err error) func() {
+		clear, rerr := inst.RecordPendingExitError(err)
+		if rerr != nil {
+			fmt.Fprintln(os.Stderr, "andy: 終了のときのエラーを残せません:", rerr)
+		}
+		return func() {
+			if err := clear(); err != nil {
+				fmt.Fprintln(os.Stderr, "andy: 終了のときの仮の記録を消せません:", err)
+			}
 		}
 	}
-	if report != nil {
-		deliver(report)
+	// 画面が、終わる前にデータフォルダを閉じ、閉じた結果を知らせる。
+	closed, err := gui.Run(inst.App, gui.Exit{Close: inst.App.Close, Record: record, Pending: pending}, lg)
+	if err != nil && !gui.ShowError(err.Error()) {
+		record(err) // 画面がもうないので、次に起動したときに知らせる
+	}
+	if !closed {
+		// 閉じ終わらないので、ロックを外さずに終わる(閉じている途中のものを次に起動したものに開かせない。
+		// ロックはプロセスが終わると外れ、仮に残した記録を次の起動で知らせる)。
+		os.Exit(1)
 	}
 	// エラーを残し終えてからロックを外す(すぐ次に起動したものが、残している途中のファイルを読んで消さないように)。
 	// 外せなければロックはまだあるので、そのエラーも残せる。
 	if uerr := inst.Unlock(); uerr != nil {
-		cerr = errors.Join(cerr, uerr)
-		deliver(fmt.Errorf("データフォルダのロックを外せません: %w", uerr))
+		err = errors.Join(err, uerr)
+		record(fmt.Errorf("データフォルダのロックを外せません: %w", uerr))
 	}
-	if err != nil || cerr != nil {
+	if err != nil {
 		os.Exit(1)
-	}
-}
-
-// closeWait は、画面が終わったあとにデータフォルダを閉じ終えるのを待つ長さ(閉じ終わらないまま、ロックを持って残り続けないように)。
-const closeWait = 30 * time.Second
-
-// waitClosed は closeApp を closeWait まで待つ。
-func waitClosed(closeApp func() error) error {
-	done := make(chan error, 1)
-	go func() { done <- closeApp() }()
-	select {
-	case err := <-done:
-		return err
-	case <-time.After(closeWait):
-		return fmt.Errorf("%s たっても閉じ終わらないので、閉じ終わる前に終了しました", closeWait)
 	}
 }
 

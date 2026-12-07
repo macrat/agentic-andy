@@ -17,7 +17,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"sync"
 
 	"github.com/macrat/agentic-andy/internal/app"
 	"github.com/macrat/agentic-andy/internal/engine"
@@ -100,10 +99,14 @@ func run(dataDir string, setup bool) error {
 	if err := a.Start(); err != nil {
 		return err
 	}
-	closeApp := sync.OnceValue(a.Close)
-	reported, err := gui.Run(a, closeApp, func(err error) { lg.Error("データフォルダを正しく閉じられません", "err", err) }, lg)
-	if cerr := closeApp(); !reported {
-		err = errors.Join(err, cerr)
+	var cerr error
+	closed, err := gui.Run(a, gui.Exit{
+		Close:   a.Close,
+		Record:  func(err error) { cerr = err },
+		Pending: func(err error) func() { return func() {} },
+	}, lg)
+	if !closed {
+		cerr = errors.New("データフォルダを閉じ終わりません")
 	}
-	return err
+	return errors.Join(err, cerr)
 }

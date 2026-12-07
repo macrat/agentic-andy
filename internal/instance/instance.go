@@ -110,21 +110,44 @@ func (i *Instance) Unlock() error {
 // exitErrorFile は、画面を出したあとで知らせられなかった終了のときのエラーを、次に起動したときに知らせるために残すファイル。
 // andy.db を閉じられなかったときのものなので、andy.db には書かない。知らせるときに exitErrorShownFile へ移し、
 // 利用者が知らせを閉じたら消す(知らせている間に残したエラーは、exitErrorFile に残って次の起動で知らせる)。
+// exitPendingFile は、閉じ終わらないうちに終わるかもしれないときに仮に残すエラー。閉じ終えたら消し、
+// 残っていれば(閉じ終わらないうちに終わったので)次の起動で exitErrorFile に移して知らせる。
 const (
 	exitErrorFile      = "exit-errors.txt"
 	exitErrorShownFile = "exit-errors-shown.txt"
+	exitPendingFile    = "exit-pending.txt"
 )
 
 // RecordExitError は、終了のときに知らせられなかったエラーを、次に起動したときに AlertExitErrors で知らせるために残す。
-func (i *Instance) RecordExitError(err error) error { return recordExitError(i.Dir, err) }
+func (i *Instance) RecordExitError(err error) error {
+	return appendLine(filepath.Join(i.Dir, exitErrorFile), err)
+}
+
+// RecordPendingExitError は、閉じ終わらないうちに終わるかもしれないことを仮に残す。返す関数で消す。
+func (i *Instance) RecordPendingExitError(err error) (clear func() error, rerr error) {
+	path := filepath.Join(i.Dir, exitPendingFile)
+	clear = func() error {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	return clear, appendLine(path, err)
+}
 
 // AlertExitErrors は、前に終了したときに残したエラーを App.Alert で知らせ、利用者が知らせを閉じたら消す
 // (閉じる前に終わったら、次に起動したときにもう一度知らせる)。起動できたあとに呼ぶ。2 度目からは何もしない。
 func (i *Instance) AlertExitErrors() { i.alertsOnce.Do(i.alertExitErrors) }
 
 func (i *Instance) alertExitErrors() {
-	shown := filepath.Join(i.Dir, exitErrorShownFile)
-	b, moved, err := takeExitErrors(filepath.Join(i.Dir, exitErrorFile), shown)
+	shown, records := filepath.Join(i.Dir, exitErrorShownFile), filepath.Join(i.Dir, exitErrorFile)
+	// 前回、閉じ終わらないうちに終わったなら、仮に残したものも知らせる。
+	perr := appendFile(filepath.Join(i.Dir, exitPendingFile), records)
+	if errors.Is(perr, fs.ErrNotExist) {
+		perr = nil
+	}
+	b, moved, err := takeExitErrors(records, shown)
+	err = errors.Join(perr, err)
 	if err != nil {
 		// 移せなくても、読めたものは知らせる。
 		i.App.Alert("前回の終了のときのエラーの記録を整理できません(閉じても、次の起動で同じエラーをもう一度知らせることがあります)", err)
@@ -201,6 +224,23 @@ func takeExitErrors(records, shown string) (b []byte, moved bool, err error) {
 	return all, true, nil
 }
 
+// appendFile は from を to の後ろに足してから消す(止まっても失わないよう、足してから消す)。
+func appendFile(from, to string) error {
+	b, err := os.ReadFile(from)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(to, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(b)
+	if err := errors.Join(werr, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	return os.Remove(from)
+}
+
 func readIfExists(path string) ([]byte, error) {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -237,8 +277,9 @@ func writeSynced(path string, b []byte) error {
 	return errors.Join(err, f.Close())
 }
 
-func recordExitError(dataDir string, err error) error {
-	f, ferr := os.OpenFile(filepath.Join(dataDir, exitErrorFile), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+// appendLine は、エラーを時刻を付けて 1 行で path の後ろに足す。
+func appendLine(path string, err error) error {
+	f, ferr := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if ferr != nil {
 		return ferr
 	}

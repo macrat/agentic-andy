@@ -14,7 +14,6 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -27,22 +26,21 @@ import (
 //go:embed icon.png
 var icon []byte
 
-// Run は画面を出し、終わるまで戻らない。「終了」では、ウィンドウを閉じる前に closeApp でデータフォルダを閉じ、
-// 閉じられなければダイアログで知らせてから終わる。OS から終了を求められたとき(ログアウト、macOS の Dock の「終了」、
-// 終了のシグナル)も、応える前に quitTimeout まで閉じ終えるのを待つ。
-// closeApp は何度呼んでもよく、閉じ終えるまで待って同じ結果を返すこと。
-// OS から求められて終わるときは、Run から戻らない(macOS)か、戻ってもすぐに止められる(Windows のサインアウト)ので、
-// 閉じられなかったことと閉じ終わらなかったことは、その場で record に渡す。
-// closeReported は、閉じた結果のエラーを利用者にダイアログで見せたか record に渡したか(呼んだ側が重ねて知らせないように)。
-func Run(a *app.App, closeApp func() error, record func(error), lg *slog.Logger) (closeReported bool, err error) {
+// Run は画面を出し、終わるまで戻らない。終わる前に exit.Close でデータフォルダを閉じる。
+// 「終了」では閉じてからウィンドウを閉じ、閉じられなければダイアログで知らせる。OS から終了を求められたとき
+// (ログアウト、macOS の Dock の「終了」、終了のシグナル)は、応える前に quitTimeout まで閉じ終えるのを待ち、
+// 閉じられなかったことは exit.Record で次の起動に知らせる(macOS では Run から戻らずに終わるため)。
+// closed は、閉じ終えたか(閉じ終わらなければ、プロセスを終えてよい。仮の記録が次の起動で知らせる)。
+func Run(a *app.App, exit Exit, lg *slog.Logger) (closed bool, err error) {
 	assets, err := fs.Sub(frontend.Dist, "dist")
 	if err != nil {
 		return false, err
 	}
 	svc := &Service{a: a}
-	// quitting はデータフォルダを閉じ始めたか。閉じ始めたあとは画面を出さず、二度閉じない。
-	// reported は、閉じた結果のエラーをダイアログで見せたか record に渡したか。
-	var quitting, reported atomic.Bool
+	c := newCloser(exit, lg)
+	// quitting はデータフォルダを閉じ始めたか。閉じ始めたあとは画面を出さない。
+	// ended は ShouldQuit に応えたか(Windows では 2 度呼ばれる)。
+	var quitting, ended atomic.Bool
 	wa := application.New(application.Options{
 		Name:     "Agentic Andy",
 		Logger:   lg,
@@ -52,15 +50,13 @@ func Run(a *app.App, closeApp func() error, record func(error), lg *slog.Logger)
 		// 画面のウィンドウを閉じても止めない。終わる直前には(「終了」が閉じたあとでも、OS から求められたときでも)、
 		// データフォルダを閉じ終えるのを待つ。
 		ShouldQuit: func() bool {
+			if ended.Swap(true) {
+				return true
+			}
 			// closing は取らない(一時停止の切り替えが、ロックを持ったままメインスレッドでメニューを直すのを待ち合わせないため)。
 			quitting.Store(true)
-			finished, err := waitClose(closeApp)
-			if err != nil && !reported.Load() {
-				lg.Error("データフォルダを正しく閉じられません", "err", err)
-				record(err)
-				// 閉じ終わらなかったときは、Run から戻れば呼んだ側が閉じ終えた結果も知らせる。
-				reported.Store(finished)
-			}
+			c.wait(quitTimeout)
+			c.settle()
 			return true
 		},
 	})
@@ -124,11 +120,15 @@ func Run(a *app.App, closeApp func() error, record func(error), lg *slog.Logger)
 		first := quitting.CompareAndSwap(false, true)
 		closing.Unlock()
 		if !first {
-			wa.Quit() // もう閉じ始めたので、終わるだけ(閉じ終えるまで ShouldQuit が待つ)
+			wa.Quit() // もう閉じ始めたので、終わるだけ(ShouldQuit が閉じ終えるのを待つ)
 			return
 		}
 		win.Hide() // 閉じている間とその後に、画面からデータフォルダを使わせない
-		err := closeApp()
+		if !c.wait(closeTimeout) {
+			wa.Quit() // 閉じ終わらないまま残り続けない(ShouldQuit が仮の記録を残す)
+			return
+		}
+		err := c.claim()
 		if err == nil {
 			wa.Quit()
 			return
@@ -137,7 +137,6 @@ func Run(a *app.App, closeApp func() error, record func(error), lg *slog.Logger)
 		d := wa.Dialog.Error().SetTitle("Agentic Andy").SetMessage("データフォルダを正しく閉じられません: " + err.Error())
 		end := d.AddButton("終了").OnClick(func() { wa.Quit() })
 		d.SetDefaultButton(end).SetCancelButton(end) // どう閉じても終わる
-		reported.Store(true)
 		d.Show()
 		if runtime.GOOS == "windows" {
 			wa.Quit() // Windows のダイアログは閉じるまで戻らず、ボタンの OnClick を呼ばない
@@ -190,30 +189,19 @@ func Run(a *app.App, closeApp func() error, record func(error), lg *slog.Logger)
 		later.do(func() { wa.Event.Emit("andy", map[string]any{"topic": topic, "data": data}) })
 	})
 	defer unsub()
-	quitOnSignals(wa)
+	// 終了のシグナルは、起動してから(Quit が効くようになってから)画面が終わるまで受ける。終わったあとは、ふつうに終わる。
+	runDone := make(chan struct{})
+	wa.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+		stop := quitOnSignals(wa)
+		go func() { <-runDone; stop() }()
+	})
 	err = wa.Run()
-	return reported.Load(), err
-}
-
-// quitTimeout は、終わる直前にデータフォルダを閉じ終えるのを待つ長さ。OS がサインアウトなどで待つ長さより短くする
-// (Windows はおよそ 5 秒で止める)。
-var quitTimeout = func() time.Duration {
-	if runtime.GOOS == "windows" {
-		return 4 * time.Second
-	}
-	return 10 * time.Second
-}()
-
-// waitClose は closeApp を quitTimeout まで待つ。finished は閉じ終えたか。
-func waitClose(closeApp func() error) (finished bool, err error) {
-	done := make(chan error, 1)
-	go func() { done <- closeApp() }()
-	select {
-	case err := <-done:
-		return true, err
-	case <-time.After(quitTimeout):
-		return false, fmt.Errorf("%s たっても閉じ終わりませんでした", quitTimeout)
-	}
+	close(runDone)
+	// 画面が閉じずに終わったときも閉じる。閉じ終わらなければ、仮の記録を残して呼んだ側に任せる。
+	quitting.Store(true)
+	closed = c.wait(closeTimeout)
+	c.settle()
+	return closed, err
 }
 
 // serial は、渡した関数を渡した順に、呼んだ側を待たせずに別の goroutine で実行する。

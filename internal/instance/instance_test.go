@@ -165,3 +165,32 @@ func TestExitErrorsThatCannotBeMoved(t *testing.T) {
 		t.Fatal("読めなかった知らせるものを消した", err)
 	}
 }
+
+// 閉じ終わらないうちに終わったときに仮に残したものは、次の起動で知らせる。閉じ終えて消したものは知らせない。
+func TestPendingExitErrors(t *testing.T) {
+	dir := t.TempDir()
+	inst, err := Open(dir, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear, err := inst.RecordPendingExitError(errors.New("消すもの"))
+	if err != nil || clear() != nil {
+		t.Fatal(err)
+	}
+	if _, err := inst.RecordPendingExitError(errors.New("閉じ終わらない")); err != nil {
+		t.Fatal(err)
+	}
+	if err := inst.Close(); err != nil {
+		t.Fatal(err)
+	}
+	inst, err = Open(dir, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { inst.Close() })
+	inst.AlertExitErrors()
+	got := inst.App.Alerts()
+	if len(got) != 1 || !strings.Contains(got[0], "閉じ終わらない") || strings.Contains(got[0], "消すもの") {
+		t.Fatalf("%q", got)
+	}
+}
