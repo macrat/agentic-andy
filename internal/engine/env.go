@@ -189,25 +189,26 @@ func (c *Call) wasShared() bool {
 	return len(c.shared) > 0
 }
 
-// sending は、LLM のツールのシナリオで送る操作を始めるとき(started)と終えたときに呼ぶ。送っている途中か、
-// 送ったものがあれば、このステップを送信の途中として保存し、どちらでもなくなれば外す(再開でやり直せる)。
+// sending は、LLM のツールのシナリオで送る操作を始めるとき(そのステップ tool を渡す)と終えたとき(nil)に呼ぶ。
+// 送っている途中か、送ったものがあれば、このステップを送信の途中として保存し、どちらでもなくなれば外す
+// (再開でやり直せる)。送っている途中のツールのステップも保存し、落ちたら再開で上限の回数に数える。
 // 始めるときに保存できなければ、何も変えずにエラーを返す(送らせない)。終えたときに保存できなければ、
 // 状態は変えたうえでエラーを返し、このステップが失敗したら保存し直す(unsaved。成功したら、次のステップの前に保存する)。
 // ツールの呼び出しは 1 つずつ進み、ツールのシナリオの中でさらにツールのシナリオは動かない(llm.chat を使えない)。
-func (c *Call) sending(started bool) error {
+func (c *Call) sending(tool *Uncounted) error {
 	m := c.machine
 	want := ""
-	if started || c.sent.Load() {
+	if tool != nil || c.sent.Load() {
 		want = c.Step
 	}
-	if m.State.Pending == want {
+	if m.State.Pending == want && m.State.Sending == nil && tool == nil {
 		return nil
 	}
-	prev := m.State.Pending
-	m.State.Pending = want
+	prev, prevTool := m.State.Pending, m.State.Sending
+	m.State.Pending, m.State.Sending = want, tool
 	if err := m.Journal.Save(m.State); err != nil {
-		if started {
-			m.State.Pending = prev
+		if tool != nil {
+			m.State.Pending, m.State.Sending = prev, prevTool
 		} else {
 			c.unsaved = true
 		}

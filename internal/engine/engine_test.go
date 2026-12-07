@@ -1387,3 +1387,44 @@ func TestSendThenWait(t *testing.T) {
 		}
 	}
 }
+
+// LLM のツールのシナリオの中で送っている途中に落ちても、再開でそのツールのステップを上限の回数に数える。
+func TestToolSendCutOffIsCounted(t *testing.T) {
+	j := &crashJournal{Journal: &testutil.Journal{}}
+	send := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.send"}, Sends: true,
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+			j.down = true // 送っている途中で落ちる
+			return nil, errors.New("落ちました")
+		}}
+	tool := parse(t, `{"steps": [{"id": "n", "op": "test.send"}]}`)
+	ai := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.ai"},
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+			c.RunScenario(ctx, tool, catalog(send))
+			return nil, errors.New("落ちました")
+		}}
+	s := parse(t, `{"steps": [{"id": "a", "op": "test.ai"}, {"id": "t", "set": {"n": "1"}}]}`)
+	m, _ := newMachine(t, s, catalog(ai))
+	m.Journal = j
+	m.Run(context.Background())
+	j.down = false
+	m2 := &engine.Machine{Scenario: s, Ops: catalog(ai), State: j.Restore(t), Journal: j, Env: m.Env}
+	if out := m2.Run(context.Background()); out.Status != engine.Succeeded {
+		t.Fatalf("%+v", out)
+	}
+	if n, _ := j.CountSince("a>n", time.Time{}); n != 1 {
+		t.Fatalf("上限の回数に %d 回数えました", n)
+	}
+}
+
+// crashJournal は、down の間は状態を保存できない(アプリが落ちたのと同じ)Journal。
+type crashJournal struct {
+	*testutil.Journal
+	down bool
+}
+
+func (j *crashJournal) Save(st *engine.State) error {
+	if j.down {
+		return errors.New("落ちました")
+	}
+	return j.Journal.Save(st)
+}

@@ -26,6 +26,8 @@ type State struct {
 	Pending string `json:"pending,omitempty"`
 	// Counted は、Pending のステップを上限の回数にもう数えたか、数えるよう Uncounted に入れたか(再開で二度数えないため)。
 	Counted bool `json:"counted,omitempty"`
+	// Sending は、Pending のステップが LLM のツールとして実行しているシナリオの中で、送っている途中のステップ。
+	Sending *Uncounted `json:"sending,omitempty"`
 	// Uncounted は、上限の回数にまだ数えていないもの(再開で数える)。実行したのに記録を残せなかったものと、
 	// 送信の途中で止まったステップ。
 	Uncounted []Uncounted `json:"uncountedOps,omitempty"`
@@ -473,10 +475,15 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 	}
 	if p := m.State.Pending; p != "" && !m.State.Counted {
 		// 送ったものとして、上限の回数に数える(直したシナリオなら、Rebase が直す前の操作で入れてある)。
+		u := Uncounted{Step: p}
 		if ix, ok := m.index[p]; ok {
-			m.State.Uncounted = append(m.State.Uncounted, Uncounted{Step: p, Op: ix.step.Op})
+			u.Op = ix.step.Op
 		}
-		m.State.Counted = true
+		m.State.Uncounted, m.State.Counted = append(m.State.Uncounted, u), true
+	}
+	if t := m.State.Sending; t != nil {
+		// LLM のツールのシナリオの中で送っている途中だったステップも、送ったものとして数える。
+		m.State.Uncounted, m.State.Sending = append(m.State.Uncounted, *t), nil
 	}
 	// 数えていないものは、先へ進めないとき(結果のない送信の途中など)も数える。
 	// 1 つずつ残し、途中で失敗しても数えた分は数え直さない。
@@ -871,7 +878,7 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 		err := m.Journal.Save(m.State)
 		// LLM のツールのシナリオなら、呼んだステップも送信の途中にする(このシナリオの状態は保存しないため)。
 		if err == nil && m.parent != nil {
-			err = m.parent.sending(true)
+			err = m.parent.sending(&Uncounted{Step: m.parent.Step + ">" + s.ID, Op: s.Op})
 		}
 		if err != nil {
 			m.State.Pending = ""
@@ -881,9 +888,10 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 	v, err := op.Run(ctx, x, args)
 	m.State.Pending = ""
 	if op.Sends && m.parent != nil {
-		// 送ったかは Sent が呼んだステップにも伝える。保存できなければ、呼んだステップが終わるときに保存し直す
-		// (成功したら次のステップの前に保存する。Call.unsaved)ので、この操作の失敗にはしない。
-		m.parent.sending(false)
+		// 送ったかは Sent が呼んだステップにも伝える。上限の回数に数えてから外す(先に外して落ちると数え損なう)。
+		// 保存できなければ、呼んだステップが終わるときに保存し直す(成功したら次のステップの前に保存する。
+		// Call.unsaved)ので、この操作の失敗にはしない。
+		defer m.parent.sending(nil)
 	}
 	if err != nil {
 		sent := x.sent.Load()
@@ -916,7 +924,8 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 }
 
 // countOp は、上限の回数に数える記録を残す。残せなければ、再開で数えるよう、いちばん外のシナリオの実行の状態に
-// 入れる(保存はそのステップを終えるときにする。記録を残せない実行は、そのあと失敗にする。Run)。
+// 入れる(いちばん外のシナリオのステップなら、保存はそのステップを終えるときにする。記録を残せない実行は、
+// そのあと失敗にする。Run)。
 func (m *Machine) countOp(step, op string, data any) {
 	if m.log(Event{Step: step, Kind: EventOp, Message: op, Data: data}) {
 		return
@@ -927,6 +936,10 @@ func (m *Machine) countOp(step, op string, data any) {
 		root = root.caller()
 	}
 	root.State.Uncounted = append(root.State.Uncounted, Uncounted{Step: step, Op: op})
+	if root != m {
+		// 呼んだステップが終わるまで待たずに残す。保存できなくても、記録を残せないこの実行は失敗として知らせる。
+		_ = root.Journal.Save(root.State)
+	}
 }
 
 // summarize は記録に残す値を、大きすぎない形にする。
