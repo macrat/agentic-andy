@@ -9,8 +9,7 @@ const kindLabel: Record<string, string> = { op: "操作", sent: "送信", uncert
 export function RunDetail({ id }: { id: string }) {
   const [run, loadError] = useRun(id);
   const [error, busy, act] = useAction();
-  if (loadError) return <div class="page"><div class="error-text">{loadError}</div></div>;
-  if (!run) return <div class="page" />;
+  if (!run) return <div class="page">{loadError && <div class="error-text">{loadError}</div>}</div>;
   const stopped = run.status === "failed" || run.status === "canceled" || run.status === "waiting";
   return (
     <div class="page run-detail">
@@ -26,6 +25,7 @@ export function RunDetail({ id }: { id: string }) {
         </div>
       </div>
       <div class="muted">開始 {timeText(run.startedAt)}{run.endedAt && ` ・ 終了 ${timeText(run.endedAt)}`} ・ きっかけ {triggerKind(run.trigger)}</div>
+      {loadError && <div class="error-text">読み直せませんでした: {loadError}</div>}
       {error && <div class="error-text">{error}</div>}
       {stopped && run.errorStep && (
         <div class="notice error"><i class="codicon codicon-debug-pause" /> ステップ {run.errorStep} で止まりました: {run.error}</div>

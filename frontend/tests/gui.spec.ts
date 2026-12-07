@@ -71,6 +71,19 @@ test("単発実行の承認カードでシナリオを直すと、直したも�
   expect(JSON.parse(decide[3]).steps.at(-1)).toMatchObject({ set: {} });
 });
 
+test("単発実行の承認カードで直したシナリオにエラーがあれば、ステップの位置に示し、承認できない", async ({ page }) => {
+  await open(page);
+  const card = page.locator(".card.approval").nth(1);
+  await card.getByRole("button", { name: "シナリオのフロー" }).click();
+  const node = card.locator(".flow-node").first();
+  const id = await node.getAttribute("data-step");
+  await node.locator(".flow-head").first().click();
+  await card.locator(".step-editor textarea").fill(JSON.stringify({ id, op: "nope" }));
+  await card.getByRole("button", { name: "適用" }).click();
+  await expect(card.locator(`.flow-node[data-step="${id}"] .flow-error`)).toContainText("操作 nope はありません");
+  await expect(card.getByRole("button", { name: "一度だけ承認" })).toBeDisabled();
+});
+
 test("タスクの承認カードでシナリオを直すと、人の編集として保存する", async ({ page }) => {
   await open(page);
   const card = page.locator(".card.approval").first();

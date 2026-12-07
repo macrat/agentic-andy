@@ -244,7 +244,7 @@ func TestRebaseRefusesToRepeatMovedSteps(t *testing.T) {
 }
 
 // 終えた分岐の中のステップを、直したシナリオで続きの位置より後ろへ出したら、二重に実行しないよう再開を断る。
-// まだ実行していない分岐の中のステップを続きの位置より前へ出したら、飛ばさないよう断る。
+// まだ実行していない分岐の中のステップを続きの位置より前へ出したら、飛ばさないよう断る。入れ子の列や関数へ移したときも同じ。
 func TestRebaseLooksIntoFinishedBlocks(t *testing.T) {
 	prev := parse(t, `{"steps": [
 		{"id": "a", "if": "true", "then": [{"id": "send1", "op": "store.set", "args": {"key": "k1", "value": 1}}]},
@@ -267,6 +267,28 @@ func TestRebaseLooksIntoFinishedBlocks(t *testing.T) {
 			{"id": "c", "set": {"n": "2"}},
 			{"id": "d", "if": "true", "then": []}
 		]}`, "飛ばします"},
+		{"終えたステップを後ろの分岐に入れる", `{"steps": [
+			{"id": "a", "if": "true", "then": []},
+			{"id": "b", "set": {"n": "1"}},
+			{"id": "c", "set": {"n": "2"}},
+			{"id": "d", "if": "true", "then": [{"id": "send2", "op": "store.set", "args": {"key": "k2", "value": 2}},
+				{"id": "x", "if": "true", "then": [{"id": "send1", "op": "store.set", "args": {"key": "k1", "value": 1}}]}]}
+		]}`, "二重に実行します"},
+		{"まだのステップを終えた分岐に入れる", `{"steps": [
+			{"id": "a", "if": "true", "then": [{"id": "send1", "op": "store.set", "args": {"key": "k1", "value": 1}},
+				{"id": "send2", "op": "store.set", "args": {"key": "k2", "value": 2}}]},
+			{"id": "b", "set": {"n": "1"}},
+			{"id": "c", "set": {"n": "2"}},
+			{"id": "d", "if": "true", "then": []}
+		]}`, "飛ばします"},
+		{"終えたステップを関数に入れる", `{"functions": {"f": {"steps": [{"id": "send1", "op": "store.set", "args": {"key": "k1", "value": 1}}]}},
+			"steps": [
+			{"id": "a", "if": "true", "then": []},
+			{"id": "b", "set": {"n": "1"}},
+			{"id": "c", "set": {"n": "2"}},
+			{"id": "d", "if": "true", "then": [{"id": "send2", "op": "store.set", "args": {"key": "k2", "value": 2}}]},
+			{"id": "e", "call": "f"}
+		]}`, "関数の中に移っている"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m, j := newMachine(t, prev, catalog())
@@ -681,13 +703,15 @@ func (j subLogBroken) Log(e engine.Event) error {
 	return j.Journal.Log(e)
 }
 
-// LLM のツールとして実行したシナリオの記録を残せなければ、それを呼んだステップも失敗にする。
+// LLM のツールとして実行したシナリオの記録を残せなければ、それを呼んだステップも失敗にし、次のツールも実行しない。
 func TestToolScenarioRecordFailureStopsTheCaller(t *testing.T) {
+	var again engine.Outcome
 	sub := parse(t, `{"steps": [{"id": "x", "op": "store.set", "args": {"key": "k", "value": 1}}]}`)
 	tool := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.tool"}, Sends: true,
 		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
-			// LLM はツールの失敗を受け取っても答えを返すことがある。
+			// LLM はツールの失敗を受け取っても、ツールを呼び直したり答えを返したりすることがある。
 			c.RunScenario(ctx, sub, catalog())
+			again = c.RunScenario(ctx, sub, catalog())
 			return "答え", nil
 		}}
 	s := parse(t, `{"steps": [{"id": "ask", "op": "test.tool"}, {"id": "next", "set": {"n": "1"}}]}`)
@@ -696,6 +720,9 @@ func TestToolScenarioRecordFailureStopsTheCaller(t *testing.T) {
 	out := m.Run(context.Background())
 	if out.Status != engine.Failed || out.Step != "ask" || !strings.Contains(out.Error, "記録を保存できません") {
 		t.Fatalf("%+v", out)
+	}
+	if again.Status != engine.Failed || !strings.Contains(again.Error, "記録を保存できない") {
+		t.Fatalf("記録を残せないまま、次のツールを実行しました: %+v", again)
 	}
 }
 

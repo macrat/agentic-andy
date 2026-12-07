@@ -144,12 +144,13 @@ export function useLive<T>(fetch: () => Promise<T>, topics: Topic[], deps: unkno
   useEffect(() => {
     if (!topics.length) return;
     let timer: number | undefined;
-    return onChange((t, data) => {
+    const off = onChange((t, data) => {
       if (!topics.includes(t) || (id !== undefined && data !== id)) return;
       // 実行中は知らせが続くので、まとめて読み直す。
       clearTimeout(timer);
       timer = window.setTimeout(reload, 80);
     });
+    return () => { off(); clearTimeout(timer); };
   }, [reload, topics.join(), id]);
   return [value, error, reload];
 }
@@ -202,7 +203,7 @@ export function useRun(id: string): [RunView | undefined, string | undefined] {
   }, [run]);
   useEffect(() => {
     let timer: number | undefined;
-    return onChange((t, data) => {
+    const off = onChange((t, data) => {
       if (t !== "runlog" || data !== id) return;
       clearTimeout(timer);
       timer = window.setTimeout(() => api.runEvents(id, last.current).then((more) => {
@@ -212,6 +213,7 @@ export function useRun(id: string): [RunView | undefined, string | undefined] {
         setEvents((cur) => [...cur, ...more]);
       }, reload), 80);
     });
+    return () => { off(); clearTimeout(timer); };
   }, [id, reload]);
   return [run && { ...run, events }, error];
 }

@@ -226,6 +226,9 @@ func (c *Call) Ops() Catalog { return c.machine.Ops }
 // RunScenario は、この実行の環境で別のシナリオを最後まで実行する(LLM のツールで使う)。
 // 記録はこのステップの記録として残す。状態は保存しないので、待つステップはこの呼び出しの中で待ってから続ける。
 func (c *Call) RunScenario(ctx context.Context, s *scenario.Scenario, ops Catalog) Outcome {
+	if c.machine.hasLogErr() { // 前のツールの記録を残せなかったので、記録の欠けたまま送らない
+		return Outcome{Status: Failed, Error: "実行の記録を保存できないため、シナリオを実行しません"}
+	}
 	sub := &Machine{Scenario: s, Ops: ops, State: NewState(s, nil), Env: c.Env, parent: c,
 		Journal: &subJournal{call: c, prefix: c.Step + ">"}}
 	for {

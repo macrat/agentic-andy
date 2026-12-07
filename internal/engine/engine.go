@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -82,6 +83,7 @@ func (st *State) Rebase(prev, next *scenario.Scenario) error {
 	next.Walk(func(s *scenario.Step, _ scenario.Block) {
 		loops[s.ID] = s.Kind() == scenario.KindFor || s.Kind() == scenario.KindWhile
 	})
+	prevIn, nextIn := blockOf(prev), blockOf(next)
 	frames := make([]*Frame, len(st.Frames))
 	for i, fr := range st.Frames {
 		if fr.Func != "" && next.Functions[fr.Func] == nil {
@@ -108,6 +110,17 @@ func (st *State) Rebase(prev, next *scenario.Scenario) error {
 		if st.Pending != "" {
 			done[st.Pending], waiting[st.Pending] = true, false
 		}
+		// 終えたステップを関数の中に移すと、その関数を呼ぶたびに二重に実行する。
+		for id, d := range done {
+			if in, ok := nextIn[id]; d && ok && in != prevIn[id] && strings.HasPrefix(in, scenario.FuncRef("")) {
+				return fmt.Errorf("直したシナリオでは、終えたステップ %s が関数の中に移っているので、再開すると二重に実行します。ステップを移さずに直してください", id)
+			}
+		}
+		// 入れ子の列は、カーソルのある列ならそのカーソルで確かめる。
+		own := map[string]bool{}
+		for _, c := range fr.Cursors {
+			own[c.Block] = true
+		}
 		n := &Frame{Func: fr.Func, Vars: fr.Vars, As: fr.As}
 		for _, c := range fr.Cursors {
 			b, ok := after[c.Block]
@@ -124,18 +137,14 @@ func (st *State) Rebase(prev, next *scenario.Scenario) error {
 				return fmt.Errorf("送信の途中で止まったステップ %s が、直したシナリオの同じ場所にありません。二重に送らないよう再開しません(送ったかを確かめ、id を変えずに直してください)", c.Next)
 			}
 			at := position(b.Steps, nc.Next)
-			for _, s := range b.Steps[:at] {
-				if waiting[s.ID] {
-					return fmt.Errorf("直したシナリオでは、まだ実行していないステップ %s が続きの位置より前にあるので、再開すると飛ばします。ステップの順番を変えずに直してください", s.ID)
-				}
+			if id := find(b.Steps[:at], waiting, own); id != "" {
+				return fmt.Errorf("直したシナリオでは、まだ実行していないステップ %s が続きの位置より前にあるので、再開すると飛ばします。ステップの順番を変えずに直してください", id)
 			}
 			if nc.Next == st.Pending && nc.Next != "" {
 				at++
 			}
-			for _, s := range b.Steps[at:] {
-				if done[s.ID] {
-					return fmt.Errorf("直したシナリオでは、終えたステップ %s が続きの位置より後ろにあるので、再開すると二重に実行します。ステップの順番を変えずに直してください", s.ID)
-				}
+			if id := find(b.Steps[at:], done, own); id != "" {
+				return fmt.Errorf("直したシナリオでは、終えたステップ %s が続きの位置より後ろにあるので、再開すると二重に実行します。ステップの順番を変えずに直してください", id)
 			}
 			if c.Loop != nil && !loops[c.Loop.Step] {
 				return fmt.Errorf("止まった位置の繰り返し %s が、直したシナリオにありません", c.Loop.Step)
@@ -146,6 +155,31 @@ func (st *State) Rebase(prev, next *scenario.Scenario) error {
 	}
 	st.Frames = frames
 	return nil
+}
+
+// find は、steps とその入れ子の列(skip の列を除く)で、is が真のステップの id を返す。なければ空。
+func find(steps []*scenario.Step, is map[string]bool, skip map[string]bool) string {
+	for _, s := range steps {
+		if is[s.ID] {
+			return s.ID
+		}
+		for _, b := range s.Blocks() {
+			if skip[b.Ref()] {
+				continue
+			}
+			if id := find(b.Steps, is, skip); id != "" {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
+// blockOf は、ステップの id ごとに、そのステップがある列。
+func blockOf(s *scenario.Scenario) map[string]string {
+	m := map[string]string{}
+	s.Walk(func(st *scenario.Step, b scenario.Block) { m[st.ID] = b.Ref() })
+	return m
 }
 
 // position は、列 steps で id のステップの位置。id が空なら列の終わり。

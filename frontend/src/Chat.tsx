@@ -3,7 +3,7 @@ import { marked } from "marked";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, errorText, useAction, useCheck, useLive, useRun, type Approval, type Attachment, type ChatMessage, type Scenario } from "./api";
 import { DataFlow } from "./DataFlow";
-import { Flow } from "./Flow";
+import { errorMarks, Flow } from "./Flow";
 import { Investigation, SentList, timeText, statusLabel } from "./labels";
 import { navigate } from "./route";
 
@@ -85,6 +85,7 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
   // 直しているときは、直したシナリオを確かめ終えるまで、データの流れを出さない(元のシナリオのものと取り違えない)。
   const report = draft ? draftReport : ap.oneShot?.report ?? ap.version?.report;
   const draftUnchecked = !!draft && (!draftReport || !!draftReport.errors?.length);
+  const marks = errorMarks(draft ? draftReport?.errors : undefined);
   const editable = pending && (ap.kind === "oneshot" || (ap.kind === "task" && !!ap.task && !!ap.version));
   const saveTask = () => act(async () => {
     const res = await api.saveTask(ap.task!.id, {
@@ -113,9 +114,11 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
           <button class="link" onClick={() => setShowFlow(!showFlow)}>
             <i class={`codicon codicon-chevron-${showFlow ? "down" : "right"}`} /> シナリオのフロー
           </button>
-          {showFlow && <Flow scenario={scenario} onChange={editable ? setDraft : undefined} />}
+          {showFlow && <Flow scenario={scenario} marks={{ errors: marks.byStep }} onChange={editable ? setDraft : undefined} />}
         </div>
       )}
+      {marks.general.map((m) => <div class="error-text" key={m}>{m}</div>)}
+      {!showFlow && Object.keys(marks.byStep).length > 0 && <div class="error-text">直したシナリオのステップにエラーがあります(シナリオのフローで示します)。</div>}
       {draft && pending && (
         <div class="notice">
           <i class="codicon codicon-edit" />

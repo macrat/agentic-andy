@@ -10,12 +10,14 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
+	"sync"
 
 	"github.com/macrat/agentic-andy/internal/app"
 	"github.com/macrat/agentic-andy/internal/engine"
@@ -98,6 +100,7 @@ func run(dataDir string, setup bool) error {
 	if err := a.Start(); err != nil {
 		return err
 	}
-	_, err = gui.Run(a, a.Close, lg)
-	return err
+	closeApp := sync.OnceValue(a.Close)
+	_, err = gui.Run(a, closeApp, lg)
+	return errors.Join(err, closeApp())
 }

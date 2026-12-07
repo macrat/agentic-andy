@@ -245,6 +245,11 @@ func carryOverPause(db *store.DB) error {
 
 // SetPaused はスケジュールと監視フォルダによる起動を止める・再開する。
 func (a *App) SetPaused(paused bool) error {
+	a.lifecycle.Lock()
+	defer a.lifecycle.Unlock()
+	if a.closed { // 画面からの切り替えが、閉じたあとに届いた
+		return errClosing
+	}
 	if err := a.db.SetSetting(pausedKey, paused); err != nil {
 		return err
 	}
