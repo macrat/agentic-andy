@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -17,6 +16,7 @@ import (
 	"github.com/macrat/agentic-andy/internal/engine"
 	"github.com/macrat/agentic-andy/internal/ops/core"
 	. "github.com/macrat/agentic-andy/internal/scenario"
+	str "github.com/macrat/agentic-andy/internal/text"
 )
 
 // Ops はブラウザの操作。
@@ -586,28 +586,14 @@ func freeName(c *engine.Call, name string) (string, error) {
 		return "", err
 	}
 	defer root.Close()
-	base, ext := splitExt(name)
-	for n, try := 2, name; ; n++ {
+	for n := 1; ; n++ {
+		try := str.Numbered(name, n)
 		if _, err := root.Stat(try); errors.Is(err, os.ErrNotExist) {
 			return try, nil
 		} else if err != nil {
 			return "", err
 		}
-		try = fmt.Sprintf("%s (%d)%s", base, n, ext)
 	}
-}
-
-// splitExt は番号を挟む位置で名前を分ける。「.env」は全体を名前とみなし、「a.tar.gz」は「.tar.gz」を拡張子とみなす。
-func splitExt(name string) (base, ext string) {
-	ext = path.Ext(name)
-	base = strings.TrimSuffix(name, ext)
-	if inner := path.Ext(base); strings.EqualFold(inner, ".tar") && path.Base(base) != inner {
-		base, ext = strings.TrimSuffix(base, inner), inner+ext
-	}
-	if base == "" || strings.HasSuffix(base, "/") {
-		return name, ""
-	}
-	return base, ext
 }
 
 func moveIntoWork(c *engine.Call, src, dest string) (any, error) {

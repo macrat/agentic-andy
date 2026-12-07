@@ -52,6 +52,21 @@ test("承認カードは読むもの・送るもの・変わったところを�
   expect(await calls(page)).toContainEqual(["Decide", "a1", "approve"]);
 });
 
+test("承認するバージョンを読めない承認カードは、エラーを出して承認させず、キャンセルはできる", async ({ page }) => {
+  await page.addInitScript(installMock, {});
+  await page.addInitScript(() => {
+    const s = (window as any).__mock; // eslint-disable-line @typescript-eslint/no-explicit-any
+    delete s.approvals.a1.version;
+    s.approvals.a1.problem = "承認するバージョン 2 を読めません: 壊れています";
+  });
+  await page.goto("/");
+  const card = page.locator(".card.approval").first();
+  await expect(card.getByText("承認するバージョン 2 を読めません: 壊れています")).toBeVisible();
+  await expect(card.getByRole("button", { name: "承認", exact: true })).toBeDisabled();
+  await card.getByRole("button", { name: "キャンセル" }).click();
+  await expect(card.getByText(/キャンセル/).last()).toBeVisible();
+});
+
 test("単発実行の承認カードは 3 つのボタンを持つ", async ({ page }) => {
   await open(page);
   const card = page.locator(".card.approval").nth(1);

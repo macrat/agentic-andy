@@ -92,7 +92,7 @@ func activate(tx *sql.Tx, taskID string, version int) error {
 	if _, err := tx.Exec(`UPDATE task_versions SET status = ? WHERE task_id = ? AND status = ?`, VersionOld, taskID, VersionActive); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE task_versions SET status = ? WHERE task_id = ? AND version = ?`, VersionActive, taskID, version); err != nil {
+	if err := notFoundIfNone(tx.Exec(`UPDATE task_versions SET status = ? WHERE task_id = ? AND version = ?`, VersionActive, taskID, version)); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE task_versions SET status = ? WHERE task_id = ? AND status = ? AND version < ?`, VersionRejected, taskID, VersionPending, version); err != nil {
@@ -117,10 +117,9 @@ func (d *DB) Activate(taskID string, version int) error {
 	return d.tx(func(tx *sql.Tx) error { return activate(tx, taskID, version) })
 }
 
-// Reject は承認待ちのバージョンを取り下げる。
+// Reject は承認待ちのバージョンを取り下げる。承認待ちのそのバージョンがなければ ErrNotFound。
 func (d *DB) Reject(taskID string, version int) error {
-	_, err := d.db.Exec(`UPDATE task_versions SET status = ? WHERE task_id = ? AND version = ? AND status = ?`, VersionRejected, taskID, version, VersionPending)
-	return err
+	return notFoundIfNone(d.db.Exec(`UPDATE task_versions SET status = ? WHERE task_id = ? AND version = ? AND status = ?`, VersionRejected, taskID, version, VersionPending))
 }
 
 func (d *DB) Version(taskID string, version int) (*Version, error) {
@@ -164,14 +163,16 @@ func (d *DB) SetEnabled(id string, enabled bool) error {
 	return notFoundIfNone(res, err)
 }
 
+// DeleteTask はタスクを消し、そのタスクの承認待ちを取り下げる。
 func (d *DB) DeleteTask(id string) error {
 	return d.tx(func(tx *sql.Tx) error {
-		for _, q := range []string{`DELETE FROM folder_seen WHERE task_id = ?`, `DELETE FROM tasks WHERE id = ?`} {
-			if _, err := tx.Exec(q, id); err != nil {
-				return err
-			}
+		if _, err := tx.Exec(`UPDATE approvals SET status = ?, decided_at = ? WHERE task_id = ? AND status = ?`, ApprovalSuperseded, now(), id, ApprovalPending); err != nil {
+			return err
 		}
-		return nil
+		if _, err := tx.Exec(`DELETE FROM folder_seen WHERE task_id = ?`, id); err != nil {
+			return err
+		}
+		return notFoundIfNone(tx.Exec(`DELETE FROM tasks WHERE id = ?`, id))
 	})
 }
 

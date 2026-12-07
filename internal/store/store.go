@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS artifacts (name TEXT PRIMARY KEY, size INTEGER NOT NU
 CREATE TABLE IF NOT EXISTS folder_seen (task_id TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL, PRIMARY KEY (task_id, path));
 CREATE TABLE IF NOT EXISTS secrets (origin TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (origin, name));
 CREATE TABLE IF NOT EXISTS always_approved (dest TEXT PRIMARY KEY);
-CREATE TABLE IF NOT EXISTS secret_requests (id TEXT PRIMARY KEY, origin TEXT NOT NULL, name TEXT NOT NULL, reason TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS secret_requests (id TEXT PRIMARY KEY, origin TEXT NOT NULL, name TEXT NOT NULL, reason TEXT NOT NULL, created_at INTEGER NOT NULL, done_at INTEGER);
 `
 
 // Open はデータフォルダ dir の andy.db を開き、なければ作る。
@@ -94,20 +94,8 @@ func Open(dir string) (*DB, error) {
 
 // migrate は、前のバージョンで作った andy.db の表を今の形にする。
 func migrate(db *sql.DB) error {
-	cols := map[string]bool{}
-	rows, err := db.Query(`SELECT name FROM pragma_table_info('artifacts')`)
+	cols, err := columns(db, "artifacts")
 	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var c string
-		if err := rows.Scan(&c); err != nil {
-			rows.Close()
-			return err
-		}
-		cols[c] = true
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
 	if !cols["file"] {
@@ -120,7 +108,37 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	if cols, err = columns(db, "secret_requests"); err != nil {
+		return err
+	}
+	if !cols["done_at"] {
+		// 前のバージョンは、秘密情報があれば入力済みとしていた。
+		for _, q := range []string{`ALTER TABLE secret_requests ADD COLUMN done_at INTEGER`,
+			`UPDATE secret_requests SET done_at = created_at WHERE EXISTS (SELECT 1 FROM secrets s WHERE s.origin = secret_requests.origin AND s.name = secret_requests.name)`} {
+			if _, err := db.Exec(q); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
+}
+
+// columns は表 table の列の名前。
+func columns(db *sql.DB, table string) (map[string]bool, error) {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return nil, err
+	}
+	cols := map[string]bool{}
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		cols[c] = true
+	}
+	return cols, errors.Join(rows.Err(), rows.Close())
 }
 
 // private はファイルを本人だけが読み書きできるようにする。権限を変えられないファイルシステムでも、

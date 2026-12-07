@@ -70,14 +70,14 @@ const decided: Record<Approval["status"], string> = {
 function ApprovalCard({ id, text }: { id: string; text: string }) {
   const [live, setLive] = useState(true);
   // 決まった承認はもう変わらないので、読み直さない。
-  const [ap] = useLive(() => api.approval(id), live ? ["chat", "tasks"] : [], [id]);
+  const [ap, loadError] = useLive(() => api.approval(id), live ? ["chat", "tasks"] : [], [id]);
   // 決まったら、直しかけのシナリオも捨てる(新しいバージョンを古いものから直した内容で上書きしない)。
   useEffect(() => { if (ap && ap.status !== "pending") { setLive(false); setDraft(undefined); } }, [ap?.status]);
   const [error, busy, act] = useAction();
   const [showFlow, setShowFlow] = useState(false);
   const [draft, setDraft] = useState<Scenario>();
   const [draftReport, setDraftReport] = useCheck(draft, ap?.version?.triggers);
-  if (!ap) return <div class="card">{text}</div>;
+  if (!ap) return <div class="card">{text}{loadError && <div class="error-text">{loadError}</div>}</div>;
   const pending = ap.status === "pending";
   const decide = (d: string) => act(() => api.decide(id, d, ap.kind === "oneshot" ? draft : undefined));
   const original = ap.oneShot?.scenario ?? ap.version?.scenario;
@@ -117,6 +117,8 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
           {showFlow && <Flow scenario={scenario} marks={{ errors: marks.byStep }} onChange={editable ? setDraft : undefined} />}
         </div>
       )}
+      {ap.problem && <div class="error-text">{ap.problem}</div>}
+      {loadError && <div class="error-text">{loadError}</div>}
       {marks.general.map((m) => <div class="error-text" key={m}>{m}</div>)}
       {!showFlow && Object.keys(marks.byStep).length > 0 && <div class="error-text">直したシナリオのステップにエラーがあります(シナリオのフローで示します)。</div>}
       {draft && pending && (
@@ -137,7 +139,7 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
             </>
           ) : (
             <>
-              <button class="primary" disabled={busy || !!draft} onClick={() => decide("approve")}>承認</button>
+              <button class="primary" disabled={busy || !!draft || (ap.kind === "task" && !ap.version)} onClick={() => decide("approve")}>承認</button>
               <button disabled={busy} onClick={() => decide("cancel")}>キャンセル</button>
             </>
           )}

@@ -212,17 +212,24 @@ func (d *DB) CreateSecretRequest(r *SecretRequest) error {
 
 func (d *DB) SecretRequest(id string) (*SecretRequest, error) {
 	var r SecretRequest
-	err := d.db.QueryRow(`SELECT id, origin, name, reason FROM secret_requests WHERE id = ?`, id).Scan(&r.ID, &r.Origin, &r.Name, &r.Reason)
+	err := d.db.QueryRow(`SELECT id, origin, name, reason, done_at IS NOT NULL FROM secret_requests WHERE id = ?`, id).Scan(&r.ID, &r.Origin, &r.Name, &r.Reason, &r.Done)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	if r.Done, err = d.HasSecretRef(SecretRef{r.Origin, r.Name}); err != nil {
-		return nil, err
-	}
 	return &r, nil
+}
+
+// SetSecretRequestDone は入力の依頼を済んだことにするか、済んでいないことに戻す。
+// 済んだことにするとき、もう済んでいれば false。
+func (d *DB) SetSecretRequestDone(id string, done bool) (bool, error) {
+	if !done {
+		return true, notFoundIfNone(d.db.Exec(`UPDATE secret_requests SET done_at = NULL WHERE id = ?`, id))
+	}
+	n, err := affected(d.db.Exec(`UPDATE secret_requests SET done_at = ? WHERE id = ? AND done_at IS NULL`, now(), id))
+	return n > 0, err
 }
 
 // PendingApproval はタスクの種類 kind の承認待ちの ID。なければ空。

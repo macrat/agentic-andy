@@ -281,3 +281,32 @@ func TestPrefixInJapanese(t *testing.T) {
 		t.Fatal(keys, err)
 	}
 }
+
+// 前のバージョンの入力の依頼は、秘密情報があれば入力済みとして引き継ぐ。
+func TestOldSecretRequestsCarryOver(t *testing.T) {
+	dir := t.TempDir()
+	d := openAt(t, dir)
+	for _, q := range []string{`DROP TABLE secret_requests`,
+		`CREATE TABLE secret_requests (id TEXT PRIMARY KEY, origin TEXT NOT NULL, name TEXT NOT NULL, reason TEXT NOT NULL, created_at INTEGER NOT NULL)`,
+		`INSERT INTO secret_requests VALUES ('s1', 'https://a.example', 'pw', '', 1), ('s2', 'https://b.example', 'pw', '', 1)`,
+		`INSERT INTO secrets VALUES ('https://a.example', 'pw')`} {
+		if _, err := d.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d = openAt(t, dir)
+	for id, want := range map[string]bool{"s1": true, "s2": false} {
+		if r, err := d.SecretRequest(id); err != nil || r.Done != want {
+			t.Fatalf("%s: %+v %v", id, r, err)
+		}
+	}
+	if ok, err := d.SetSecretRequestDone("s2", true); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if ok, err := d.SetSecretRequestDone("s2", true); err != nil || ok {
+		t.Fatal("2 度済んだことにできる", ok, err)
+	}
+}

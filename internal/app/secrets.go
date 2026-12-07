@@ -38,11 +38,18 @@ func (a *App) SetSecret(origin, name, value string) error {
 	return nil
 }
 
+// DeleteSecret は秘密情報を消す。キーチェーンから消せなければ一覧に残し、消し直せるようにする。
 func (a *App) DeleteSecret(origin, name string) error {
-	if err := a.db.DeleteSecretRef(store.SecretRef{Origin: origin, Name: name}); err != nil {
+	ref := store.SecretRef{Origin: origin, Name: name}
+	if ok, err := a.db.HasSecretRef(ref); err != nil {
 		return err
+	} else if !ok {
+		return store.ErrNotFound
 	}
 	if err := a.keys.Delete(secret.Account(origin, name)); err != nil {
+		return err
+	}
+	if err := a.db.DeleteSecretRef(ref); err != nil {
 		return err
 	}
 	a.bus.Publish(TopicSettings, nil)
@@ -67,7 +74,18 @@ func (a *App) SubmitSecret(requestID, value string) error {
 	if err != nil {
 		return err
 	}
+	if value == "" {
+		return errors.New("値が空です")
+	}
+	if ok, err := a.db.SetSecretRequestDone(requestID, true); err != nil {
+		return err
+	} else if !ok {
+		return errors.New("この入力はもう済んでいます。値を変えるときは、設定の秘密情報から入れ直してください")
+	}
 	if err := a.SetSecret(r.Origin, r.Name, value); err != nil {
+		if _, uerr := a.db.SetSecretRequestDone(requestID, false); uerr != nil {
+			err = errors.Join(err, fmt.Errorf("入力の依頼を入力前に戻せません: %w", uerr))
+		}
 		return err
 	}
 	a.bus.Publish(TopicChat, nil)

@@ -76,6 +76,8 @@ type ApprovalView struct {
 	Previous *VersionView `json:"previous,omitempty"`
 	// OneShot は単発実行の承認のときのシナリオ。
 	OneShot json.RawMessage `json:"oneShot,omitempty"`
+	// Problem は、カードに出すバージョンを読めなかったときのエラー。承認するバージョンを読めなければ承認できない。
+	Problem string `json:"problem,omitempty"`
 }
 
 func (a *App) ApprovalView(id string) (*ApprovalView, error) {
@@ -92,15 +94,20 @@ func (a *App) ApprovalView(id string) (*ApprovalView, error) {
 		if err != nil {
 			return nil, err
 		}
+		// 読めないバージョンがあっても、カードは出してキャンセルできるようにする。
+		var errs []error
 		if ap.Version > 0 {
 			if v.Version, err = a.versionView(ap.TaskID, ap.Version); err != nil {
-				return nil, err
+				errs = append(errs, fmt.Errorf("承認するバージョン %d を読めません: %w", ap.Version, err))
 			}
 		}
 		if active := v.Task.ActiveVersion; active > 0 && active != ap.Version {
 			if v.Previous, err = a.versionView(ap.TaskID, active); err != nil {
-				return nil, err
+				errs = append(errs, fmt.Errorf("いま動いているバージョン %d を読めません: %w", active, err))
 			}
+		}
+		if err := errors.Join(errs...); err != nil {
+			v.Problem = err.Error()
 		}
 	}
 	if ap.Kind == store.ApprovalOneShot {
@@ -126,6 +133,12 @@ func (a *App) Decide(id, decision string, edited json.RawMessage) error {
 		return fmt.Errorf("この承認では %q は選べません", decision)
 	}
 	approved := decision != DecisionCancel && decision != DecisionReject
+	if approved && ap.Kind == store.ApprovalTask {
+		// 利用者が見られなかったバージョンは承認させない。
+		if _, err := a.versionView(ap.TaskID, ap.Version); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("承認するバージョンを読めないので承認できません: %w", err)
+		}
+	}
 	var oneShot oneShotPayload
 	if ap.Kind == store.ApprovalOneShot {
 		if err := json.Unmarshal(ap.Payload, &oneShot); err != nil {
@@ -206,13 +219,14 @@ func (a *App) carryOut(ap *store.Approval, decision string, oneShot oneShotPaylo
 		}
 		a.coord.note(fmt.Sprintf("利用者がタスク「%s」の削除を承認しました。", title))
 	case store.ApprovalOneShot:
-		if decision == DecisionAlways {
-			if err := a.db.AddAlwaysApproved(oneShot.Endpoints...); err != nil {
-				return err
-			}
-		}
 		if _, err := a.startOneShot(oneShot.Scenario, oneShot.Purpose); err != nil {
 			return fmt.Errorf("実行を始められませんでした: %w", err)
+		}
+		// 実行は始めたので、カードは承認のまま、覚えられなかったことを知らせる(押し直すと二重に実行するため)。
+		if decision == DecisionAlways {
+			if err := a.db.AddAlwaysApproved(oneShot.Endpoints...); err != nil {
+				a.Alert("「常に承認」した送り先を覚えられませんでした。次の単発実行では承認を求めます", err)
+			}
 		}
 	}
 	a.bus.Publish(TopicTasks, ap.TaskID)

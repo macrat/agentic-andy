@@ -8,6 +8,7 @@ import (
 	"mime"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -45,18 +46,21 @@ type Attachment struct {
 }
 
 // Chat は利用者の発言をコーディネーターに渡す。添えたファイルはアーティファクトとして保存する。
-func (a *App) Chat(text string, files []Attachment) error {
-	if strings.TrimSpace(text) == "" && len(files) == 0 {
+func (a *App) Chat(msg string, files []Attachment) error {
+	if strings.TrimSpace(msg) == "" && len(files) == 0 {
 		return errors.New("発言が空です")
 	}
-	m := &store.ChatMessage{Role: "user", Text: text}
+	m := &store.ChatMessage{Role: "user", Text: msg}
 	if err := a.db.AddChat(m); err != nil {
 		return err
 	}
-	t := turn{text: text}
+	t := turn{text: msg}
 	var names []string
+	seen := map[string]int{} // 貼り付けた画像はどれも同じ名前のことがあるので、番号を付けて分ける
 	for _, f := range files {
-		name := fmt.Sprintf("chat/%d/%s", m.ID, filepath.Base(f.Name))
+		base := filepath.Base(f.Name)
+		seen[base]++
+		name := fmt.Sprintf("chat/%d/%s", m.ID, text.Numbered(base, seen[base]))
 		if err := a.db.ArtifactSave(name, f.Data); err != nil {
 			return err
 		}
@@ -155,6 +159,10 @@ func (c *coordinator) run(ctx context.Context, t turn) error {
 	}
 	history = append(history, llm.Message{Role: "user", Text: t.text, Images: t.images})
 	history, answer, err := ag.Run(ctx, history)
+	if err != nil {
+		// 答えられなかったことを会話に残す(利用者の発言が続かないように。次の回で LLM が気づけるように)。
+		history = append(history, llm.Message{Role: "assistant", Text: "(エラーで答えられませんでした: " + err.Error() + ")"})
+	}
 	if err := c.a.saveHistory(history); err != nil {
 		return err
 	}
@@ -169,9 +177,13 @@ func (c *coordinator) run(ctx context.Context, t turn) error {
 
 func (a *App) saveHistory(history []llm.Message) error {
 	if len(history) > maxHistory {
+		// 利用者の発言の区切りで切る。上限の中に区切りがなければ、最後の利用者の発言から残す。
+		isUser := func(m llm.Message) bool { return m.Role == "user" }
 		cut := len(history) - maxHistory
-		for cut < len(history) && !(history[cut].Role == "user") {
-			cut++
+		if i := slices.IndexFunc(history[cut:], isUser); i >= 0 {
+			cut += i
+		} else {
+			cut = max(lastIndexFunc(history[:cut], isUser), 0)
 		}
 		history = history[cut:]
 	}
@@ -278,3 +290,12 @@ func (a *App) ChatMessages(before int64, limit int) ([]*store.ChatMessage, error
 
 // ReadArtifact はアーティファクト(チャットの添付など)を読む。
 func (a *App) ReadArtifact(name string) ([]byte, error) { return a.db.ArtifactRead(name) }
+
+func lastIndexFunc[T any](s []T, f func(T) bool) int {
+	for i := len(s) - 1; i >= 0; i-- {
+		if f(s[i]) {
+			return i
+		}
+	}
+	return -1
+}

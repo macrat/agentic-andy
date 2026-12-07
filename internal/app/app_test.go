@@ -894,6 +894,157 @@ func TestApprovalIsWithdrawnWhenItsTaskIsGone(t *testing.T) {
 	if v, err := a.ApprovalView(ap); err != nil || v.Status != store.ApprovalSuperseded {
 		t.Fatalf("消えたタスクの承認を取り下げない: %+v %v", v, err)
 	}
+
+	// 人がタスクを消したら、AI の変更の承認待ちも取り下げる。
+	res, err = a.SaveTask(AuthorHuman, "", spec(storeSteps))
+	if err != nil {
+		t.Fatal(err)
+	}
+	change, err := a.SaveTask(AuthorAI, res.Task.ID, spec(artifactSteps))
+	if err != nil || change.Approval == "" {
+		t.Fatal("AI の変更が承認を待たない", err)
+	}
+	if _, err := a.DeleteTask(AuthorHuman, res.Task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Decide(change.Approval, DecisionApprove, nil); err == nil {
+		t.Fatal("消えたタスクの変更を承認できた")
+	}
+	if v, err := a.ApprovalView(change.Approval); err != nil || v.Status != store.ApprovalSuperseded {
+		t.Fatalf("消えたタスクの変更の承認を取り下げない: %+v %v", v, err)
+	}
+}
+
+// 秘密情報の入力の依頼は、前から値があっても入れ直せて、入れられるのは 1 度だけ。
+func TestSecretRequestIsSubmittedOnce(t *testing.T) {
+	a, e := openApp(t)
+	const origin, name = "https://example.com", "password"
+	if err := a.SetSecret(origin, name, "old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RequestSecret(origin, name, "ログインに失敗したので入れ直してください"); err != nil {
+		t.Fatal(err)
+	}
+	msgs, _ := a.db.Chat(0, 10)
+	id := msgs[len(msgs)-1].CardRef
+	if r, err := a.SecretRequest(id); err != nil || r.Done {
+		t.Fatalf("値があると入力済みになる: %+v %v", r, err)
+	}
+	if err := a.SubmitSecret(id, "new"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SubmitSecret(id, "again"); err == nil {
+		t.Fatal("同じ依頼に 2 度入れられる")
+	}
+	if v, _ := e.keys.Get(secret.Account(origin, name)); v != "new" {
+		t.Fatalf("値 %q", v)
+	}
+	if r, _ := a.SecretRequest(id); !r.Done {
+		t.Fatal("入れたのに入力済みにならない")
+	}
+}
+
+// キーチェーンから消せなかった秘密情報は、一覧に残して消し直せる。
+type undeletableKeys struct {
+	*secret.Memory
+	fail bool
+}
+
+func (k *undeletableKeys) Delete(account string) error {
+	if k.fail {
+		return errors.New("キーチェーンがロックされています")
+	}
+	return k.Memory.Delete(account)
+}
+
+func TestDeleteSecretCanBeRetried(t *testing.T) {
+	keys := &undeletableKeys{Memory: &secret.Memory{}, fail: true}
+	a, err := Open(Options{DataDir: t.TempDir(), Secrets: keys})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close() })
+	if err := a.SetSecret("https://example.com", "password", "s3cret"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DeleteSecret("https://example.com", "password"); err == nil {
+		t.Fatal("キーチェーンから消せなくても成功する")
+	}
+	if ok, _ := a.HasSecret("https://example.com", "password"); !ok {
+		t.Fatal("キーチェーンに残った秘密情報が一覧から消えた")
+	}
+	keys.fail = false
+	if err := a.DeleteSecret("https://example.com", "password"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keys.Get(secret.Account("https://example.com", "password")); err == nil {
+		t.Fatal("キーチェーンに残っている")
+	}
+}
+
+// 同じ名前のファイルを 2 つ添えても、どちらも残す(貼り付けた画像はどれも image.png になる)。
+func TestChatKeepsAttachmentsWithTheSameName(t *testing.T) {
+	a, _ := openApp(t)
+	if err := a.Chat("見てください", []Attachment{{Name: "image.png", Data: []byte("1")}, {Name: "image.png", Data: []byte("2")}}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, _ := a.db.Chat(0, 10)
+	got := msgs[0].Attachments
+	if len(got) != 2 || got[0] == got[1] || !strings.HasSuffix(got[1], "/image (2).png") {
+		t.Fatalf("添付 %v", got)
+	}
+	for i, name := range got {
+		if b, err := a.db.ArtifactRead(name); err != nil || string(b) != fmt.Sprint(i+1) {
+			t.Fatalf("%s: %q %v", name, b, err)
+		}
+	}
+}
+
+// LLM が答えられなかった回も会話に残し、次の回で利用者の発言を続けて送らない。
+func TestCoordinatorKeepsTurnsAlternatingAfterAnError(t *testing.T) {
+	a, e := openApp(t)
+	e.llm.Push(fakeai.Reply{Status: http.StatusBadRequest, Text: "壊れた要求です"})
+	if err := a.Chat("1 回目", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "答えられなかった回を記録しない", func() bool { h, _ := a.db.History(); return len(h) == 2 })
+	e.llm.Push(fakeai.Reply{Text: "はい"})
+	if err := a.Chat("2 回目", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "2 回目に答えない", func() bool { h, _ := a.db.History(); return len(h) == 4 })
+	h, _ := a.db.History()
+	var roles []string
+	for _, r := range h {
+		var m llm.Message
+		if err := json.Unmarshal(r, &m); err != nil {
+			t.Fatal(err)
+		}
+		roles = append(roles, m.Role)
+	}
+	if !slices.Equal(roles, []string{"user", "assistant", "user", "assistant"}) {
+		t.Fatalf("発言の順 %v", roles)
+	}
+}
+
+// 1 回のやりとりが上限より長くなっても、その回の会話を残す。
+func TestSaveHistoryKeepsTheLastTurn(t *testing.T) {
+	a, _ := openApp(t)
+	history := []llm.Message{{Role: "user", Text: "前の回"}, {Role: "assistant", Text: "はい"}, {Role: "user", Text: "この回"}}
+	for range maxHistory {
+		history = append(history, llm.Message{Role: "assistant", Text: "考え中"})
+	}
+	if err := a.saveHistory(history); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := a.db.History()
+	var first llm.Message
+	if len(h) > 0 {
+		json.Unmarshal(h[0], &first)
+	}
+	if len(h) != maxHistory+1 || first.Text != "この回" {
+		t.Fatalf("%d 件、最初 %q", len(h), first.Text)
+	}
 }
 
 // 画面は、直していない承認では null を送る。直していないものとして扱う。
