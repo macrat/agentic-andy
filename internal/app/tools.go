@@ -156,7 +156,7 @@ func (a *App) tools(r role) []*agent.Tool {
 				list, err := a.Secrets()
 				return agent.JSON(list), err
 			}),
-		agent.NewTool("request_secret", "利用者に秘密情報の入力を頼む。origin で使う秘密情報 name の入力カードを出す。値はあなたには見えない。シナリオでは browser.type の secret で使う。",
+		agent.NewTool("request_secret", "利用者に秘密情報の入力を頼む。origin で使う秘密情報 name の入力カードを出す。値はあなたには見えない。シナリオでは browser.type の secret か、mcp の URL のサーバーの secret(origin はその URL のオリジン。Authorization: Bearer で送る)で使う。",
 			func(ctx context.Context, in secretRequestArgs) (string, error) {
 				if err := a.RequestSecret(in.Origin, in.Name, in.Reason); err != nil {
 					return "", err

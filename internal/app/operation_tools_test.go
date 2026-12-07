@@ -308,14 +308,17 @@ func trackerScenario(url string) string {
 			{"id": "need", "if": "$tools | map(.name) | index(\"add_comment\") == null", "then": [
 				{"id": "nocomment", "fail": "\"チケット管理にコメントのツールがありません\""}
 			]},
-			{"id": "find", "op": "mcp.call", "args": {"server": "tracker", "tool": "search_issues"}, "with": {"arguments": "{status: \"open\"}"}, "as": "res"},
+			{"id": "find", "op": "mcp.call", "args": {"server": "tracker", "tool": "search_issues", "schema": {"type": "object", "required": ["issues"],
+				"properties": {"issues": {"type": "array", "items": {"type": "object", "required": ["id", "title", "status"],
+					"properties": {"id": {"type": "integer"}, "title": {"type": "string"}, "status": {"type": "string"}}}}}}},
+				"with": {"arguments": "{status: \"open\"}"}, "as": "res"},
 			{"id": "known", "op": "store.list", "args": {"prefix": "tracker/"}, "as": "keys"},
 			{"id": "init", "set": {"told": "[]"}},
 			{"id": "each", "for": "is", "in": "$res.issues", "do": [
 				{"id": "fresh", "if": "$keys | any(. == \"tracker/\\($is.id)\") | not", "then": [
 					{"id": "triage", "op": "llm.chat", "args": {"model": "fake/triage",
 						"schema": {"type": "object", "properties": {"priority": {"enum": ["高", "中", "低"]}}, "required": ["priority"]}},
-						"with": {"prompt": "\"チケットの優先度を決めてください: \" + ($is.title | tostring)"}, "as": "t"},
+						"with": {"prompt": "\"チケットの優先度を決めてください: \" + $is.title"}, "as": "t"},
 					{"id": "comment", "op": "mcp.call", "args": {"server": "tracker", "tool": "add_comment"},
 						"with": {"arguments": "{id: $is.id, text: \"優先度: \\($t.priority)\"}"}},
 					{"id": "mark", "op": "store.set", "with": {"key": "\"tracker/\\($is.id)\"", "value": "$t.priority"}},
@@ -625,22 +628,38 @@ func TestOperationChatOperations(t *testing.T) {
 	}
 	o.noSecretInRecords(t, run.ID, "s3cret")
 
-	// 一度だけの調べもの: 操作を探して定義を読み、単発のシナリオを承認してもらって動かす。
+	// 一度だけの調べもの: 操作を探して定義を読み、ページの HTML で価格の要素を調べてから、価格を読む。
+	// どちらも単発のシナリオを承認してもらって動かす。
+	structure := fmt.Sprintf(`{"steps": [
+		{"id": "open", "op": "browser.open", "args": {"url": "%s/price"}},
+		{"id": "html", "op": "browser.html", "args": {"selector": "body"}, "as": "h"}
+	], "output": "$h"}`, site)
 	price := fmt.Sprintf(`{"steps": [
 		{"id": "open", "op": "browser.open", "args": {"url": "%s/price"}},
 		{"id": "read", "op": "browser.text", "args": {"selector": "#price"}, "as": "p"}
 	], "output": "$p"}`, site)
 	o.say(t, "今の価格を一度だけ調べて",
 		load("10", "search_operations", "read_operation", "run_scenario"),
-		call("11", "search_operations", map[string]any{"query": "文字"}),
-		call("12", "read_operation", map[string]any{"name": "browser.text"}),
-		call("13", "run_scenario", map[string]any{"scenario": json.RawMessage(price), "purpose": "今の価格を調べる"}),
-		fakeai.Reply{Text: "承認をお願いします。"})
-	if got := o.toolResult(t, "11"); !strings.Contains(got, "browser.text") {
-		t.Errorf("操作を探しても browser.text が出ない: %s", got)
+		call("11", "search_operations", map[string]any{"query": "HTML"}),
+		call("12", "read_operation", map[string]any{"name": "browser.html"}),
+		call("13", "run_scenario", map[string]any{"scenario": json.RawMessage(structure), "purpose": "価格のページの構造を調べる"}),
+		fakeai.Reply{Text: "ページの構造を調べるので、承認をお願いします。"})
+	if got := o.toolResult(t, "11"); !strings.Contains(got, "browser.html") {
+		t.Errorf("操作を探しても browser.html が出ない: %s", got)
 	}
 	if got := o.toolResult(t, "12"); !strings.Contains(got, "selector") {
-		t.Errorf("browser.text の定義に selector がない: %s", got)
+		t.Errorf("browser.html の定義に selector がない: %s", got)
+	}
+	o.llm.Push(call("13b", "run_scenario", map[string]any{"scenario": json.RawMessage(price), "purpose": "今の価格を読む"}))
+	o.llm.Push(fakeai.Reply{Text: "価格は #price にありました。読むので、承認をお願いします。"})
+	if err := o.a.Decide(o.cardRef(t, store.CardApproval), DecisionOnce, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "構造を調べた結果が届かない", func() bool {
+		return slices.ContainsFunc(o.chatTexts(), func(s string) bool { return strings.HasPrefix(s, "価格は #price にありました。") })
+	})
+	if !slices.ContainsFunc(o.llm.Requests(), func(r json.RawMessage) bool { return strings.Contains(string(r), `span id=\\\"price\\\"`) }) {
+		t.Error("コーディネーターにページの HTML が届いていない")
 	}
 	o.llm.Push(fakeai.Reply{Text: "今の価格は 1000 円です。"})
 	if err := o.a.Decide(o.cardRef(t, store.CardApproval), DecisionOnce, nil); err != nil {

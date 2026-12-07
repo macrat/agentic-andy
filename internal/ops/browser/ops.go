@@ -21,7 +21,7 @@ import (
 
 // Ops はブラウザの操作。
 func Ops() []*engine.Op {
-	return []*engine.Op{open, click, press, hover, typeText, selectOption, check, text, texts, attr, links, table, wait,
+	return []*engine.Op{open, click, press, hover, typeText, selectOption, check, text, texts, attr, links, html, table, wait,
 		currentURL, back, forward, reload, download, screenshot, upload}
 }
 
@@ -271,6 +271,9 @@ const textJS = `(e => e.tagName === "INPUT" || e.tagName === "TEXTAREA" ? e.valu
 	e.tagName === "SELECT" ? (e.selectedOptions[0]?.text ?? "") : e.innerText)`
 
 // evalAll はセレクタに当てはまるすべての要素について、式 expr(要素は e)の値を集める。
+// noWaitDoc は、当てはまるすべての要素を読む操作(evalAll)の説明。
+const noWaitDoc = "要素が現れるのを待たずに、今あるものを読む(なければ空の配列)。後から読み込まれる要素は、browser.wait で現れるのを待ってから読む。"
+
 func evalAll(ctx context.Context, c *engine.Call, args map[string]any, expr string) (any, error) {
 	sel, err := selector(args)
 	if err != nil {
@@ -287,10 +290,60 @@ func evalAll(ctx context.Context, c *engine.Call, args map[string]any, expr stri
 	return v, err
 }
 
+// htmlMax は browser.html が返す HTML の最大の文字数。
+const htmlMax = 50000
+
+// htmlJS は、要素の HTML から、構造を調べるのに要らない script・style・svg の中身とコメントを除いたもの。
+const htmlJS = `(e) => {
+  const c = e.cloneNode(true);
+  c.querySelectorAll("script, style, svg, noscript").forEach((x) => x.replaceChildren());
+  const w = document.createTreeWalker(c, NodeFilter.SHOW_COMMENT);
+  const cs = [];
+  while (w.nextNode()) cs.push(w.currentNode);
+  cs.forEach((x) => x.remove());
+  return c.outerHTML;
+}`
+
+var html = &engine.Op{
+	OpSpec: &OpSpec{
+		Name:    "browser.html",
+		Summary: "要素の HTML を読む。ページの構造を調べて、セレクタの書き方を決めるのに使う。要素が現れるまで待つ",
+		Doc: fmt.Sprintf(`ページ全体は selector に "html" か "body" を書く。script・style・svg の中身とコメントは除く。`+
+			`%d 文字を超える部分は省き、省いた文字数を末尾に書く。`, htmlMax),
+		Args: []ArgSpec{selectorArg},
+		Analyze: func(c *OpCheck) *Type {
+			readFromPage(c, TString)
+			return TString
+		},
+	},
+	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+		sel, err := selector(args)
+		if err != nil {
+			return nil, err
+		}
+		s, err := opened(c)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.run(ctx, chromedp.WaitReady(sel.one())); err != nil {
+			return nil, err
+		}
+		h, err := runValue(ctx, s, chromedp.Evaluate[string](fmt.Sprintf("(%s)(%s)", htmlJS, sel.one())))
+		if err != nil {
+			return nil, err
+		}
+		if r := []rune(h); len(r) > htmlMax {
+			h = string(r[:htmlMax]) + fmt.Sprintf("\n…(以下 %d 文字を省きました)", len(r)-htmlMax)
+		}
+		return h, nil
+	},
+}
+
 var texts = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "browser.texts",
-		Summary: "当てはまるすべての要素の文字を、配列で読む(待たない。入力欄は入っている値)",
+		Summary: "当てはまるすべての要素の文字を、配列で読む(入力欄は入っている値)",
+		Doc:     noWaitDoc,
 		Args:    []ArgSpec{selectorArg},
 		Analyze: func(c *OpCheck) *Type {
 			readFromPage(c, TArray(TString))
@@ -306,6 +359,7 @@ var attr = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "browser.attr",
 		Summary: "セレクタに当てはまるすべての要素の属性の値を、配列で読む(属性がなければ null)",
+		Doc:     noWaitDoc,
 		Args:    []ArgSpec{selectorArg, {Name: "name", Type: TString, Required: true}},
 		Analyze: func(c *OpCheck) *Type {
 			t := TArray(Union(TString, TNull))
@@ -327,6 +381,7 @@ var links = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "browser.links",
 		Summary: "セレクタに当てはまるすべてのリンク(a 要素)の行き先を、絶対 URL の配列で読む",
+		Doc:     noWaitDoc,
 		Args:    []ArgSpec{selectorArg},
 		Analyze: func(c *OpCheck) *Type {
 			readFromPage(c, TArray(TString))

@@ -169,3 +169,35 @@ func TestUploadRejectsSymlinkOutside(t *testing.T) {
 		t.Fatalf("%+v", out)
 	}
 }
+
+// browser.html は、構造を調べるのに要らない script・style・svg の中身とコメントを除いた HTML を返し、長すぎる部分は省いたことを書く。
+func TestHTML(t *testing.T) {
+	needBrowser(t)
+	long := strings.Repeat("あ", 60000)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, `<!doctype html><html><body><ul id="list"><li class="row"><a href="/1">一</a></li><!-- メモ --></ul>`+
+			`<script>var secret = 1;</script><style>.row{}</style><svg><path d="M0"/></svg><p id="long">%s</p></body></html>`, long)
+	}))
+	t.Cleanup(srv.Close)
+	s := testutil.Parse(t, fmt.Sprintf(`{"steps": [
+		{"id": "open", "op": "browser.open", "args": {"url": "%s/"}},
+		{"id": "list", "op": "browser.html", "args": {"selector": "#list"}, "as": "list"},
+		{"id": "body", "op": "browser.html", "args": {"selector": "body"}, "as": "body"}
+	], "output": "{list: $list, body: $body}"}`, srv.URL))
+	out, j := testutil.Run(t, s, catalog(), testutil.NewServices())
+	if out.Status != engine.Succeeded {
+		t.Fatalf("%+v %+v", out, j.Events)
+	}
+	got := out.Output.(map[string]any)
+	if got["list"] != `<ul id="list"><li class="row"><a href="/1">一</a></li></ul>` {
+		t.Errorf("list: %q", got["list"])
+	}
+	body := got["body"].(string)
+	if strings.Contains(body, "secret") || strings.Contains(body, ".row{}") || strings.Contains(body, "M0") {
+		t.Errorf("script・style・svg の中身が残っています: %.300q", body)
+	}
+	if !strings.HasSuffix(body, "文字を省きました)") || len([]rune(body)) > 50100 {
+		t.Errorf("長い HTML を省いていません: 長さ %d、末尾 %q", len([]rune(body)), string([]rune(body)[len([]rune(body))-30:]))
+	}
+}

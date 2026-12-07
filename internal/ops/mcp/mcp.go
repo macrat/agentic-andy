@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/macrat/agentic-andy/internal/engine"
@@ -46,7 +47,7 @@ func checkServer(c *OpCheck) (string, bool) {
 	return name, true
 }
 
-var toolInfoType = TArray(TObject(map[string]*Type{"name": TString, "description": TString, "inputSchema": TUnknown}))
+var toolInfoType = TArray(TObject(map[string]*Type{"name": TString, "description": TString, "inputSchema": TUnknown, "outputSchema": TUnknown}))
 
 var tools = &engine.Op{
 	OpSpec: &OpSpec{
@@ -84,21 +85,31 @@ var call = &engine.Op{
 		Name:    "mcp.call",
 		Summary: "MCP サーバーのツールを呼ぶ",
 		Doc: `server はシナリオの "mcp" に書いたサーバーの名前。tool はツールの名前、arguments はツールに渡す引数のオブジェクト。` +
-			"結果は、ツールが構造のある値を返せばその値、なければ文字列。",
+			"結果は、ツールが構造のある値を返せばその値、なければ文字列。" +
+			"schema に結果の JSON Schema を書くと、結果をその型として扱い、合わなければ失敗する(文字列の結果は JSON として読む)。" +
+			"ツールが outputSchema を持っていれば、mcp.tools の outputSchema をそのまま書ける。",
 		Args: []ArgSpec{
 			{Name: "server", Type: TString, Required: true, Literal: true, Doc: `シナリオの "mcp" に書いたサーバーの名前`},
 			{Name: "tool", Type: TString, Required: true, Literal: true, Doc: "ツールの名前"},
 			{Name: "arguments", Type: TMap(TUnknown), Doc: "ツールに渡す引数"},
+			{Name: "schema", Type: TMap(TUnknown), Literal: true, Doc: "結果の JSON Schema"},
 		},
-		Output: TUnknown,
 		Analyze: func(c *OpCheck) *Type {
+			out := TUnknown
+			if raw, ok := c.Lit("schema").(map[string]any); ok {
+				if _, err := resolveSchema(raw); err != nil {
+					c.Errorf("schema を読めません: %v", err)
+				} else {
+					out = FromSchema(raw)
+				}
+			}
 			name, ok := checkServer(c)
 			if !ok {
-				return TUnknown
+				return out
 			}
 			c.Send(DestMCP(name), c.Args("tool", "arguments"))
-			c.Read(SrcMCP(name), TUnknown)
-			return TUnknown
+			c.Read(SrcMCP(name), out)
+			return out
 		},
 	},
 	Sends: true,
@@ -134,8 +145,46 @@ var call = &engine.Op{
 			dropIfBroken(c, server, err)
 			return nil, fmt.Errorf("MCP サーバー %s のツール %s を呼べませんでした: %w", server, tool, err)
 		}
-		return result(res)
+		v, err := result(res)
+		if err != nil {
+			return nil, err
+		}
+		if raw, ok := args["schema"].(map[string]any); ok {
+			return conform(v, raw)
+		}
+		return v, nil
 	},
+}
+
+// resolveSchema は JSON Schema を、値を確かめられる形にする。
+func resolveSchema(raw map[string]any) (*jsonschema.Resolved, error) {
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return nil, err
+	}
+	var s jsonschema.Schema
+	if err := json.Unmarshal(b, &s); err != nil {
+		return nil, err
+	}
+	return s.Resolve(nil)
+}
+
+// conform は、ツールの結果が schema に合うかを確かめる。文字列の結果は、schema が文字列でなければ JSON として読む。
+func conform(v any, raw map[string]any) (any, error) {
+	rs, err := resolveSchema(raw)
+	if err != nil {
+		return nil, fmt.Errorf("schema を読めません: %w", err)
+	}
+	if text, ok := v.(string); ok && rs.Validate(text) != nil {
+		var parsed any
+		if json.Unmarshal([]byte(text), &parsed) == nil {
+			v = parsed
+		}
+	}
+	if err := rs.Validate(v); err != nil {
+		return nil, fmt.Errorf("ツールの結果が schema に合いません: %w", err)
+	}
+	return v, nil
 }
 
 // result はツールの結果をシナリオの値にする。
@@ -174,9 +223,10 @@ func plain(v any) (any, error) {
 
 // ToolInfo は MCP サーバーのツールの説明。
 type ToolInfo struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	InputSchema any    `json:"inputSchema"`
+	Name         string `json:"name"`
+	Description  string `json:"description"`
+	InputSchema  any    `json:"inputSchema"`
+	OutputSchema any    `json:"outputSchema,omitempty"`
 }
 
 // ListTools は MCP サーバーのツールの一覧を返す。接続は mcp.call と同じものを使う。
@@ -197,7 +247,13 @@ func ListTools(ctx context.Context, c *engine.Call, server string) ([]ToolInfo, 
 		if err != nil {
 			return nil, err
 		}
-		tools = append(tools, ToolInfo{Name: t.Name, Description: t.Description, InputSchema: schema})
+		info := ToolInfo{Name: t.Name, Description: t.Description, InputSchema: schema}
+		if t.OutputSchema != nil {
+			if info.OutputSchema, err = plain(t.OutputSchema); err != nil {
+				return nil, err
+			}
+		}
+		tools = append(tools, info)
 	}
 	return tools, nil
 }

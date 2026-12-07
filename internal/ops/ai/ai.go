@@ -262,7 +262,10 @@ var jev = &engine.Op{
 		Name:    "jev.judge",
 		Summary: "Jev(TypeSafe AI)に判定させる。答えは問いの名前ごとの確率や選択",
 		Doc: `questions は {"名前": {"type": "noul"(はい/いいえ。答えの noul ははいの確率) | "choice"(criteria に {選択肢: 説明}) | "score"(criteria に段階の説明の配列), "instructions": "問い"}}。` +
-			"images は作業フォルダの PNG/JPEG のパスの配列で、state の中で \"$image0\" のように順番で参照する。connection は設定の接続先の名前(既定 typesafe)、model は既定 jev-latest。",
+			"images は作業フォルダの PNG/JPEG のパスの配列で、state の中で \"$image0\" のように順番で参照する。connection は設定の接続先の名前(既定 typesafe)、model は既定 jev-latest。" +
+			`結果は {"問いの名前": 答え}。noul の答えは {"type": "noul", "noul": はいの確率(0〜1)}。` +
+			`choice は {"type": "choice", "choice": 選んだ選択肢, "confidence": 確信度, "probabilities": {選択肢: 確率}}。` +
+			`score は {"type": "score", "score": 選んだ段階(criteria の 0 から数えた位置), "confidence": 確信度, "legend": その段階の説明, "probabilities": {"段階の位置": 確率}}。`,
 		Args: []ArgSpec{{Name: "state", Required: true, Doc: "判定の対象(文字列か JSON)"},
 			{Name: "questions", Type: TMap(TUnknown), Required: true, Literal: true},
 			{Name: "images", Type: TArray(TString)},

@@ -57,6 +57,10 @@ func testServer() *sdk.Server {
 		func(ctx context.Context, req *sdk.CallToolRequest, in textIn) (*sdk.CallToolResult, any, error) {
 			return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: in.Text}, &sdk.TextContent{Text: "!"}}}, nil, nil
 		})
+	sdk.AddTool(s, &sdk.Tool{Name: "echo_json", Description: "そのまま 1 つの文字として返す"},
+		func(ctx context.Context, req *sdk.CallToolRequest, in textIn) (*sdk.CallToolResult, any, error) {
+			return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: in.Text}}}, nil, nil
+		})
 	sdk.AddTool(s, &sdk.Tool{Name: "fail", Description: "必ず失敗する"},
 		func(ctx context.Context, req *sdk.CallToolRequest, in textIn) (*sdk.CallToolResult, any, error) {
 			return nil, nil, errors.New("だめでした: " + in.Text)
@@ -128,6 +132,42 @@ func TestStdio(t *testing.T) {
 	}
 }
 
+// schema を書くと、結果をその型として静的チェックし、実行では結果が合うかを確かめる。文字列の結果は JSON として読む。
+func TestCallWithSchema(t *testing.T) {
+	const sum = `{"type": "object", "properties": {"sum": {"type": "number"}}, "required": ["sum"]}`
+	s := stdioScenario(t, `"steps": [
+		{"id": "a", "op": "mcp.call", "args": {"server": "local", "tool": "add", "arguments": {"a": 1, "b": 2}, "schema": `+sum+`}, "as": "r"},
+		{"id": "j", "op": "mcp.call", "args": {"server": "local", "tool": "echo_json", "schema": {"type": "object"}}, "as": "j"}
+	], "output": "$r.sum + 1"`)
+	r := scenario.Check(s, catalog(), scenario.CheckOptions{})
+	if !r.OK() || r.Output.String() != "number" {
+		t.Fatalf("結果の型: %q %v", r.Output, r.Err())
+	}
+
+	ok := stdioScenario(t, `"steps": [
+		{"id": "a", "op": "mcp.call", "args": {"server": "local", "tool": "add", "arguments": {"a": 1, "b": 2}, "schema": `+sum+`}, "as": "r"},
+		{"id": "e", "op": "mcp.call", "args": {"server": "local", "tool": "echo", "arguments": {"text": "{\"x\": 1}"},
+			"schema": {"type": "array"}}, "as": "e"}
+	], "output": "$r.sum"`)
+	out, _ := testutil.Run(t, ok, catalog(), testutil.NewServices())
+	if out.Status != engine.Failed || out.Step != "e" || !strings.Contains(out.Error, "ツールの結果が schema に合いません") {
+		t.Fatalf("schema に合わない結果で失敗しません: %+v", out)
+	}
+
+	parsed := stdioScenario(t, `"steps": [
+		{"id": "e", "op": "mcp.call", "args": {"server": "local", "tool": "echo_json", "arguments": {"text": "{\"x\": 1}"},
+			"schema": {"type": "object", "properties": {"x": {"type": "number"}}}}, "as": "e"}
+	], "output": "$e.x"`)
+	if out, _ := testutil.Run(t, parsed, catalog(), testutil.NewServices()); out.Status != engine.Succeeded || out.Output != 1.0 {
+		t.Fatalf("文字列の結果を JSON として読みません: %+v", out)
+	}
+
+	bad := stdioScenario(t, `"steps": [{"id": "a", "op": "mcp.call", "args": {"server": "local", "tool": "add", "schema": {"type": 5}}}]`)
+	if r := scenario.Check(bad, catalog(), scenario.CheckOptions{}); r.OK() || !strings.Contains(r.Err().Error(), "schema を読めません") {
+		t.Fatalf("読めない schema を通します: %v", r.Err())
+	}
+}
+
 func TestToolError(t *testing.T) {
 	s := stdioScenario(t, `"steps": [
 		{"id": "f", "op": "mcp.call", "args": {"server": "local", "tool": "fail", "arguments": {"text": "x"}}}
@@ -158,6 +198,12 @@ func TestListTools(t *testing.T) {
 	props, _ := add.InputSchema.(map[string]any)["properties"].(map[string]any)
 	if _, ok := props["a"]; !ok {
 		t.Errorf("入力の形: %#v", add.InputSchema)
+	}
+	if out, _ := add.OutputSchema.(map[string]any)["properties"].(map[string]any); out["sum"] == nil {
+		t.Errorf("結果の形: %#v", add.OutputSchema)
+	}
+	if echo := byName["echo"]; echo.OutputSchema != nil {
+		t.Errorf("結果の形を持たないツールに outputSchema があります: %#v", echo.OutputSchema)
 	}
 	if _, err := mcp.ListTools(context.Background(), c, "none"); err == nil {
 		t.Error("ないサーバーで失敗しません")
