@@ -193,14 +193,13 @@ func Run(a *app.App, exit Exit, lg *slog.Logger) (closed, closeFailed bool, err 
 		later.do(func() { wa.Event.Emit("andy", map[string]any{"topic": topic, "data": data}) })
 	})
 	defer unsub()
-	// 終了のシグナルは、起動してから(Quit が効くようになってから)画面が終わるまで受ける。終わったあとは、ふつうに終わる。
-	runDone := make(chan struct{})
-	wa.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
-		stop := quitOnSignals(wa)
-		go func() { <-runDone; stop() }()
-	})
+	// 終了のシグナルは、画面が終わるまで受ける(終わったあとは、ふつうに終わる)。
+	started := make(chan struct{})
+	start := sync.OnceFunc(func() { close(started) })
+	wa.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) { start() })
+	stop := quitOnSignals(wa, started)
 	err = wa.Run()
-	close(runDone)
+	stop()
 	// 画面が閉じずに終わったときも閉じる。閉じ終わらなければ、仮の記録を残して呼んだ側に任せる。
 	quitting.Store(true)
 	closed = c.end(closeTimeout)

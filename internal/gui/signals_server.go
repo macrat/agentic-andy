@@ -5,4 +5,4 @@ package gui
 import "github.com/wailsapp/wails/v3/pkg/application"
 
 // quitOnSignals は何もしない(サーバーモードでは Wails がシグナルを受けて終わる)。
-func quitOnSignals(*application.App) (stop func()) { return func() {} }
+func quitOnSignals(*application.App, <-chan struct{}) (stop func()) { return func() {} }

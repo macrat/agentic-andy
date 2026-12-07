@@ -42,16 +42,17 @@ func (c *closer) start() {
 	c.once.Do(func() {
 		go func() {
 			err := c.exit.Close()
-			// 仮の記録を消して結果を届けてから、閉じ終えたことにする(閉じ終えたのを見てプロセスを終えても失わないよう)。
+			// 結果を届けて仮の記録を消してから、閉じ終えたことにする(閉じ終えたのを見てプロセスを終えても失わないよう)。
+			// 途中で止められても失わないよう、結果を残してから仮の記録を消す。
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			c.err = err
+			if c.ending {
+				c.deliver()
+			}
 			if c.clear != nil {
 				c.clear()
 				c.clear = nil
-			}
-			if c.ending {
-				c.deliver()
 			}
 			close(c.done)
 		}()

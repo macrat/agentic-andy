@@ -239,7 +239,11 @@ func appendFile(from, to string) error {
 	if err := errors.Join(werr, f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	return os.Remove(from)
+	if err := os.Remove(from); err != nil {
+		// 消せなければ空にして、次に同じものを足さない。
+		return errors.Join(err, os.Truncate(from, 0))
+	}
+	return nil
 }
 
 func readIfExists(path string) ([]byte, error) {
