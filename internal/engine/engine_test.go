@@ -243,6 +243,44 @@ func TestRebaseRefusesToRepeatMovedSteps(t *testing.T) {
 	}
 }
 
+// 終えた分岐の中のステップを、直したシナリオで続きの位置より後ろへ出したら、二重に実行しないよう再開を断る。
+// まだ実行していない分岐の中のステップを続きの位置より前へ出したら、飛ばさないよう断る。
+func TestRebaseLooksIntoFinishedBlocks(t *testing.T) {
+	prev := parse(t, `{"steps": [
+		{"id": "a", "if": "true", "then": [{"id": "send1", "op": "store.set", "args": {"key": "k1", "value": 1}}]},
+		{"id": "b", "set": {"n": "1"}},
+		{"id": "c", "set": {"n": "2"}},
+		{"id": "d", "if": "true", "then": [{"id": "send2", "op": "store.set", "args": {"key": "k2", "value": 2}}]}
+	]}`)
+	for _, c := range []struct{ name, fixed, want string }{
+		{"終えた分岐から出す", `{"steps": [
+			{"id": "a", "if": "true", "then": []},
+			{"id": "b", "set": {"n": "1"}},
+			{"id": "send1", "op": "store.set", "args": {"key": "k1", "value": 1}},
+			{"id": "c", "set": {"n": "2"}},
+			{"id": "d", "if": "true", "then": [{"id": "send2", "op": "store.set", "args": {"key": "k2", "value": 2}}]}
+		]}`, "二重に実行します"},
+		{"まだの分岐から出す", `{"steps": [
+			{"id": "a", "if": "true", "then": [{"id": "send1", "op": "store.set", "args": {"key": "k1", "value": 1}}]},
+			{"id": "send2", "op": "store.set", "args": {"key": "k2", "value": 2}},
+			{"id": "b", "set": {"n": "1"}},
+			{"id": "c", "set": {"n": "2"}},
+			{"id": "d", "if": "true", "then": []}
+		]}`, "飛ばします"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m, j := newMachine(t, prev, catalog())
+			m.State.Frames[0].Cursors[0].Next = "c"
+			if err := j.Save(m.State); err != nil {
+				t.Fatal(err)
+			}
+			if err := j.Restore(t).Rebase(prev, parse(t, c.fixed)); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("再開を断らない: %v", err)
+			}
+		})
+	}
+}
+
 // 送信の途中で止まったステップを、直したシナリオで消したり id を変えたりしたら、置き換えたステップで二重に送らないよう再開を断る。
 // id を残していれば、送信済みとみなして次から続ける。
 func TestRebaseKeepsTheUncertainSend(t *testing.T) {
@@ -319,6 +357,46 @@ func TestUncertainSendIsNotRepeated(t *testing.T) {
 	}
 	if j.Events[0].Kind != "uncertain" {
 		t.Fatalf("%+v", j.Events)
+	}
+}
+
+// 送ったあとで止まったステップの結果は分からないので、結果を変数に入れるステップなら、結果がないまま先へ進まない。
+// as を外して直せば、送信済みとみなして続ける。
+func TestUncertainSendWithResultStops(t *testing.T) {
+	prev := parse(t, `{"steps": [
+		{"id": "s", "op": "store.set", "args": {"key": "k", "value": 1}, "as": "r"},
+		{"id": "t", "op": "store.set", "args": {"key": "k2", "value": 2}}
+	]}`)
+	m, j := newMachine(t, prev, catalog())
+	m.State.Pending = "s"
+	if err := j.Save(m.State); err != nil {
+		t.Fatal(err)
+	}
+	out := m.Run(context.Background())
+	svc := m.Env.Services.(*testutil.Services)
+	if out.Status != engine.Failed || out.Step != "s" || !strings.Contains(out.Error, "結果 r がありません") {
+		t.Fatalf("%+v", out)
+	}
+	if _, ok, _ := svc.StoreGet("k"); ok {
+		t.Fatal("もう一度送りました")
+	}
+	if _, ok, _ := svc.StoreGet("k2"); ok {
+		t.Fatal("結果がないまま先へ進みました")
+	}
+	fixed := parse(t, `{"steps": [
+		{"id": "s", "op": "store.set", "args": {"key": "k", "value": 1}},
+		{"id": "t", "op": "store.set", "args": {"key": "k2", "value": 2}}
+	]}`)
+	st := j.Restore(t)
+	if err := st.Rebase(prev, fixed); err != nil {
+		t.Fatal(err)
+	}
+	m2 := &engine.Machine{Scenario: fixed, Ops: catalog(), State: st, Journal: j, Env: m.Env}
+	if out := m2.Run(context.Background()); out.Status != engine.Succeeded {
+		t.Fatalf("%+v", out)
+	}
+	if _, ok, _ := svc.StoreGet("k"); ok {
+		t.Fatal("直したあとにもう一度送りました")
 	}
 }
 

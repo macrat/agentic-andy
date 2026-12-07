@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/macrat/agentic-andy/internal/llm"
 )
@@ -77,19 +78,24 @@ func (color) Enum() []any { return []any{"red", "blue"} }
 func TestJSONSchemaEnum(t *testing.T) {
 	type item struct {
 		Colors []color `json:"colors"`
+		Maybe  *color  `json:"maybe,omitempty"` // 省けるものはポインターにする
 	}
 	s := JSONSchema[item]()
 	if got := s.Properties["colors"].Items.Enum; len(got) != 2 || got[0] != "red" {
 		t.Fatalf("enum: %v", got)
+	}
+	if got := s.Properties["maybe"].Enum; len(got) != 2 {
+		t.Fatalf("ポインターの enum: %+v", s.Properties["maybe"])
 	}
 }
 
 // LLM に渡すスキーマには、型の配列と true のスキーマを入れない(受け付けない LLM があるため)。
 func TestSchemaForLLMIsPlain(t *testing.T) {
 	type args struct {
-		State any      `json:"state"`
-		List  []any    `json:"list"`
-		Names []string `json:"names"`
+		State any            `json:"state"`
+		List  []any          `json:"list"`
+		Names []string       `json:"names"`
+		Q     map[string]any `json:"q"`
 	}
 	b, err := json.Marshal(SchemaFor[args]())
 	if err != nil {
@@ -97,5 +103,15 @@ func TestSchemaForLLMIsPlain(t *testing.T) {
 	}
 	if got := string(b); strings.Contains(got, "true") || strings.Contains(got, `"null"`) {
 		t.Fatalf("%s", got)
+	}
+}
+
+func TestTruncateKeepsCharacters(t *testing.T) {
+	got := truncate(strings.Repeat("あ", 10), 4) // 「あ」は 3 バイト
+	if !utf8.ValidString(got) || !strings.HasPrefix(got, "あ\n") {
+		t.Fatalf("%q", got)
+	}
+	if got := truncate("abc", 3); got != "abc" {
+		t.Fatalf("%q", got)
 	}
 }

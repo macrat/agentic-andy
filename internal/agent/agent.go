@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/jsonschema-go/jsonschema"
 
@@ -194,10 +195,18 @@ func (a *Agent) call(ctx context.Context, history []llm.Message, call llm.ToolCa
 		}
 		out = "エラー: " + err.Error()
 	}
-	if len(out) > maxToolResult {
-		out = out[:maxToolResult] + "\n…(長いので省略しました)"
+	return truncate(out, maxToolResult)
+}
+
+// truncate は s を、文字の途中で切らずに n バイトまでにする。
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
 	}
-	return out
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "\n…(長いので省略しました)"
 }
 
 // NewTool は、引数を In の形で受け取るツールを作る。引数の JSON Schema は In から作る
@@ -238,6 +247,10 @@ func addEnums(t reflect.Type, types map[reflect.Type]*jsonschema.Schema) {
 	if _, ok := types[t]; ok {
 		return
 	}
+	if t.Kind() == reflect.Pointer {
+		addEnums(t.Elem(), types) // 値のレシーバーの Enum はポインターの型も持つので、先に中を見る
+		return
+	}
 	if t.Implements(reflect.TypeFor[Enum]()) {
 		if t.Kind() != reflect.String {
 			panic(fmt.Sprintf("Enum の型 %v は文字列にしてください", t)) // プログラムのエラー
@@ -249,7 +262,7 @@ func addEnums(t reflect.Type, types map[reflect.Type]*jsonschema.Schema) {
 		panic(fmt.Sprintf("Enum の型 %v の Enum は値のレシーバーで書いてください", t)) // プログラムのエラー
 	}
 	switch t.Kind() {
-	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
+	case reflect.Slice, reflect.Array, reflect.Map:
 		addEnums(t.Elem(), types)
 	case reflect.Struct:
 		types[t] = nil // 循環を止める(For は nil を無視する)
@@ -285,8 +298,10 @@ func simplify(v any) {
 		if ts, ok := v["type"].([]any); ok && len(ts) == 2 && ts[0] == "null" {
 			v["type"] = ts[1]
 		}
-		if v["items"] == true {
-			v["items"] = map[string]any{}
+		for _, k := range []string{"items", "additionalProperties"} {
+			if v[k] == true {
+				v[k] = map[string]any{}
+			}
 		}
 		if props, ok := v["properties"].(map[string]any); ok {
 			for k, p := range props {

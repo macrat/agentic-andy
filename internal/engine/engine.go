@@ -72,7 +72,7 @@ func (st *State) Position() string {
 // (Run が送信済みとみなして先へ進む)。次のときは、二重に実行するか、実行するはずのステップを飛ばすので断る。
 //   - 終えたステップがどれも残っていない(どこから続けるかわからない)。
 //   - 送信の途中で止まったステップが、同じ列にない。
-//   - 終えたステップ(送信の途中のものを含む)が、続きの位置より後ろにある。
+//   - 終えたステップ(送信の途中のものと、終えた分岐や繰り返しの中のものを含む)が、続きの位置より後ろにある。
 //   - まだ実行していなかったステップが、続きの位置より前にある。
 //   - 止まった位置の関数や繰り返しが消えた。
 func (st *State) Rebase(prev, next *scenario.Scenario) error {
@@ -86,16 +86,23 @@ func (st *State) Rebase(prev, next *scenario.Scenario) error {
 		if fr.Func != "" && next.Functions[fr.Func] == nil {
 			return fmt.Errorf("止まった位置の関数 %s が、直したシナリオにありません", fr.Func)
 		}
+		// 終えたステップの中の列(終えた分岐や繰り返し)のステップは、実行したかもしれないので終えたものとみなす。
+		// 内側の列の位置は外側より正確なので、外側から順に、内側で上書きする。
 		done, waiting := map[string]bool{}, map[string]bool{}
+		var mark func(steps []*scenario.Step, finished bool)
+		mark = func(steps []*scenario.Step, finished bool) {
+			for _, s := range steps {
+				done[s.ID], waiting[s.ID] = finished, !finished
+				for _, b := range s.Blocks() {
+					mark(b.Steps, finished)
+				}
+			}
+		}
 		for _, c := range fr.Cursors {
 			steps := before[c.Block].Steps
 			end := position(steps, c.Next)
-			for _, s := range steps[:end] {
-				done[s.ID] = true
-			}
-			for _, s := range steps[end:] {
-				waiting[s.ID] = true
-			}
+			mark(steps[:end], true)
+			mark(steps[end:], false)
 		}
 		if st.Pending != "" {
 			done[st.Pending], waiting[st.Pending] = true, false
@@ -337,19 +344,25 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 		return Outcome{Status: Failed, Step: m.State.Position(), Error: err.Error()}
 	}
 	if p := m.State.Pending; p != "" {
-		// 送信の途中で止まったステップは、二重に送らないように送信済みとみなして先へ進む。
-		m.log(Event{Step: p, Kind: EventUncertain, Message: "送信の途中で止まったため、送信済みとみなして次のステップから続けます"})
+		// 送ったあとで止まったステップは、二重に送らないように送信済みとみなして先へ進む。
+		// その結果は分からないので、結果を変数に入れるステップなら進まない(型のとおりの値を入れられないため)。
+		fr := m.top()
+		atPending := len(fr.Cursors) > 0 && fr.Cursors[len(fr.Cursors)-1].Next == p
+		if atPending {
+			if as := m.index[p].step.As; as != "" {
+				return Outcome{Status: Failed, Step: p, Error: fmt.Sprintf(
+					"ステップ %s は送ったあとで止まったため、結果 %s がありません。二重に送らないようやり直さず、結果がないまま先へも進みません。"+
+						"送った先で結果を確かめ、シナリオを直してから再開してください(結果を使わないなら as を外します)", p, as)}
+			}
+		}
+		m.log(Event{Step: p, Kind: EventUncertain, Message: "送ったあとで止まったため、二重に送らないよう、送信済みとみなして次のステップから続けます"})
 		if err := m.takeLogErr(); err != nil {
 			return Outcome{Status: Failed, Step: p, Error: err.Err.Error()}
 		}
 		m.State.Pending = ""
 		// 送信の途中のステップが列ごと消えていれば、終えたものとして抜けている(Rebase)。
-		if fr := m.top(); len(fr.Cursors) > 0 && fr.Cursors[len(fr.Cursors)-1].Next == p {
-			l := m.index[p]
-			if l.step.As != "" {
-				fr.Vars[l.step.As] = nil
-			}
-			fr.Cursors[len(fr.Cursors)-1].Next = m.nextID(l)
+		if atPending {
+			fr.Cursors[len(fr.Cursors)-1].Next = m.nextID(m.index[p])
 		}
 	}
 	for {
