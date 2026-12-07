@@ -179,10 +179,13 @@ export function useCheck(scenario: Scenario | undefined, triggers: Trigger[] | u
   useEffect(() => {
     setReport(undefined);
     if (!scenario) return;
-    const t = setTimeout(() => api.check(scenario, JSON.parse(triggersKey)).then(setReport, (e) => setReport({
+    // 確かめている間にシナリオが変わったら、古いシナリオの結果は使わない。
+    let stale = false;
+    const show = (r: Report) => { if (!stale) setReport(r); };
+    const t = setTimeout(() => api.check(scenario, JSON.parse(triggersKey)).then(show, (e) => show({
       errors: [{ message: "静的チェックを実行できません: " + errorText(e) }], reads: [], sends: [], secrets: [], limits: [], output: "",
     })), 300);
-    return () => clearTimeout(t);
+    return () => { stale = true; clearTimeout(t); };
   }, [scenario, triggersKey]);
   return [report, setReport];
 }

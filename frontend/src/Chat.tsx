@@ -82,7 +82,9 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
   const decide = (d: string) => act(() => api.decide(id, d, ap.kind === "oneshot" ? draft : undefined));
   const original = ap.oneShot?.scenario ?? ap.version?.scenario;
   const scenario = draft ?? original;
-  const report = draftReport ?? ap.oneShot?.report ?? ap.version?.report;
+  // 直しているときは、直したシナリオを確かめ終えるまで、データの流れを出さない(元のシナリオのものと取り違えない)。
+  const report = draft ? draftReport : ap.oneShot?.report ?? ap.version?.report;
+  const draftUnchecked = !!draft && (!draftReport || !!draftReport.errors?.length);
   const editable = pending && (ap.kind === "oneshot" || (ap.kind === "task" && !!ap.task && !!ap.version));
   const saveTask = () => act(async () => {
     const res = await api.saveTask(ap.task!.id, {
@@ -102,6 +104,7 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
       )}
       {ap.oneShot?.purpose && <div class="card-task">目的: {ap.oneShot.purpose}</div>}
       {ap.previous && ap.kind === "task" && <div class="muted">前のバージョンから変わったところを強調しています。</div>}
+      {draft && !draftReport && <div class="muted"><i class="codicon codicon-loading codicon-modifier-spin" /> 直したシナリオを確かめています…</div>}
       {report && (ap.kind === "task" || ap.kind === "oneshot") && (
         <DataFlow report={report} previous={ap.kind === "task" ? ap.previous?.report : undefined} triggers={ap.version?.triggers} />
       )}
@@ -125,8 +128,8 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
         <div class="row">
           {ap.kind === "oneshot" ? (
             <>
-              <button class="primary" disabled={busy} onClick={() => decide("once")}>一度だけ承認</button>
-              <button disabled={busy} onClick={() => decide("always")}>常に承認</button>
+              <button class="primary" disabled={busy || draftUnchecked} onClick={() => decide("once")}>一度だけ承認</button>
+              <button disabled={busy || draftUnchecked} onClick={() => decide("always")}>常に承認</button>
               <button disabled={busy} onClick={() => decide("reject")}>拒否</button>
             </>
           ) : (

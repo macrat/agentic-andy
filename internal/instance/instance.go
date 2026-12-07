@@ -90,6 +90,9 @@ func Open(dataDir string, lg *slog.Logger) (*Instance, error) {
 // Close は App を閉じてロックを外す。
 func (i *Instance) Close() error { return errors.Join(i.App.Close(), i.unlock()) }
 
+// Unlock はロックを外す。App.Close で閉じたあと、データフォルダに書き終えてから呼ぶ。
+func (i *Instance) Unlock() error { return i.unlock() }
+
 // exitErrorFile は、画面を出したあとで知らせられなかった終了のときのエラーを、次に起動したときに知らせるために残すファイル。
 // andy.db を閉じられなかったときのものなので、andy.db には書かない。
 const exitErrorFile = "exit-errors.txt"

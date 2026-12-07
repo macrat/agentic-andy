@@ -431,7 +431,7 @@ func (in *inferer) object(o *gojq.Object, input *Type) *Type {
 		switch {
 		case kv.Val != nil:
 			vt = in.query(kv.Val, input)
-		case known && strings.HasPrefix(key, "$"):
+		case known && strings.HasPrefix(kv.Key, "$"): // {$x} は変数。{"$x"} はキー "$x"
 			vt = in.fn(&gojq.Func{Name: key}, input)
 			key = key[1:]
 		case known:

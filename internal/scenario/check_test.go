@@ -154,18 +154,44 @@ func TestRecursiveFunctions(t *testing.T) {
 	}
 }
 
+// 再帰した呼び出しの奥で書いたファイルを、呼び出しのあとで読んで送るときも、ファイルの出どころがわかること。
+func TestRecursionCarriesFiles(t *testing.T) {
+	r := check(t, `{
+		"functions": {"f": {"params": ["n"], "steps": [
+			{"id": "c", "if": "$n > 0", "then": [
+				{"id": "rec", "call": "f", "with": {"n": "$n - 1"}},
+				{"id": "rd", "op": "file.read", "args": {"path": "a.txt"}, "as": "x"},
+				{"id": "send", "op": "store.set", "args": {"key": "k"}, "with": {"value": "$x"}}
+			], "else": [
+				{"id": "ar", "op": "artifact.read", "args": {"name": "secret"}, "as": "s"},
+				{"id": "wr", "op": "file.write", "args": {"path": "a.txt"}, "with": {"content": "$s"}}
+			]}
+		]}},
+		"steps": [{"id": "go", "call": "f", "with": {"n": "2"}}]}`)
+	if !r.OK() {
+		t.Fatal(r.Err())
+	}
+	if !contains(sendsFor(r, "store"), "artifact") {
+		t.Fatalf("%+v", r.Sends)
+	}
+}
+
 func TestStructuralErrors(t *testing.T) {
 	cases := map[string]string{
-		`{"steps": [{"id": "a", "set": {"x": "1"}}, {"id": "a", "set": {"y": "1"}}]}`:                       "重複",
-		`{"steps": [{"set": {"x": "1"}}]}`:                                                                  "id",
-		`{"steps": [{"id": "a", "set": {"x": "1"}, "op": "file.read"}]}`:                                    "1 つだけ",
-		`{"steps": [{"id": "a", "break": true}]}`:                                                           "break",
-		`{"steps": [{"id": "a", "op": "nope"}]}`:                                                            "nope",
-		`{"steps": [{"id": "a", "op": "file.read"}]}`:                                                       "path",
-		`{"steps": [{"id": "a", "set": {"x": "$undefined"}}]}`:                                              "undefined",
-		`{"steps": [{"id": "a", "op": "browser.click", "args": {"selector": "#x"}}]}`:                       "browser.open",
-		`{"steps": [{"id": "a", "op": "llm.chat", "args": {"prompt": "x"}, "with": {"model": "\"a/b\""}}]}`: "args に固定",
-		`{"steps": [{"id": "a", "for": "x", "in": "\"str\"", "do": []}]}`:                                   "配列",
+		`{"steps": [{"id": "a", "set": {"x": "1"}}, {"id": "a", "set": {"y": "1"}}]}`:                                                             "重複",
+		`{"steps": [{"set": {"x": "1"}}]}`:                                                                                                        "id",
+		`{"steps": [{"id": "a", "set": {"x": "1"}, "op": "file.read"}]}`:                                                                          "1 つだけ",
+		`{"steps": [{"id": "a", "break": true}]}`:                                                                                                 "break",
+		`{"steps": [{"id": "a", "op": "nope"}]}`:                                                                                                  "nope",
+		`{"steps": [{"id": "a", "op": "file.read"}]}`:                                                                                             "path",
+		`{"steps": [{"id": "a", "set": {"x": "$undefined"}}]}`:                                                                                    "undefined",
+		`{"steps": [{"id": "a", "op": "browser.click", "args": {"selector": "#x"}}]}`:                                                             "browser.open",
+		`{"steps": [{"id": "a", "op": "llm.chat", "args": {"prompt": "x"}, "with": {"model": "\"a/b\""}}]}`:                                       "args に固定",
+		`{"steps": [{"id": "a", "for": "x", "in": "\"str\"", "do": []}]}`:                                                                         "配列",
+		`{"steps": [{"id": "a", "set": {"x": "\"s\""}}, {"id": "b", "op": "file.write", "args": {"content": "c"}, "with": {"path": "$x.name"}}]}`: "値を返しません",
+		`{"steps": [{"id": "a", "set": {"n": "1"}}, {"id": "b", "for": "x", "in": "$n[]", "do": []}]}`:                                            "値を返しません",
+		`{"steps": [{"id": "a", "set": {"x": "empty"}}]}`:                                                                                         "値を返しません",
+		`{"functions": {"f": {"steps": [{"id": "r", "return": "1 | error(\"x\")"}]}}, "steps": [{"id": "a", "call": "f", "as": "y"}]}`:            "値を返しません",
 	}
 	for src, want := range cases {
 		r := check(t, src)
@@ -225,6 +251,10 @@ func TestInferTypes(t *testing.T) {
 		`$o * {c: {e: 1}}`:                          `{a: number, b: string[], c: {d: boolean, e: number}}`,
 		`$o | map_values(tostring)`:                 `{a: string, b: string, c: string}`,
 		`$o | with_entries(.value |= tostring)`:     `{[string]: string}`,
+		`[{key: "a", v: 1}] | from_entries`:         `{[string]: null}`,
+		`[{key: "a", Value: 1}] | from_entries`:     `{[string]: number}`,
+		`$s as $k | {$k}`:                           `{k: string}`,
+		`$o | {"$k"}`:                               `{"$k": null}`,
 		`$xs | INDEX(.name)`:                        `{[string]: {n: number, name: string}}`,
 		`[[1, [2]], ["a"]] | flatten`:               `(number | string)[]`,
 		`$s | capture("(?<y>a)(?<z>b)?")`:           `{y: null | string, z: null | string}`,

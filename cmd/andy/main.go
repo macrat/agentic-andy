@@ -49,7 +49,7 @@ func main() {
 	}
 	inst.AlertExitErrors()
 	// 画面の「終了」で閉じる(閉じられなければ画面がダイアログで知らせる)。OS のログアウトなどで終わったときは、ここで閉じる。
-	closeOnce := sync.OnceValue(inst.Close)
+	closeOnce := sync.OnceValue(inst.App.Close)
 	var closedByGUI atomic.Bool
 	err = gui.Run(inst.App, func() error { closedByGUI.Store(true); return closeOnce() }, lg)
 	cerr := closeOnce()
@@ -57,11 +57,22 @@ func main() {
 	if cerr != nil && !closedByGUI.Load() {
 		report = errors.Join(report, fmt.Errorf("データフォルダを正しく閉じられません: %w", cerr))
 	}
-	if report != nil && !gui.ShowError(report.Error()) {
-		// 画面がもうないので、次に起動したときに知らせる。
-		if rerr := inst.RecordExitError(report); rerr != nil {
-			fmt.Fprintln(os.Stderr, "andy: 終了のときのエラーを残せません:", rerr)
+	deliver := func(err error) {
+		if !gui.ShowError(err.Error()) {
+			// 画面がもうないので、次に起動したときに知らせる。
+			if rerr := inst.RecordExitError(err); rerr != nil {
+				fmt.Fprintln(os.Stderr, "andy: 終了のときのエラーを残せません:", rerr)
+			}
 		}
+	}
+	if report != nil {
+		deliver(report)
+	}
+	// エラーを残し終えてからロックを外す(すぐ次に起動したものが、残している途中のファイルを読んで消さないように)。
+	// 外せなければロックはまだあるので、そのエラーも残せる。
+	if uerr := inst.Unlock(); uerr != nil {
+		cerr = errors.Join(cerr, uerr)
+		deliver(fmt.Errorf("データフォルダのロックを外せません: %w", uerr))
 	}
 	if err != nil || cerr != nil {
 		os.Exit(1)

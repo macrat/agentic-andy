@@ -198,7 +198,7 @@ func Check(s *Scenario, cat Catalog, opts CheckOptions) *Report {
 	st = c.block(s.Steps, st, fr)
 	if s.Output != "" {
 		if e := c.expr("", s.Output, fr.scope); e != nil {
-			fr.ret = joinValues(fr.ret, c.eval(e, st))
+			fr.ret = joinValues(fr.ret, c.eval("", e, st))
 		}
 	}
 	if fr.ret.Type == nil {
@@ -220,6 +220,8 @@ type checker struct {
 	// calls は調べている途中の関数についての仮定。
 	calls  map[string]*assumption
 	limits map[string]LimitUse
+	// deferred は、関数の仮定が固まるまで出すのを待つエラー(仮定の型から出たエラーかもしれないため)。
+	deferred []Problem
 }
 
 type state struct {
@@ -498,7 +500,8 @@ func (c *checker) expr(step, src string, scope []string) *Expr {
 	return e
 }
 
-func (c *checker) eval(e *Expr, st *state) Value {
+// eval は式の型と出どころ。値を 1 つも返さない式(いつも失敗する式)はエラーにする。
+func (c *checker) eval(step string, e *Expr, st *state) Value {
 	env := map[string]*Type{}
 	var srcs []string
 	for _, name := range e.vars {
@@ -512,7 +515,16 @@ func (c *checker) eval(e *Expr, st *state) Value {
 	for _, name := range e.Refs {
 		srcs = unionSources(srcs, st.vars[name].Sources)
 	}
-	return Value{Type: e.Infer(env), Sources: srcs}
+	t := e.Infer(env)
+	if !t.Unknown && t.Kinds == 0 {
+		p := Problem{Step: step, Message: fmt.Sprintf("式 %s は値を返しません(実行するといつも失敗します)", e.Src)}
+		if len(c.calls) > 0 {
+			c.deferred = append(c.deferred, p)
+		} else {
+			c.errorf(p.Step, "%s", p.Message)
+		}
+	}
+	return Value{Type: t, Sources: srcs}
 }
 
 const maxLoopPasses = 12
@@ -530,13 +542,13 @@ func (c *checker) step(s *Step, st *state, fr *frame) *state {
 		n := st.clone()
 		for _, k := range sortedKeys(s.Set) {
 			if e := c.expr(s.ID, s.Set[k], fr.scope); e != nil {
-				n.vars[k] = c.eval(e, st)
+				n.vars[k] = c.eval(s.ID, e, st)
 			}
 		}
 		return n
 	case KindIf:
 		if e := c.expr(s.ID, *s.If, fr.scope); e != nil {
-			cond := c.eval(e, st)
+			cond := c.eval(s.ID, e, st)
 			// 分岐の条件に使った値は、どちらの枝で送るデータにも影響する。
 			st = taintAll(st, cond.Sources)
 		}
@@ -544,7 +556,7 @@ func (c *checker) step(s *Step, st *state, fr *frame) *state {
 	case KindFor:
 		var item Value
 		if e := c.expr(s.ID, s.In, fr.scope); e != nil {
-			list := c.eval(e, st)
+			list := c.eval(s.ID, e, st)
 			if !list.Type.Unknown && list.Type.Kinds&^(KArray|KNull) != 0 {
 				c.errorf(s.ID, "for の in は配列でなければなりません(今は %s)", list.Type)
 			}
@@ -561,7 +573,7 @@ func (c *checker) step(s *Step, st *state, fr *frame) *state {
 	case KindWhile:
 		return c.loop(s, st, fr, func(in *state) *state {
 			if e := c.expr(s.ID, *s.While, fr.scope); e != nil {
-				return taintAll(in, c.eval(e, in).Sources)
+				return taintAll(in, c.eval(s.ID, e, in).Sources)
 			}
 			return in
 		})
@@ -573,7 +585,7 @@ func (c *checker) step(s *Step, st *state, fr *frame) *state {
 		return c.op(s, st, fr)
 	case KindReturn:
 		if e := c.expr(s.ID, *s.Return, fr.scope); e != nil {
-			fr.ret = joinValues(fr.ret, c.eval(e, st))
+			fr.ret = joinValues(fr.ret, c.eval(s.ID, e, st))
 		}
 		return st
 	case KindFail:
@@ -631,30 +643,42 @@ func withUnknownTypes(st *state) *state {
 func (c *checker) callResult(name string, f *Function, inner *state) (Value, *state) {
 	if a, ok := c.calls[name]; ok {
 		a.args = join(a.args, inner)
-		return a.ret, nil
+		return a.ret, join(inner, &state{pools: a.pools})
 	}
 	defer delete(c.calls, name)
 	a := &assumption{ret: Value{Type: never}}
 	c.calls[name] = a
+	mark := len(c.deferred)
 	for pass := 0; ; pass++ {
+		c.deferred = c.deferred[:mark] // 前の仮定で出たエラーは捨てる
 		widen := pass >= maxLoopPasses
 		args := join(inner, a.args)
 		if widen {
 			args = withUnknownTypes(args)
 			a.ret.Type = TUnknown
 		}
-		prev := a.ret
+		prev, prevPools := a.ret, a.pools
 		ffr := &frame{scope: FuncScope(f)}
 		out := c.block(f.Steps, args, ffr)
 		if ffr.ret.Type == nil {
 			ffr.ret = Value{Type: TNull}
 		}
 		a.ret = joinValues(a.ret, ffr.ret)
+		if out != nil {
+			a.pools = join(&state{pools: a.pools}, &state{pools: out.pools}).pools
+		}
 		next := join(inner, a.args)
 		if widen {
 			next = withUnknownTypes(next)
 		}
-		if a.ret.Type.String() == prev.Type.String() && slices.Equal(a.ret.Sources, prev.Sources) && next.equal(args) {
+		if a.ret.Type.String() == prev.Type.String() && slices.Equal(a.ret.Sources, prev.Sources) && next.equal(args) &&
+			maps.EqualFunc(a.pools, prevPools, slices.Equal) {
+			if len(c.calls) == 1 { // 仮定がすべて固まった
+				for _, p := range c.deferred {
+					c.errorf(p.Step, "%s", p.Message)
+				}
+				c.deferred = nil
+			}
 			return a.ret, out
 		}
 	}
@@ -664,6 +688,8 @@ func (c *checker) callResult(name string, f *Function, inner *state) (Value, *st
 type assumption struct {
 	ret  Value
 	args *state
+	// pools は関数を終えたときの集まり(作業フォルダのファイルなど)。再帰した呼び出しの結果に使う。
+	pools map[string][]string
 }
 
 func (c *checker) call(s *Step, st *state, fr *frame) *state {
@@ -674,7 +700,7 @@ func (c *checker) call(s *Step, st *state, fr *frame) *state {
 	}
 	for _, k := range sortedKeys(s.With) {
 		if e := c.expr(s.ID, s.With[k], fr.scope); e != nil {
-			inner.vars[k] = c.eval(e, st)
+			inner.vars[k] = c.eval(s.ID, e, st)
 		}
 	}
 	if cond, ok := st.vars["\x00cond"]; ok {
@@ -700,7 +726,7 @@ func (c *checker) op(s *Step, st *state, fr *frame) *state {
 	}
 	for _, k := range sortedKeys(s.With) {
 		if e := c.expr(s.ID, s.With[k], fr.scope); e != nil {
-			v := c.eval(e, st)
+			v := c.eval(s.ID, e, st)
 			if a := spec.Arg(k); a != nil && a.Type != nil && !a.Type.accepts(v.Type) {
 				c.errorf(s.ID, "引数 %s は %s でなければなりませんが、式の型は %s です", k, a.Type, v.Type)
 			}

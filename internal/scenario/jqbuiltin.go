@@ -379,7 +379,7 @@ func entry(key, value *Type) *Type {
 	return TObject(map[string]*Type{"key": key, "value": value})
 }
 
-// fromEntries は from_entries の型。値は value、v、Value の順に探す。
+// fromEntries は from_entries の型。値は value、なければ Value(gojq と同じ)。
 func fromEntries(t *Type) *Type {
 	e := t.Iter()
 	if isNever(e) {
@@ -391,7 +391,7 @@ func fromEntries(t *Type) *Type {
 		v = TUnknown
 	case e.Fields != nil:
 		v = TNull
-		for _, k := range []string{"value", "v", "Value"} {
+		for _, k := range []string{"value", "Value"} {
 			if f, ok := e.Fields[k]; ok {
 				v = f
 				break
