@@ -62,6 +62,12 @@ func (d *DB) DecideApproval(id, status string) (bool, error) {
 	return n > 0, err
 }
 
+// SetApprovalPayload は承認の中身を書き換える(単発実行を直したシナリオで承認したとき、実行したものを残す)。
+func (d *DB) SetApprovalPayload(id string, payload []byte) error {
+	_, err := d.db.Exec(`UPDATE approvals SET payload = ? WHERE id = ?`, payload, id)
+	return err
+}
+
 // ReopenApproval は決めた承認を承認待ちに戻す(決めたあとの処理ができなかったとき)。
 // その間にタスクの同じ種類の承認待ちができていれば、戻さずに取り下げる。
 func (d *DB) ReopenApproval(id string) error {

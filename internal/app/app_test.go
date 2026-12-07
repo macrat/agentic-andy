@@ -653,6 +653,12 @@ func TestOneShotApprovalWithEditedScenario(t *testing.T) {
 	if always, _ := a.db.AlwaysApproved(); !slices.Equal(always, []string{"artifact"}) {
 		t.Fatalf("常に承認した相手: %v", always)
 	}
+	// カードには、承認して実行したシナリオとそのデータの流れが残る。
+	v, err := a.ApprovalView(id)
+	var shown oneShotPayload
+	if err != nil || json.Unmarshal(v.OneShot, &shown) != nil || !strings.Contains(string(shown.Scenario), "artifact.save") || !strings.Contains(string(shown.Report), "artifact") {
+		t.Fatalf("承認カード: %s %v", v.OneShot, err)
+	}
 }
 
 // 「修正」を選んだときにタスクがもう直っていれば、そのバージョンですぐ続ける。

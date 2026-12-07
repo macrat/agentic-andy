@@ -175,6 +175,29 @@ test("タスクを見ているところから新しいタスクを作り始め�
   expect(errors).toEqual([]);
 });
 
+test("新しいタスクを保存すると、そのタスクの画面に移る", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await open(page, {}, "#/tasks/new");
+  await page.getByPlaceholder("タイトル").fill("新しい仕事");
+  await page.getByRole("button", { name: "保存" }).click();
+  await expect(page).toHaveURL(/#\/tasks\/t2$/);
+  await expect(page.getByPlaceholder("タイトル")).toHaveValue("新しい仕事");
+  expect(errors).toEqual([]);
+});
+
+test("動いているバージョンを読めないタスクは、その場で直させない", async ({ page }) => {
+  await page.addInitScript(installMock, {});
+  await page.addInitScript(() => {
+    const t = (window as any).__mock.tasks[0]; // eslint-disable-line @typescript-eslint/no-explicit-any
+    t.active = { ...t.active, triggers: [], problem: "保存したトリガーを読めません" };
+  });
+  await page.goto("/#/tasks/t1");
+  await expect(page.getByText("ここでは直せません")).toBeVisible();
+  await expect(page.getByPlaceholder("タイトル")).toHaveAttribute("readonly", "");
+  await expect(page.getByRole("button", { name: "きっかけを足す" })).toBeDisabled();
+});
+
 test("設定で秘密情報を追加・削除でき、値は表示しない", async ({ page }) => {
   await open(page, {}, "#/settings");
   await page.getByPlaceholder("オリジン(https://example.com)").fill("https://a.example");

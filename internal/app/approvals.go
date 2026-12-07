@@ -161,7 +161,7 @@ func (a *App) Decide(id, decision string, edited json.RawMessage) error {
 			if !rep.OK() {
 				return &ProblemsError{rep}
 			}
-			oneShot.Scenario, oneShot.Endpoints = edited, endpoints(rep)
+			oneShot.Scenario, oneShot.Report, oneShot.Endpoints = edited, mustJSON(rep), endpoints(rep)
 		}
 	} else if len(edited) > 0 {
 		return errors.New("タスクのシナリオは、タスクの保存で直してください")
@@ -189,6 +189,12 @@ func (a *App) Decide(id, decision string, edited json.RawMessage) error {
 			err = errors.Join(err, fmt.Errorf("承認カードを承認待ちに戻せません: %w", rerr))
 		}
 		return err
+	}
+	if len(edited) > 0 && approved {
+		// カードには、承認して実行したもの(直したシナリオ)を残す。
+		if err := a.db.SetApprovalPayload(id, mustJSON(oneShot)); err != nil {
+			a.Alert("単発実行は直したシナリオで始めましたが、承認カードには直す前のシナリオが残っています", err)
+		}
 	}
 	return nil
 }

@@ -84,6 +84,7 @@ export function App() {
           </button>
         )}
         {actError && <span title={actError}><i class="codicon codicon-error" />{actError}</span>}
+        {stateError && <span title={stateError}><i class="codicon codicon-error" />状態を読み直せません: {stateError}</span>}
         <span class="spacer" />
         {area !== "chat" && (
           <button class={sideChat ? "active" : ""} title={sideChat ? "右のチャットを閉じる" : "チャットを右に開く"} onClick={() => setSideChat(!sideChat)}>

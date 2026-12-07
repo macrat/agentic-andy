@@ -66,22 +66,29 @@ export function TaskDetail({ id }: { id: string }) {
   const reset = (d?: TaskSpec) => setDraft(d);
 
   if (!isNew && !task) return <div class="page">{loadError && <div class="error-text">{loadError}</div>}</div>;
+  // 直して保存すると、読めなかったものを失ったり、承認を待つ変更を承認なしで動かしたりするときは直させない。
+  const locked = task?.active?.problem
+    ? "動いているバージョンに読めないところがあるので、ここでは直せません(保存すると読めなかったものを失います)。"
+    : task && !task.active && task.pending
+      ? "承認を待つバージョンしかないので、ここでは直せません。直すときはチャットの承認カードで直します。"
+      : undefined;
   const shown = draft ?? fromTask(task!);
   const report = draft ? problems : task?.active?.report;
   const marks = errorMarks(draft ? problems?.errors : undefined);
   const lastFailed = runs?.find((r) => r.status === "failed" && !r.endedAt);
-  const edit = (patch: Partial<TaskSpec>) => setDraft({ ...shown, ...patch });
+  const edit = (patch: Partial<TaskSpec>) => { if (!locked) setDraft({ ...shown, ...patch }); };
   const save = () => act(async () => {
     const res = await api.saveTask(isNew ? "" : id, shown);
     if (res.problems) { setProblems(res.problems); throw new Error("シナリオにエラーがあるので保存できません。"); }
-    setDraft(undefined);
-    if (isNew && res.task) navigate(`/tasks/${res.task.id}`);
+    // 新しいタスクは、保存したタスクの画面に移れば作り直される(下書きを先に消すと、タスクのないまま描いてしまう)。
+    if (isNew) navigate(`/tasks/${res.task!.id}`);
+    else setDraft(undefined);
   });
 
   return (
     <div class="page task-detail">
       <div class="page-head">
-        <input class="title-input" value={shown.title} placeholder="タイトル" onInput={(e) => edit({ title: (e.target as HTMLInputElement).value })} />
+        <input class="title-input" value={shown.title} placeholder="タイトル" readOnly={!!locked} onInput={(e) => edit({ title: (e.target as HTMLInputElement).value })} />
         {!isNew && task && (
           <div class="page-tools">
             <label class="switch" title="有効・無効">
@@ -94,7 +101,7 @@ export function TaskDetail({ id }: { id: string }) {
           </div>
         )}
       </div>
-      <textarea class="desc-input" value={shown.description} placeholder="説明文" rows={2} onInput={(e) => edit({ description: (e.target as HTMLTextAreaElement).value })} />
+      <textarea class="desc-input" value={shown.description} placeholder="説明文" rows={2} readOnly={!!locked} onInput={(e) => edit({ description: (e.target as HTMLTextAreaElement).value })} />
       {task?.pending && (
         <div class="notice warn">
           <i class="codicon codicon-shield" /> バージョン {task.pending.version}({authorLabel[task.pending.author]}による変更)が承認を待っています。承認はチャットのカードで行います。承認されるまでは{task.activeVersion ? `バージョン ${task.activeVersion} が動きます` : "動きません"}。
@@ -108,21 +115,24 @@ export function TaskDetail({ id }: { id: string }) {
         </div>
       )}
       {[task?.active, task?.pending].map((v) => v?.problem && <div class="error-text" key={v.version}>バージョン {v.version}: {v.problem}</div>)}
+      {locked && <div class="notice"><i class="codicon codicon-lock" /> {locked}</div>}
       {loadError && <div class="error-text">{loadError}</div>}
       {error && <div class="error-text">{error}</div>}
       {marks.general.map((m, i) => <div class="error-text" key={i}>{m}</div>)}
 
-      <h3>起動のきっかけ</h3>
-      <TriggersEditor triggers={shown.triggers} onChange={(triggers) => edit({ triggers })} />
-      <label class="check"><input type="checkbox" checked={shown.browserVisible} onChange={(e) => edit({ browserVisible: (e.target as HTMLInputElement).checked })} /> 実行中のブラウザの画面を表示する</label>
+      <fieldset class="plain" disabled={!!locked}>
+        <h3>起動のきっかけ</h3>
+        <TriggersEditor triggers={shown.triggers} onChange={(triggers) => edit({ triggers })} />
+        <label class="check"><input type="checkbox" checked={shown.browserVisible} onChange={(e) => edit({ browserVisible: (e.target as HTMLInputElement).checked })} /> 実行中のブラウザの画面を表示する</label>
+      </fieldset>
 
       <h3>
         <button class="link" onClick={() => setShowFlow(!showFlow)}><i class={`codicon codicon-chevron-${showFlow ? "down" : "right"}`} /> シナリオ</button>
         <button class="link small" onClick={() => setShowJson(!showJson)}>{showJson ? "フローで見る" : "JSON で見る"}</button>
       </h3>
       {showFlow && (showJson
-        ? <JsonEditor value={shown.scenario} onChange={(scenario) => edit({ scenario })} />
-        : <Flow scenario={shown.scenario} onChange={(scenario) => edit({ scenario })}
+        ? <JsonEditor value={shown.scenario} readOnly={!!locked} onChange={(scenario) => edit({ scenario })} />
+        : <Flow scenario={shown.scenario} onChange={locked ? undefined : (scenario) => edit({ scenario })}
             marks={{ errors: marks.byStep, stopped: draft ? undefined : lastFailed?.errorStep, stoppedReason: lastFailed?.error }} />)}
 
       {report && <><h3>読むもの・送るもの</h3><DataFlow report={report} /></>}
@@ -153,6 +163,7 @@ function newDraft(): TaskSpec {
   return { title: "", description: "", scenario: emptyScenario, triggers: [], browserVisible: false };
 }
 
+// fromTask は、タスクを今のまま描くためのもの(動いているバージョンがなければ、承認を待つバージョンを見せる)。
 function fromTask(t: TaskView): TaskSpec {
   const v = t.active ?? t.pending;
   return { title: t.title, description: t.description, scenario: v?.scenario ?? emptyScenario, triggers: v?.triggers ?? [], browserVisible: t.browserVisible };
@@ -199,7 +210,7 @@ function TriggersEditor({ triggers, onChange }: { triggers: Trigger[]; onChange:
   );
 }
 
-function JsonEditor({ value, onChange }: { value: Scenario; onChange: (s: Scenario) => void }) {
+function JsonEditor({ value, readOnly, onChange }: { value: Scenario; readOnly?: boolean; onChange: (s: Scenario) => void }) {
   // 読み直すたびに value は別のものになるので、中身が変わったときだけ書き直す(打ちかけの文字を消さない)。
   const initial = JSON.stringify(value, null, 2);
   const [text, setText] = useState(initial);
@@ -207,7 +218,7 @@ function JsonEditor({ value, onChange }: { value: Scenario; onChange: (s: Scenar
   useEffect(() => setText(initial), [initial]);
   return (
     <div class="json-editor">
-      <textarea spellcheck={false} value={text} rows={Math.min(40, text.split("\n").length + 1)}
+      <textarea spellcheck={false} value={text} readOnly={readOnly} rows={Math.min(40, text.split("\n").length + 1)}
         onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
         onBlur={() => {
           try {

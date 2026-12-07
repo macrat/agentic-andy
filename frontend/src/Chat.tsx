@@ -65,6 +65,9 @@ const decided: Record<Approval["status"], string> = {
   pending: "", approved: "承認しました", rejected: "キャンセルしました", superseded: "取り下げました",
 };
 
+// cardDrafts は承認カードで直しかけのシナリオ。チャットを離れても失わないよう、カードの外に持つ。
+const cardDrafts = new Map<string, Scenario>();
+
 // ApprovalCard は承認カード。シナリオのフローはカードの上で直せる。タスクは直したものを人の編集として保存し、
 // 単発実行は直したもので承認する。
 function ApprovalCard({ id, text }: { id: string; text: string }) {
@@ -76,7 +79,12 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
   const [showFlow, setShowFlow] = useState(false);
   // 直しかけのシナリオは、承認待ちの間だけ使う(決まったら、新しいバージョンを古いものから直した内容で上書きしない)。
   // 承認できずに承認待ちに戻ったら、直しかけのものをまた使う。
-  const [edited, setDraft] = useState<Scenario>();
+  const [edited, setEdited] = useState<Scenario | undefined>(() => cardDrafts.get(id));
+  const setDraft = (d?: Scenario) => {
+    if (d) cardDrafts.set(id, d);
+    else cardDrafts.delete(id);
+    setEdited(d);
+  };
   const draft = ap?.status === "pending" ? edited : undefined;
   const [draftReport, setDraftReport] = useCheck(draft, ap?.version?.triggers);
   if (!ap) return <div class="card">{text}{loadError && <div class="error-text">{loadError}</div>}</div>;

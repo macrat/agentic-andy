@@ -203,10 +203,15 @@ export function useRun(id: string): [RunView | undefined, string | undefined] {
   const [run, error, reload] = useLive(() => api.run(id), ["runs"], [id], id);
   const [events, setEvents] = useState<RunEvent[]>([]);
   const last = useRef(0);
+  const shownRun = useRef<string>();
   useEffect(() => {
     const ev = run?.events ?? [];
-    setEvents(ev);
-    last.current = ev.length ? ev[ev.length - 1].seq : 0;
+    const end = ev.length ? ev[ev.length - 1].seq : 0;
+    // 同じ実行を読み直したときは、読み直す間に足した記録を残す(読み直しの方が古いことがある)。
+    const same = !!run && run.id === shownRun.current;
+    shownRun.current = run?.id;
+    setEvents((cur) => (same ? [...ev, ...cur.filter((e) => e.seq > end)] : ev));
+    last.current = same ? Math.max(end, last.current) : end;
   }, [run]);
   useEffect(() => {
     let timer: number | undefined;

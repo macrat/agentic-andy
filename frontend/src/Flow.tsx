@@ -112,7 +112,7 @@ function Block({ steps = [], path, scenario, marks, edit }: BlockProps) {
   return (
     <div class="flow-block">
       {steps.map((st, i) => (
-        <Node key={st.id + i} step={st} index={i} steps={steps} path={path} scenario={scenario} marks={marks} edit={edit} />
+        <Node key={`${st.id}\u0000${i}`} step={st} index={i} steps={steps} path={path} scenario={scenario} marks={marks} edit={edit} />
       ))}
       {edit && (
         <button class="flow-add" title="ステップを足す" onClick={append}>
