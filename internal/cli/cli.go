@@ -77,12 +77,12 @@ func readCtx(ctx context.Context, read func() (string, error)) (string, error) {
 	}
 }
 
-// readLine は 1 行読む(改行は除く)。ctx が終われば待たずに戻る。
+// readLine は 1 行読む(改行は除く)。ctx が終われば待たずに戻る。何も読まずに入力が終われば io.EOF を返す。
 func readLine(ctx context.Context, r io.Reader) (string, error) {
 	return readCtx(ctx, func() (string, error) {
 		line, err := bufio.NewReader(r).ReadString('\n')
 		if errors.Is(err, io.EOF) && line == "" {
-			return "", errCanceled // 何も入れずに入力を終えた(Ctrl+D など)
+			return "", io.EOF // 何も入れずに入力が終わった(Ctrl+D や空の標準入力)
 		} else if err != nil && !errors.Is(err, io.EOF) {
 			return "", err
 		}
@@ -373,6 +373,8 @@ func (c *cmdCtx) save(sub string, args []string) error {
 		line, err := readLine(c.ctx, c.io.In)
 		if errors.Is(err, errCanceled) {
 			return err
+		} else if errors.Is(err, io.EOF) {
+			line = "" // 答えがなければ保存しない
 		} else if err != nil {
 			return fmt.Errorf("答えを読めません: %w", err)
 		}
@@ -432,8 +434,13 @@ func (c *cmdCtx) secret(args []string) error {
 
 // readSecret は秘密情報の値を読む。値はコマンドの引数に載せない(ほかのプロセスから見えるため)。
 func (c *cmdCtx) readSecret() (string, error) {
+	read := func() (string, error) { return readLine(c.ctx, c.io.In) }
 	if c.io.ReadSecret != nil {
-		return c.io.ReadSecret(c.ctx)
+		read = func() (string, error) { return c.io.ReadSecret(c.ctx) }
 	}
-	return readLine(c.ctx, c.io.In)
+	v, err := read()
+	if errors.Is(err, io.EOF) {
+		return "", errors.New("値を読めません(入力がありません)")
+	}
+	return v, err
 }
