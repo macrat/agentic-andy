@@ -1326,3 +1326,29 @@ func TestChatWithUnsavableAttachment(t *testing.T) {
 		t.Fatalf("%+v", msgs[0])
 	}
 }
+
+// 決めている途中に読んだ承認は、読み終える前に決め終えていても、決めている途中かもしれないものとして見せる
+// (決めたことをできずに承認待ちに戻ったとき、画面が直しかけのものを捨てないように)。
+func TestApprovalReadDuringDecisionIsDeciding(t *testing.T) {
+	var d decisions
+	read := func(f func()) bool {
+		got, _ := d.during("a1", func() error { f(); return nil })
+		return got
+	}
+	if read(func() {}) {
+		t.Error("決めていないのに、決めている途中と見せました")
+	}
+	if !read(func() { d.begin("a1"); d.end("a1") }) {
+		t.Error("読む間に決め始めて決め終えたのに、決めている途中と見せませんでした")
+	}
+	d.begin("a1")
+	d.begin("a1")
+	d.end("a1")
+	if !read(func() {}) {
+		t.Error("もう一方がまだ決めている途中なのに、決め終えたと見せました")
+	}
+	d.end("a1")
+	if read(func() {}) {
+		t.Error("決め終えたのに、決めている途中と見せました")
+	}
+}

@@ -140,6 +140,8 @@ export function installMock(initial: { setupNeeded?: boolean } = {}) {
     SubmitSecret: (id: string, v: string) => { s.secretValues[id] = v; s.secretRequests[id].done = true; emit("settings"); },
     SaveArtifact: () => true,
   };
-  (window as Any).__andy = andy;
+  // Go の答えと同じく、呼ぶたびに新しいものを返す(同じものを返すと、画面が変化に気づかない)。
+  const fresh = (v: unknown): unknown => v instanceof Promise ? v.then(fresh) : structuredClone(v);
+  (window as Any).__andy = Object.fromEntries(Object.entries(andy).map(([k, f]) => [k, (...a: Any[]) => fresh(f(...a))]));
   (window as Any).__mock = s;
 }

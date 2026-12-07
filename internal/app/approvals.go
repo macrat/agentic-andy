@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 
 	"github.com/macrat/agentic-andy/internal/scenario"
 	"github.com/macrat/agentic-andy/internal/store"
@@ -67,6 +68,47 @@ type oneShotPayload struct {
 	Endpoints []string        `json:"endpoints"` // 「常に承認」で覚える相手
 }
 
+// decisions は、承認カードで決めたことをしている途中の承認。
+// できなければ承認待ちに戻るので、その間に読んだカードは決まったものとして扱わせない。
+type decisions struct {
+	mu    sync.Mutex
+	count map[string]int // 承認の ID ごとの、決めている途中の数
+	gen   uint64         // 決め始めるか決め終えるたびに増える
+}
+
+func (d *decisions) begin(id string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.count == nil {
+		d.count = map[string]int{}
+	}
+	d.count[id]++
+	d.gen++
+}
+
+func (d *decisions) end(id string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.count[id]--; d.count[id] <= 0 {
+		delete(d.count, id)
+	}
+	d.gen++
+}
+
+func (d *decisions) state(id string) (bool, uint64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.count[id] > 0, d.gen
+}
+
+// during は read の間に id を決めている途中だったかもしれないか。
+func (d *decisions) during(id string, read func() error) (bool, error) {
+	before, g1 := d.state(id)
+	err := read()
+	after, g2 := d.state(id)
+	return before || after || g1 != g2, err
+}
+
 // ApprovalView は承認カードに出すもの。
 type ApprovalView struct {
 	*store.Approval
@@ -78,17 +120,20 @@ type ApprovalView struct {
 	OneShot json.RawMessage `json:"oneShot,omitempty"`
 	// Problem は、カードに出すバージョンを読めなかったときのエラー。承認するバージョンを読めなければ承認できない。
 	Problem string `json:"problem,omitempty"`
+	// Deciding は、決めたことをしている途中かもしれないこと。できなければ承認待ちに戻る。
+	Deciding bool `json:"deciding,omitempty"`
 }
 
 func (a *App) ApprovalView(id string) (*ApprovalView, error) {
-	ap, err := a.db.Approval(id)
+	var ap *store.Approval
+	deciding, err := a.deciding.during(id, func() (err error) {
+		ap, err = a.db.Approval(id)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	if _, ok := a.deciding.Load(id); ok {
-		ap.Status = store.ApprovalPending
-	}
-	v := &ApprovalView{Approval: ap}
+	v := &ApprovalView{Approval: ap, Deciding: deciding}
 	if ap.TaskID != "" {
 		v.Task, err = a.db.Task(ap.TaskID)
 		if errors.Is(err, store.ErrNotFound) {
@@ -173,6 +218,9 @@ func (a *App) Decide(id, decision string, edited json.RawMessage) error {
 	if approved {
 		status = store.ApprovalApproved
 	}
+	a.deciding.begin(id)
+	defer a.bus.Publish(TopicChat, nil)
+	defer a.deciding.end(id) // 知らせる前に、決め終えたものとして見せる
 	ok, err := a.db.DecideApproval(id, status)
 	if err != nil {
 		return err
@@ -180,9 +228,6 @@ func (a *App) Decide(id, decision string, edited json.RawMessage) error {
 	if !ok {
 		return errors.New("この承認はすでに決まっているか、取り下げられています")
 	}
-	defer a.bus.Publish(TopicChat, nil)
-	a.deciding.Store(id, true)
-	defer a.deciding.Delete(id) // 知らせる前に、決まったものとして見せる
 	if err := a.carryOut(ap, decision, oneShot); err != nil {
 		// 決めたことをできなかったので、カードを承認待ちに戻して、もう一度押せるようにする。
 		// 対象のタスクが消えていれば、押し直してもできないので取り下げる。

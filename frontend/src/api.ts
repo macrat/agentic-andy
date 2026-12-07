@@ -45,6 +45,7 @@ export type Approval = {
   status: "pending" | "approved" | "rejected" | "superseded"; createdAt: string; task?: Task;
   // version は承認するバージョン、previous はいま動いているバージョン。
   version?: Version; previous?: Version; oneShot?: { scenario: Scenario; report: Report; purpose: string }; problem?: string;
+  deciding?: boolean;
 };
 export type SecretRef = { origin: string; name: string };
 export type SecretRequest = SecretRef & { id: string; reason: string; done: boolean };

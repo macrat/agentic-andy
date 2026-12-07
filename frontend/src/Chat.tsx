@@ -75,7 +75,9 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
   // 決まった承認はもう変わらないので、読み直さない。
   const [ap, loadError, reload] = useLive(() => api.approval(id), live ? ["chat", "tasks"] : [], [id]);
   const [error, busy, act] = useAction();
-  useEffect(() => { if (ap) setLive(ap.status === "pending"); }, [ap?.status]);
+  // open は、承認待ちか、決めたことをしている途中(できなければ承認待ちに戻る)。
+  const open = !!ap && (ap.status === "pending" || !!ap.deciding);
+  useEffect(() => { if (ap) setLive(open); }, [open]);
   const [showFlow, setShowFlow] = useState(false);
   // 直しかけのシナリオは、承認待ちの間だけ使う(決まったら、新しいバージョンを古いものから直した内容で上書きしない)。
   // 承認できずに承認待ちに戻ったら、直しかけのものをまた使う。
@@ -88,12 +90,12 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
   // decidedHere は、このカードで決め終えたこと。決めたあとに読み直した結果が届くまでも、押し直させない。
   const [decidedHere, setDecidedHere] = useState(false);
   const settling = decidedHere && ap?.status === "pending";
-  const draft = ap?.status === "pending" ? edited : undefined;
+  const draft = open ? edited : undefined;
   const [draftReport, setDraftReport] = useCheck(draft, ap?.version?.triggers);
-  // 決まったら、直しかけのものを捨てる(決めたことをしている途中は、承認待ちとして読める。できなければ承認待ちに戻る)。
-  useEffect(() => { if (ap && ap.status !== "pending") setDraft(undefined); }, [ap?.status]);
+  // 決まったら、直しかけのものを捨てる。
+  useEffect(() => { if (ap && !open) setDraft(undefined); }, [ap, open]);
   if (!ap) return <div class="card">{text}{loadError && <div class="error-text">{loadError}</div>}</div>;
-  const pending = ap.status === "pending" && !decidedHere;
+  const pending = ap.status === "pending" && !ap.deciding && !decidedHere;
   // 決めたあとは読み直す(決める途中で読んだものには、直して実行したシナリオがまだ入っていないことがある)。
   // できなかったときは承認待ちに戻っていることがあるので、読み直して押し直せるようにする(直しかけのものは残す)。
   const decide = (d: string) => act(() => api.decide(id, d, ap.kind === "oneshot" ? draft : undefined))
@@ -168,7 +170,7 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
           <span class="muted">直してほしいことは、下の欄に書いて送れます。</span>
         </div>
       ) : (
-        <div class="card-status">{settling ? "決めました" : decided[ap.status]}</div>
+        <div class="card-status">{ap.deciding ? "決めたことをしています…" : settling ? "決めました" : decided[ap.status]}</div>
       )}
       {error && <div class="error-text">{error}</div>}
     </div>

@@ -86,6 +86,25 @@ test("単発実行の承認カードでシナリオを直すと、直したも�
   expect(JSON.parse(decide[3]).steps.at(-1)).toMatchObject({ set: {} });
 });
 
+test("単発実行の承認カードは、決めたことをしている途中は押させず、できずに承認待ちに戻ったら直しかけのものを残す", async ({ page }) => {
+  await open(page);
+  const card = page.locator(".card.approval").nth(1);
+  await card.getByRole("button", { name: "シナリオのフロー" }).click();
+  await card.locator(".flow > .flow-block > .flow-add").click();
+  await expect(card.getByText("直したシナリオで承認します。")).toBeVisible();
+  const set = (status: string, deciding: boolean) => page.evaluate(([status, deciding]) => {
+    const w = window as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+    Object.assign(w.__mock.approvals.a2, { status, deciding });
+    w.__andyEmit("chat");
+  }, [status, deciding] as const);
+  await set("approved", true);
+  await expect(card.getByText("決めたことをしています…")).toBeVisible();
+  await expect(card.getByRole("button", { name: "一度だけ承認" })).toHaveCount(0);
+  await set("pending", false);
+  await expect(card.getByText("直したシナリオで承認します。")).toBeVisible();
+  await expect(card.getByRole("button", { name: "一度だけ承認" })).toBeEnabled();
+});
+
 test("単発実行の承認カードで直したシナリオにエラーがあれば、ステップの位置に示し、承認できない", async ({ page }) => {
   await open(page);
   const card = page.locator(".card.approval").nth(1);
