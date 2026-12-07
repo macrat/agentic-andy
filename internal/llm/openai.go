@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -150,11 +152,20 @@ func explainOpenAI(err error) error {
 	return err
 }
 
+// notChat は、OpenAI の一覧にある、答えを作る API で使えないモデルの名前に含まれる語(一覧にはモデルの用途がない)。
+var notChat = []string{"embedding", "tts", "whisper", "transcribe", "dall-e", "image", "moderation", "realtime", "babbage", "davinci", "sora"}
+
+func chatModel(id string) bool {
+	return !slices.ContainsFunc(notChat, func(w string) bool { return strings.Contains(id, w) })
+}
+
 func (c *openAIClient) Models(ctx context.Context) ([]string, error) {
 	var names []string
 	it := c.client.Models.ListAutoPaging(ctx)
 	for it.Next() {
-		names = append(names, it.Current().ID)
+		if id := it.Current().ID; c.compatible || chatModel(id) {
+			names = append(names, id)
+		}
 	}
 	// OpenAI 互換のサーバーには、一覧の API がないものがある。URL のまちがいと見分けるため、答えを作る API があるかを確かめる。
 	if c.compatible && notFound(it.Err()) {

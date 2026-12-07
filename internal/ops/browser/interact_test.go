@@ -29,6 +29,9 @@ const uiPage = `<!doctype html><html><head><title>ui</title><style>
 <button id="mod" onclick="log(event.shiftKey ? 'shift-click' : 'click')">修飾</button>
 <div id="menu">メニュー<ul><li><a id="item" href="#" onclick="log('item')">項目</a></li></ul></div>
 <label><input type="checkbox" id="agree" onchange="log('agree=' + this.checked)">同意する</label>
+<nav style="display: none"><a href="#" onclick="log('hidden')">ログイン</a></nav><a href="#" onclick="log('login')">ログイン</a>
+<label><input type="checkbox" style="display: none" onchange="log('news=' + this.checked)"><span>お知らせを受け取る</span></label>
+<a href="/file">CSV</a>
 <select id="pref" style="display: none" onchange="log('pref=' + this.value)"><option value="13">東京都</option><option value="27">大阪府</option></select>
 <table id="t"><tr></tr><tr><th>名前</th><th>金額</th></tr><tr><td>交通費</td><td>1,200</td></tr><tr><td>書籍代</td><td>3,000</td></tr></table>
 <p id="spinner">読み込み中</p><script>setTimeout(() => document.getElementById("spinner").remove(), 400)</script>
@@ -40,6 +43,11 @@ const uiPage = `<!doctype html><html><head><title>ui</title><style>
 func uiSite(t *testing.T) *httptest.Server {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if r.URL.Path == "/file" {
+			w.Header().Set("Content-Disposition", "attachment; filename=a.csv")
+			fmt.Fprint(w, "a,b")
+			return
+		}
 		if r.URL.Path == "/second" {
 			fmt.Fprint(w, `<!doctype html><title>second</title><p id="n">2</p>`)
 			return
@@ -69,6 +77,9 @@ func TestInteractions(t *testing.T) {
 		{"id": "item", "op": "browser.click", "args": {"selector": "text=項目"}},
 		{"id": "agree", "op": "browser.check", "args": {"selector": "#agree"}},
 		{"id": "again", "op": "browser.check", "args": {"selector": "#agree"}},
+		{"id": "login", "op": "browser.click", "args": {"selector": "text=ログイン"}},
+		{"id": "news", "op": "browser.check", "args": {"selector": "text=お知らせを受け取る"}},
+		{"id": "csv", "op": "browser.click", "args": {"selector": "text=CSV"}},
 		{"id": "pref", "op": "browser.select", "args": {"selector": "#pref", "label": "大阪府"}},
 		{"id": "table", "op": "browser.table", "args": {"selector": "#t"}, "as": "rows"},
 		{"id": "cell", "op": "browser.texts", "args": {"selector": "xpath=//table//tr[4]/td"}, "as": "third"},
@@ -92,7 +103,7 @@ func TestInteractions(t *testing.T) {
 		t.Fatalf("%+v %+v", out, j.Events)
 	}
 	got := out.Output.(map[string]any)
-	wantLog := "memo=a;memo=;memo=b;next;C+S+K;F5;dbl;ctx;shift-click;item;agree=true;pref=27;no;yes;name=アリス;submit;"
+	wantLog := "memo=a;memo=;memo=b;next;C+S+K;F5;dbl;ctx;shift-click;item;agree=true;login;news=true;pref=27;no;yes;name=アリス;submit;"
 	if got["log"] != wantLog {
 		t.Errorf("起きたこと:\n got %v\nwant %v", got["log"], wantLog)
 	}

@@ -294,8 +294,8 @@ var check = &engine.Op{
 		if err := s.run(ctx, chromedp.WaitVisible(sel.one())); err != nil {
 			return nil, err
 		}
-		// ラベルを指したときは、そのラベルの入力欄を使う。
-		box := chromedp.JSPath(fmt.Sprintf("(e => e && e.tagName === 'LABEL' ? e.control : e)(%s)", sel.one()))
+		// ラベル(かその中の文字)を指したときは、そのラベルの入力欄を使う。
+		box := chromedp.JSPath(fmt.Sprintf("(e => !e || 'checked' in e ? e : (e.closest('label')?.control ?? e))(%s)", sel.one()))
 		state, err := runValue(ctx, s, chromedp.Evaluate[any](fmt.Sprintf("(%s)?.checked", box)))
 		if err != nil {
 			return nil, err

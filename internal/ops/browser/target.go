@@ -47,7 +47,7 @@ func selector(args map[string]any) (target, error) {
 
 // findJS は、要素の指し方に当てはまる要素を、文書の順に配列で返す関数。ページの中の iframe の中も探す。
 // text= は、表示されている文字が同じ要素(なければ文字を含む要素)のうち、いちばん内側のもの。
-// ボタンの input は value を文字とみなす。
+// 見えているものがあれば、見えているものだけにする。ボタンの input は value を文字とみなす。
 const findJS = `((kind, q) => {
 	// ページと、その中の iframe(同じオリジンのもの)の文書。
 	const docs = [];
@@ -62,13 +62,18 @@ const findJS = `((kind, q) => {
 		const norm = s => (s || "").replace(/\s+/g, " ").trim();
 		const want = norm(q);
 		const label = e => e.tagName === "INPUT" && ["button", "submit", "reset"].includes(e.type) ? e.value : e.innerText;
-		const all = Array.from(d.body ? d.body.querySelectorAll("*") : []);
+		// innerText は重いので、空白を除いた textContent に含まれる要素だけを調べる。
+		const bare = want.replace(/ /g, "");
+		const all = Array.from(d.body ? d.body.querySelectorAll("*") : [])
+			.filter(e => e.tagName === "INPUT" || (e.textContent || "").replace(/\s+/g, "").includes(bare));
 		const hit = f => {
 			const xs = all.filter(e => f(norm(label(e))));
 			return xs.filter(e => !xs.some(x => x !== e && e.contains(x)));
 		};
 		const exact = hit(s => s === want);
-		return exact.length ? exact : hit(s => s.includes(want));
+		const xs = exact.length ? exact : hit(s => s.includes(want));
+		const shown = xs.filter(e => !e.checkVisibility || e.checkVisibility());
+		return shown.length ? shown : xs;
 	};
 	return docs.flatMap(find);
 })`

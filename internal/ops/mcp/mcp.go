@@ -151,7 +151,12 @@ var call = &engine.Op{
 			return nil, err
 		}
 		if raw, ok := args["schema"].(map[string]any); ok {
-			return conform(v, raw)
+			out, err := conform(v, raw)
+			if err != nil {
+				// 送ったあとなので再開ではやり直さない。受け取った結果を記録に残し、直すときに使えるようにする。
+				c.Log("schema に合わなかったツールの結果", v)
+			}
+			return out, err
 		}
 		return v, nil
 	},
