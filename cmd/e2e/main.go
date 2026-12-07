@@ -102,17 +102,21 @@ func run(dataDir string, setup bool) error {
 	}
 	var mu sync.Mutex
 	var recorded []error
-	closed, _, err := gui.Run(a, gui.Exit{
+	closed, closeFailed, err := gui.Run(a, gui.Exit{
 		Close: a.Close,
-		Record: func(err error) {
+		Record: func(err error) error {
 			mu.Lock()
 			defer mu.Unlock()
 			recorded = append(recorded, err)
+			return nil
 		},
 		Pending: func(error) func() { return func() {} },
 	}, lg)
 	if !closed {
 		err = errors.Join(err, errors.New("データフォルダを閉じ終わりません"))
+	}
+	if closeFailed {
+		err = errors.Join(err, errors.New("データフォルダを正しく閉じられません"))
 	}
 	mu.Lock()
 	defer mu.Unlock()

@@ -168,7 +168,10 @@ func TestExitErrorsThatCannotBeMoved(t *testing.T) {
 
 // 閉じ終わらないうちに終わったときに仮に残したものは、次の起動で知らせる。閉じ終えて消したものは知らせない。
 func TestPendingExitErrors(t *testing.T) {
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "Andy [work]") // パターンの文字を含むフォルダでも見つける
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	inst, err := Open(dir, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)

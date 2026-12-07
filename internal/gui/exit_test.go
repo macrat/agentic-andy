@@ -21,10 +21,11 @@ func (l *exitLog) exit(release <-chan struct{}, result error) Exit {
 			<-release
 			return result
 		},
-		Record: func(err error) {
+		Record: func(err error) error {
 			l.mu.Lock()
 			defer l.mu.Unlock()
 			l.records = append(l.records, err.Error())
+			return nil
 		},
 		Pending: func(error) func() {
 			l.mu.Lock()
@@ -115,5 +116,24 @@ func TestCloserPendingUntilClosed(t *testing.T) {
 		if cleared != 1 || (result == nil) != (len(r) == 0) {
 			t.Fatalf("%v: %q cleared=%d", result, r, cleared)
 		}
+	}
+}
+
+// 結果のエラーを残せなければ、仮の記録を消さない。
+func TestCloserKeepsPendingWhenRecordFails(t *testing.T) {
+	var cleared bool
+	release := make(chan struct{})
+	c := newCloser(Exit{
+		Close:   func() error { <-release; return errors.New("disk full") },
+		Record:  func(error) error { return errors.New("read-only") },
+		Pending: func(error) func() { return func() { cleared = true } },
+	}, slog.New(slog.DiscardHandler))
+	c.end(10 * time.Millisecond)
+	close(release)
+	if !c.wait(time.Second) {
+		t.Fatal("閉じ終わりません")
+	}
+	if cleared {
+		t.Fatal("結果を残せないのに仮の記録を消しました")
 	}
 }

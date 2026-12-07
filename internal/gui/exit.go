@@ -10,15 +10,16 @@ import (
 
 // Exit は、終わるときにデータフォルダを閉じるためのもの。
 type Exit struct {
-	Close  func() error // データフォルダを閉じる(1 度だけ呼ぶ)
-	Record func(error)  // 次の起動で知らせるよう、エラーを残す
+	Close  func() error      // データフォルダを閉じる(1 度だけ呼ぶ)
+	Record func(error) error // 次の起動で知らせるよう、エラーを残す
 	// Pending は、閉じ終わらないうちにプロセスが終わるかもしれないことを残す。返す関数で、残したものを消す。
 	Pending func(error) (clear func())
 }
 
 // closer は、データフォルダを 1 度だけ閉じ、その結果のエラーを 1 度だけ届ける。届け方は 2 つ。
-// 利用者がその場で見られる(「終了」で閉じた)ならダイアログで見せる(claim)。終わりかけで見せられないなら残す(settle)。
-// 閉じ終わらないうちに終わりかけたら仮の記録を残し、閉じ終えたら消して本当の結果を届ける。
+// 利用者がその場で見られる(「終了」で閉じた)なら、result で受け取ってダイアログで見せ、見たら ack を呼ぶ。
+// 終わりかけで見せられないなら end が残す。閉じ終わらないうちに終わりかけたら仮の記録を残し、閉じ終えたら
+// 結果を残してから仮の記録を消す(結果を残せなければ、仮の記録を残したままにする)。
 type closer struct {
 	exit Exit
 	lg   *slog.Logger
@@ -47,10 +48,11 @@ func (c *closer) start() {
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			c.err = err
+			kept := true
 			if c.ending {
-				c.deliver()
+				kept = c.deliver()
 			}
-			if c.clear != nil {
+			if c.clear != nil && kept {
 				c.clear()
 				c.clear = nil
 			}
@@ -116,14 +118,18 @@ func (c *closer) end(d time.Duration) bool {
 	return c.wait(d)
 }
 
-// deliver は結果のエラーを残す(mu を持って呼ぶ)。
-func (c *closer) deliver() {
+// deliver は結果のエラーを残し(mu を持って呼ぶ)、届けたか(届けるものがなかったか)を返す。
+func (c *closer) deliver() bool {
 	if c.handled || c.err == nil {
-		return
+		return true
+	}
+	c.lg.Error("データフォルダを正しく閉じられません", "err", c.err)
+	if err := c.exit.Record(fmt.Errorf("データフォルダを正しく閉じられません: %w", c.err)); err != nil {
+		c.lg.Error("終了のときのエラーを残せません", "err", err)
+		return false
 	}
 	c.handled = true
-	c.lg.Error("データフォルダを正しく閉じられません", "err", c.err)
-	c.exit.Record(fmt.Errorf("データフォルダを正しく閉じられません: %w", c.err))
+	return true
 }
 
 // quitTimeout は、OS から終了を求められたときに、応える前にデータフォルダを閉じ終えるのを待つ長さ。

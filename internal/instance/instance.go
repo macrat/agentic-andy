@@ -143,9 +143,11 @@ func (i *Instance) AlertExitErrors() { i.alertsOnce.Do(i.alertExitErrors) }
 func (i *Instance) alertExitErrors() {
 	shown, records := filepath.Join(i.Dir, exitErrorShownFile), filepath.Join(i.Dir, exitErrorFile)
 	// 前回までに、閉じ終わらないうちに終わったなら、仮に残したものも知らせる。
-	pendings, perr := filepath.Glob(filepath.Join(i.Dir, exitPendingPattern))
-	for _, p := range pendings {
-		perr = errors.Join(perr, appendFile(p, records))
+	entries, perr := os.ReadDir(i.Dir)
+	for _, e := range entries {
+		if ok, _ := filepath.Match(exitPendingPattern, e.Name()); ok {
+			perr = errors.Join(perr, appendFile(filepath.Join(i.Dir, e.Name()), records))
+		}
 	}
 	b, moved, err := takeExitErrors(records, shown)
 	err = errors.Join(perr, err)

@@ -48,10 +48,12 @@ func main() {
 	}
 	inst.AlertExitErrors()
 	// 次に起動したときに知らせるよう、エラーを残す。
-	record := func(err error) {
-		if rerr := inst.RecordExitError(err); rerr != nil {
+	record := func(err error) error {
+		rerr := inst.RecordExitError(err)
+		if rerr != nil {
 			fmt.Fprintln(os.Stderr, "andy: 終了のときのエラーを残せません:", rerr)
 		}
+		return rerr
 	}
 	pending := func(err error) func() {
 		clear, rerr := inst.RecordPendingExitError(err)

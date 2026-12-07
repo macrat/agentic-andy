@@ -197,7 +197,7 @@ func Run(a *app.App, exit Exit, lg *slog.Logger) (closed, closeFailed bool, err 
 	started := make(chan struct{})
 	start := sync.OnceFunc(func() { close(started) })
 	wa.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) { start() })
-	stop := quitOnSignals(wa, started)
+	stop := quitOnSignals(wa, started, func() { c.end(0) })
 	err = wa.Run()
 	stop()
 	// 画面が閉じずに終わったときも閉じる。閉じ終わらなければ、仮の記録を残して呼んだ側に任せる。
