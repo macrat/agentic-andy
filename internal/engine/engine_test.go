@@ -535,6 +535,10 @@ func TestUncertainSendIsNotRepeated(t *testing.T) {
 	if n, _ := j.CountSince("s", time.Time{}); n != 1 {
 		t.Fatalf("上限の回数に数えていません: %d", n)
 	}
+	// 数えたことを残すので、もう一度再開しても数え直さない。
+	if st := j.Restore(t); st.Pending != "" {
+		t.Fatalf("数えた送信の途中を残しています: %q", st.Pending)
+	}
 }
 
 // 送ってから失敗したステップは、再開しても上限の回数に二度数えない。
@@ -598,6 +602,9 @@ func TestUncountedSendIsCountedOnResume(t *testing.T) {
 		if e.Kind == engine.EventUncertain {
 			t.Fatalf("送り終えたステップを、送ったか分からないとしました: %+v", e)
 		}
+	}
+	if st := j.Restore(t); st.Uncounted != "" {
+		t.Fatalf("数えたステップを残しています: %q", st.Uncounted)
 	}
 }
 
