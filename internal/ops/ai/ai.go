@@ -14,6 +14,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/macrat/agentic-andy/internal/agent"
@@ -56,8 +57,9 @@ func newClient(svc engine.Services, conn string, hc *http.Client) (llm.Client, e
 	return llm.New(c.Provider, c.BaseURL, c.APIKey, hc)
 }
 
-// onDelivered は、要求を書き終えるたびに delivered を呼ぶ HTTP クライアント。書き終えたなら、返事が来なくても
-// (時間切れや中止でも)相手にデータが届いているかもしれない。
+// onDelivered は、要求を書き終えたか返事が来た要求ごとに delivered を呼ぶ HTTP クライアント。書き終えたなら、
+// 返事が来なくても(時間切れや中止でも)相手にデータが届いているかもしれない。delivered は要求を終えるときに呼ぶ
+// (書き終えた知らせは別の goroutine から遅れて来ることがあり、ステップを終えたあとに記録しないため)。
 func onDelivered(base *http.Client, delivered func()) *http.Client {
 	hc := *base
 	rt := hc.Transport
@@ -65,12 +67,17 @@ func onDelivered(base *http.Client, delivered func()) *http.Client {
 		rt = http.DefaultTransport
 	}
 	hc.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var wrote atomic.Bool
 		trace := &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
 			if info.Err == nil {
-				delivered()
+				wrote.Store(true)
 			}
 		}}
-		return rt.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+		res, err := rt.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+		if err == nil || wrote.Load() {
+			delivered()
+		}
+		return res, err
 	})
 	return &hc
 }
@@ -132,8 +139,7 @@ var chat = &engine.Op{
 			return out
 		},
 	},
-	Sends: true,
-	Run:   runChat,
+	Run: runChat, // 送るのはツールのシナリオだけ(engine.Op.Sends)
 }
 
 func runChat(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
@@ -325,7 +331,6 @@ var jev = &engine.Op{
 			return out
 		},
 	},
-	Sends: true,
 	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
 		return runJev(ctx, c, args)
 	},

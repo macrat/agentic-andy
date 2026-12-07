@@ -310,6 +310,8 @@ func TestInferTypes(t *testing.T) {
 		`[[1, [2]], ["a"]] | flatten`:               `(number | string)[]`,
 		`$xs | flatten`:                             `{n: number, name: string}[]`,
 		`$s as $k | {$k: 1}`:                        `{[string]: number}`,
+		`1 as $k | {$k: 1}`:                         `never`,
+		`{(1): 2}`:                                  `never`,
 		`$s | capture("(?<y>a)(?<z>b)?")`:           `{y: null | string, z: null | string}`,
 		`$s | [scan("a")]`:                          `string[]`,
 		`[$s, 1, null] | .[] | values`:              `number | string`,

@@ -771,14 +771,15 @@ func TestWaitingRunThatCannotContinueFails(t *testing.T) {
 	}
 }
 
-// andy.db に書けない・読めないときは、チャットに出せないので、andy.db を通さずに知らせる。
-// 同じ知らせは、利用者が閉じるまで重ねない。
 // setTempDir は os.TempDir が返すフォルダを変える(Windows は TMP、ほかは TMPDIR を読む)。
 func setTempDir(t *testing.T, dir string) {
 	for _, k := range []string{"TMPDIR", "TMP", "TEMP"} {
 		t.Setenv(k, dir)
 	}
 }
+
+// andy.db に書けない・読めないときは、チャットに出せないので、andy.db を通さずに知らせる。
+// 同じ知らせは、利用者が閉じるまで重ねない。
 
 func TestAlertWhenAndyDBFails(t *testing.T) {
 	a, _ := openApp(t)

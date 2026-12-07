@@ -251,6 +251,8 @@ type Machine struct {
 
 	logMu  sync.Mutex
 	logErr *StepError // 記録を残せなかった最初のエラー
+
+	pendingMu sync.Mutex // State.Pending を、LLM のツールのシナリオから変えるときに使う
 }
 
 type loc struct {
@@ -351,9 +353,9 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 		atPending := len(fr.Cursors) > 0 && fr.Cursors[len(fr.Cursors)-1].Next == p
 		if atPending {
 			if as := m.index[p].step.As; as != "" {
-				return Outcome{Status: Failed, Step: p, Error: fmt.Sprintf(
+				return m.fail(p, fmt.Sprintf(
 					"ステップ %s は送ったあとで止まったため、結果 %s がありません。二重に送らないようやり直さず、結果がないまま先へも進みません。"+
-						"送った先で結果を確かめ、シナリオを直してから再開してください(結果を使わないなら as を外します)", p, as)}
+						"送った先で結果を確かめ、シナリオを直してから再開してください(結果を使わないなら as を外します)", p, as))
 			}
 		}
 		m.log(Event{Step: p, Kind: EventUncertain, Message: "送ったあとで止まったため、二重に送らないよう、送信済みとみなして次のステップから続けます"})
@@ -401,12 +403,7 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 				step = se.Step
 				err = se.Err
 			}
-			msg := err.Error()
-			m.log(Event{Step: step, Kind: EventError, Message: msg})
-			if lerr := m.takeLogErr(); lerr != nil {
-				msg += "(" + lerr.Err.Error() + ")"
-			}
-			return Outcome{Status: Failed, Step: step, Error: msg}
+			return m.fail(step, err.Error())
 		}
 		if done {
 			if err := m.Journal.Save(m.State); err != nil {
@@ -415,6 +412,15 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 			return Outcome{Status: Succeeded, Output: out}
 		}
 	}
+}
+
+// fail はステップの失敗を記録して、失敗の結果を返す。
+func (m *Machine) fail(step, msg string) Outcome {
+	m.log(Event{Step: step, Kind: EventError, Message: msg})
+	if lerr := m.takeLogErr(); lerr != nil {
+		msg += "(" + lerr.Err.Error() + ")"
+	}
+	return Outcome{Status: Failed, Step: step, Error: msg}
 }
 
 func (m *Machine) top() *Frame { return m.State.Frames[len(m.State.Frames)-1] }
@@ -714,7 +720,7 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 		if x.sent {
 			// 送ってから失敗したものも、上限の回数に数える。
 			m.log(Event{Step: s.ID, Kind: EventOp, Message: s.Op})
-		} else if op.Sends && ctx.Err() == nil {
+		} else if (op.Sends || x.pending) && ctx.Err() == nil {
 			// 何も送らずに失敗したので、再開したらこのステップをやり直す。
 			if serr := m.Journal.Save(m.State); serr != nil {
 				return nil, errors.Join(err, fmt.Errorf("実行の状態を保存できません: %w", serr))

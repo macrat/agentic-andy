@@ -16,6 +16,8 @@ import (
 type Op struct {
 	*scenario.OpSpec
 	// Sends は外へ送る操作か。送信の途中で止まったときは、再開しても二重に送らない。
+	// LLM のツールのシナリオを通してだけ送る操作(ai.chat)は false にする。そのシナリオで送り始めたときに、
+	// 呼んだステップを送信の途中にする(問い合わせだけなら、止まっても再開でやり直せる)。
 	Sends bool
 	Run   func(ctx context.Context, c *Call, args map[string]any) (any, error)
 }
@@ -143,6 +145,7 @@ type Call struct {
 	Scenario *scenario.Scenario
 	machine  *Machine
 	sent     bool
+	pending  bool // ツールのシナリオが送り始めたので、このステップを送信の途中として保存した
 
 	sharedMu sync.Mutex
 	shared   map[string]bool
@@ -176,6 +179,20 @@ func (c *Call) Shared(dest, what string) {
 	}
 }
 
+// markPending は、このステップを送信の途中として保存する(ツールのシナリオが送り始めるとき)。
+// LLM のツールのシナリオから呼ばれるので、呼び出しが重なってもよい。
+func (c *Call) markPending() error {
+	m := c.machine
+	m.pendingMu.Lock()
+	defer m.pendingMu.Unlock()
+	c.pending = true
+	if m.State.Pending == c.Step {
+		return nil
+	}
+	m.State.Pending = c.Step
+	return m.Journal.Save(m.State)
+}
+
 // Log はステップの記録を残す。
 func (c *Call) Log(msg string, data any) {
 	c.machine.log(Event{Step: c.Step, Kind: EventLog, Message: msg, Data: data})
@@ -188,7 +205,7 @@ func (c *Call) Ops() Catalog { return c.machine.Ops }
 // 記録はこのステップの記録として残す。状態は保存しないので、待つステップはこの呼び出しの中で待ってから続ける。
 func (c *Call) RunScenario(ctx context.Context, s *scenario.Scenario, ops Catalog) Outcome {
 	sub := &Machine{Scenario: s, Ops: ops, State: NewState(s, nil), Env: c.Env, parent: c,
-		Journal: &subJournal{parent: c.machine.Journal, prefix: c.Step + ">"}}
+		Journal: &subJournal{call: c, prefix: c.Step + ">"}}
 	for {
 		out := sub.Run(ctx)
 		if out.Status != Waiting {
@@ -204,20 +221,27 @@ func (c *Call) RunScenario(ctx context.Context, s *scenario.Scenario, ops Catalo
 	}
 }
 
+// subJournal は、LLM のツールのシナリオの記録を、呼んだステップの記録として残す。状態は保存しないが、
+// ツールのシナリオが送り始めたら、呼んだステップを送信の途中として保存する(再開で二重に送らないため)。
 type subJournal struct {
-	parent Journal
+	call   *Call
 	prefix string
 }
 
-func (j *subJournal) Save(*State) error { return nil }
+func (j *subJournal) Save(st *State) error {
+	if st.Pending == "" {
+		return nil
+	}
+	return j.call.markPending()
+}
 
 func (j *subJournal) Log(e Event) error {
 	e.Step = j.prefix + e.Step
-	return j.parent.Log(e)
+	return j.call.machine.Journal.Log(e)
 }
 
 func (j *subJournal) CountSince(step string, since time.Time) (int, error) {
-	return j.parent.CountSince(j.prefix+step, since)
+	return j.call.machine.Journal.CountSince(j.prefix+step, since)
 }
 
 // ArgString は引数を文字列として読む。

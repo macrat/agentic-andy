@@ -21,6 +21,7 @@ export function Settings() {
   const save = () => {
     setSaving(true);
     setMsg(undefined);
+    setError(undefined);
     api.saveSettings(draft, keys).then(() => { setKeys({}); setDraft(undefined); setError(undefined); setMsg("保存しました"); reload(); }, (e) => setError(errorText(e)))
       .finally(() => setSaving(false));
   };

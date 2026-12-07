@@ -431,6 +431,59 @@ func TestFailedSendIsRetriedOnlyIfNothingWasSent(t *testing.T) {
 	}
 }
 
+// LLM のように、ツールのシナリオを通してだけ送る操作は、問い合わせの途中で止まっても再開でやり直す。
+// ツールのシナリオが送り始めたら、そのステップを送信の途中として保存し、再開で二重に送らない。
+func TestToolScenarioSendMarksTheCallerPending(t *testing.T) {
+	var j *testutil.Journal
+	seen := ""
+	send := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.send"}, Sends: true,
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+			seen = j.Restore(t).Pending
+			c.Sent("https://example.com", "送信")
+			return "ok", nil
+		}}
+	sub := parse(t, `{"steps": [{"id": "x", "op": "test.send"}]}`)
+	asks := 0
+	useTool := true
+	cancel := func() {}
+	ask := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.ask"},
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+			asks++
+			if asks == 1 && !useTool {
+				cancel() // 問い合わせの途中でアプリを終えた
+				return nil, ctx.Err()
+			}
+			if useTool {
+				if out := c.RunScenario(ctx, sub, catalog(send)); out.Status != engine.Succeeded {
+					return nil, errors.New(out.Error)
+				}
+			}
+			return "answer", nil
+		}}
+	s := parse(t, `{"steps": [{"id": "ask", "op": "test.ask", "as": "a"}], "output": "$a"}`)
+
+	m, jj := newMachine(t, s, catalog(ask))
+	j = jj
+	if out := m.Run(context.Background()); out.Status != engine.Succeeded || seen != "ask" {
+		t.Fatalf("ツールのシナリオが送る前に、呼んだステップを送信の途中として保存していません: %q %+v", seen, out)
+	}
+
+	asks, useTool = 0, false
+	ctx, stop := context.WithCancel(context.Background())
+	cancel = stop
+	m, j = newMachine(t, s, catalog(ask))
+	if out := m.Run(ctx); out.Status != engine.Canceled {
+		t.Fatalf("%+v", out)
+	}
+	if p := j.Restore(t).Pending; p != "" {
+		t.Fatalf("何も送っていないのに送信の途中になっています: %q", p)
+	}
+	m2 := &engine.Machine{Scenario: s, Ops: catalog(ask), State: j.Restore(t), Journal: j, Env: m.Env}
+	if out := m2.Run(context.Background()); out.Status != engine.Succeeded || out.Output != "answer" || asks != 2 {
+		t.Fatalf("問い合わせをやり直していません: asks=%d %+v", asks, out)
+	}
+}
+
 // brokenLog は、記録(Log)だけが書けない Journal。
 type brokenLog struct{ *testutil.Journal }
 

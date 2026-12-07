@@ -601,7 +601,7 @@ func freeName(c *engine.Call, name string) (string, error) {
 func splitExt(name string) (base, ext string) {
 	ext = path.Ext(name)
 	base = strings.TrimSuffix(name, ext)
-	if inner := path.Ext(base); strings.EqualFold(inner, ".tar") && base != inner {
+	if inner := path.Ext(base); strings.EqualFold(inner, ".tar") && path.Base(base) != inner {
 		base, ext = strings.TrimSuffix(base, inner), inner+ext
 	}
 	if base == "" || strings.HasSuffix(base, "/") {

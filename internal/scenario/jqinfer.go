@@ -411,6 +411,9 @@ func fixpoint(start *Type, f func(*Type) *Type) *Type {
 	return TUnknown
 }
 
+// canBeKey は、その型の値がオブジェクトのキーになりうるか(キーは文字列だけ)。
+func canBeKey(t *Type) bool { return t.Unknown || t.Kinds&KString != 0 }
+
 func (in *inferer) object(o *gojq.Object, input *Type) *Type {
 	fields := map[string]*Type{}
 	var rest *Type
@@ -424,10 +427,14 @@ func (in *inferer) object(o *gojq.Object, input *Type) *Type {
 			in.str(kv.KeyString, input)
 			known = false
 		case kv.KeyQuery != nil:
-			in.query(kv.KeyQuery, input)
+			if !canBeKey(in.query(kv.KeyQuery, input)) {
+				return never
+			}
 			known = false
 		case kv.Val != nil && strings.HasPrefix(kv.Key, "$"): // {$k: v} のキーは変数 $k の値
-			in.fn(&gojq.Func{Name: kv.Key}, input)
+			if !canBeKey(in.fn(&gojq.Func{Name: kv.Key}, input)) {
+				return never
+			}
 			known = false
 		}
 		var vt *Type

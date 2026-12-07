@@ -79,9 +79,11 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) (closeShown bool, e
 	wa.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) { show() })
 
 	var syncPaused func()
+	var showPaused func(bool)
 	setPaused := func(on bool) {
 		if quitting.Load() {
-			return // データフォルダを閉じている
+			showPaused(!on) // データフォルダを閉じているので切り替えない。押して変わったチェックを戻す
+			return
 		}
 		if err := a.SetPaused(on); err != nil {
 			lg.Error("一時停止を切り替えられません", "err", err)
@@ -126,14 +128,17 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) (closeShown bool, e
 	st.SetMenu(trayMenu)
 	st.OnClick(show)
 
+	showPaused = func(p bool) {
+		trayPause.SetChecked(p)
+		menuPause.SetChecked(p)
+	}
 	syncPaused = func() {
 		p, err := a.Paused()
 		if err != nil {
 			lg.Error("一時停止しているかを読めません", "err", err)
 			p = true // スケジュールも止まっている
 		}
-		trayPause.SetChecked(p)
-		menuPause.SetChecked(p)
+		showPaused(p)
 	}
 	syncPaused()
 	unsub := a.Subscribe(func(topic string, data any) {
