@@ -139,7 +139,7 @@ func (a *App) tools(r role) []*agent.Tool {
 				"結果は終わったら [お知らせ] で届く(調査では、承認の要らないものだけを実行し、終わるまで待って結果を返す)。",
 			func(ctx context.Context, in oneShotArgs) (string, error) {
 				if investigating {
-					return a.tryOneShot(ctx, in.Scenario)
+					return a.tryOneShot(ctx, in.Scenario, in.Purpose)
 				}
 				return a.requestOneShot(in.Scenario, in.Purpose)
 			})),
@@ -204,7 +204,7 @@ func (a *App) requestOneShot(raw json.RawMessage, purpose string) (string, error
 }
 
 // tryOneShot は、調査セッションが確かめるための単発実行。承認の要るものは断り、終わるまで待って結果を返す。
-func (a *App) tryOneShot(ctx context.Context, raw json.RawMessage) (string, error) {
+func (a *App) tryOneShot(ctx context.Context, raw json.RawMessage, purpose string) (string, error) {
 	_, _, need, err := a.oneShotNeeds(raw)
 	if err != nil {
 		return "", err
@@ -212,7 +212,7 @@ func (a *App) tryOneShot(ctx context.Context, raw json.RawMessage) (string, erro
 	if len(need) > 0 {
 		return "", fmt.Errorf("%w(承認が要る相手: %s)", errRefused, strings.Join(need, ", "))
 	}
-	run, err := a.RunScenario(ctx, raw)
+	run, err := a.runAndWait(ctx, raw, RunTrigger{Type: TriggerProbe, Purpose: purpose})
 	if err != nil {
 		return "", err
 	}

@@ -42,10 +42,11 @@ type App struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	mu       sync.Mutex
-	active   map[string]*activeRun
-	resuming sync.Mutex
-	alerts   []string
+	mu     sync.Mutex
+	active map[string]*activeRun
+	// lifecycle は、実行を始める・終える・中止する・アプリを閉じるのを一つずつにする。
+	lifecycle sync.Mutex
+	alerts    []string
 
 	coord *coordinator
 }
@@ -104,7 +105,9 @@ func (a *App) goBackground(fn func(context.Context)) {
 
 // Close はバックグラウンドの処理を止めて、データフォルダを閉じる。実行中のものは止まった位置から次回再開する。
 func (a *App) Close() error {
+	a.lifecycle.Lock()
 	a.cancel()
+	a.lifecycle.Unlock()
 	a.mu.Lock()
 	for _, r := range a.active {
 		r.stop()

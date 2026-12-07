@@ -63,6 +63,7 @@ type RunTrigger struct {
 const (
 	TriggerManual  = "manual"  // 利用者かコーディネーターが実行した
 	TriggerOneShot = "oneshot" // コーディネーターが頼んだ単発実行
+	TriggerProbe   = "probe"   // 調査セッションが確かめるための単発実行。待つ人がいるあいだだけ動く
 )
 
 // triggerVars は、andy.db に保存した実行のきっかけ(RunTrigger の JSON)を、シナリオの変数にする。
@@ -148,6 +149,15 @@ func (a *App) RunScenario(ctx context.Context, raw json.RawMessage) (*store.Run,
 	if _, rep := a.Check(raw, nil); !rep.OK() {
 		return nil, &ProblemsError{rep}
 	}
+	return a.runAndWait(ctx, raw, RunTrigger{Type: TriggerManual})
+}
+
+// errProbeWaits は、調査の単発実行が待機したこと。待つ人の手を長く止めないので、中止する。
+var errProbeWaits = errors.New("待機するシナリオは、調査では実行できません(中止しました)")
+
+// runAndWait はシナリオを 1 回実行し、終わるまで待つ。ctx が終わったら中止する。
+// 調査の単発実行(TriggerProbe)は、待機したら中止して errProbeWaits を返す。
+func (a *App) runAndWait(ctx context.Context, raw json.RawMessage, trigger RunTrigger) (*store.Run, error) {
 	changed := make(chan struct{}, 1)
 	var id atomic.Value
 	unsub := a.bus.Subscribe(func(topic string, data any) {
@@ -159,11 +169,17 @@ func (a *App) RunScenario(ctx context.Context, raw json.RawMessage) (*store.Run,
 		}
 	})
 	defer unsub()
-	run, err := a.startRun(&store.Run{Scenario: raw}, RunTrigger{Type: TriggerManual}, "")
+	run, err := a.startRun(&store.Run{Scenario: raw}, trigger, "")
 	if err != nil {
 		return nil, err
 	}
 	id.Store(run.ID)
+	cancel := func(r *store.Run, cause error) (*store.Run, error) {
+		if err := a.Cancel(run.ID); err != nil && !errors.Is(err, errRunEnded) {
+			return r, errors.Join(cause, fmt.Errorf("実行 %s を中止できません: %w", run.ID, err))
+		}
+		return r, cause
+	}
 	for {
 		r, err := a.db.Run(run.ID)
 		if err != nil {
@@ -172,12 +188,12 @@ func (a *App) RunScenario(ctx context.Context, raw json.RawMessage) (*store.Run,
 		if r.EndedAt != nil && a.activeFor(run.ID, false) == nil {
 			return r, nil
 		}
+		if trigger.Type == TriggerProbe && r.Status == store.RunWaiting {
+			return cancel(r, errProbeWaits)
+		}
 		select {
 		case <-ctx.Done():
-			if err := a.Cancel(run.ID); err != nil && !errors.Is(err, errRunEnded) {
-				return r, errors.Join(ctx.Err(), fmt.Errorf("実行 %s を中止できません: %w", run.ID, err))
-			}
-			return r, ctx.Err()
+			return cancel(r, ctx.Err())
 		case <-changed:
 		}
 	}
@@ -221,11 +237,18 @@ func (a *App) launch(run *store.Run, s *scenario.Scenario, state *engine.State, 
 }
 
 func (a *App) finish(ar *activeRun, run *store.Run, out engine.Outcome) {
+	a.lifecycle.Lock()
+	a.settle(ar, run, out)
+}
+
+// settle は実行の結果を保存し、lifecycle を放してから後のこと(片付け・待機・調査)をする。lifecycle を持って呼ぶ。
+func (a *App) settle(ar *activeRun, run *store.Run, out engine.Outcome) {
 	ar.mu.Lock()
 	ar.cancel = nil
 	ar.mu.Unlock()
 	defer a.bus.Publish(TopicRuns, run.ID)
 	if out.Status == engine.Canceled && a.ctx.Err() != nil {
+		a.lifecycle.Unlock()
 		// アプリを閉じただけなので、次に起動したときに止まった位置から続ける。
 		a.release(run.ID, false)
 		return
@@ -238,7 +261,9 @@ func (a *App) finish(ar *activeRun, run *store.Run, out engine.Outcome) {
 		w := out.WaitUntil
 		run.WaitUntil = &w
 	}
-	if err := a.db.UpdateRun(run); err != nil {
+	err := a.db.UpdateRun(run)
+	a.lifecycle.Unlock()
+	if err != nil {
 		a.Alert(fmt.Sprintf("タスク「%s」の実行 %s の結果を保存できません", a.taskTitle(run.TaskID), run.ID), err)
 	}
 	switch {
@@ -312,11 +337,14 @@ func (a *App) stillStopped(runID string) bool {
 
 // failToContinue は、続けられなくなった実行を失敗として終え、失敗と同じく調べて知らせる。
 func (a *App) failToContinue(runID, msg string) {
+	a.lifecycle.Lock()
 	if !a.stillStopped(runID) {
+		a.lifecycle.Unlock()
 		return
 	}
 	run, err := a.db.Run(runID)
 	if err != nil {
+		a.lifecycle.Unlock()
 		a.Alert(fmt.Sprintf("実行 %s を失敗として終えられません(%s)", runID, msg), err)
 		return
 	}
@@ -327,13 +355,13 @@ func (a *App) failToContinue(runID, msg string) {
 			step = st.Position()
 		}
 	}
-	a.finish(a.activeFor(runID, true), run, engine.Outcome{Status: engine.Failed, Step: step, Error: msg})
+	a.settle(a.activeFor(runID, true), run, engine.Outcome{Status: engine.Failed, Step: step, Error: msg})
 }
 
 // Resume は止まった実行を、止まった位置から続ける。タスクの実行は、いま有効なバージョンのシナリオで続ける。
 func (a *App) Resume(runID string) error {
-	a.resuming.Lock() // 同じ実行を二つ同時に始めない(launch で動いている印が付くまで)
-	defer a.resuming.Unlock()
+	a.lifecycle.Lock() // 同じ実行を二つ同時に始めない(launch で動いている印が付くまで)
+	defer a.lifecycle.Unlock()
 	if a.ctx.Err() != nil {
 		return errors.New("終了しています")
 	}
@@ -407,6 +435,8 @@ var errRunEnded = errors.New("この実行は終わっています")
 
 // Cancel は実行を中止する。
 func (a *App) Cancel(runID string) error {
+	a.lifecycle.Lock()
+	defer a.lifecycle.Unlock()
 	if ar := a.activeFor(runID, false); ar != nil && ar.running() {
 		ar.stop()
 		return nil
@@ -418,11 +448,17 @@ func (a *App) Cancel(runID string) error {
 	if run.EndedAt != nil {
 		return errRunEnded
 	}
-	return a.endStopped(run, store.RunCanceled, FailureSkip)
+	return a.endStoppedLocked(run, store.RunCanceled, FailureSkip)
 }
 
 // endStopped は止まっている(待機中か失敗した)実行を終わらせる。
 func (a *App) endStopped(run *store.Run, status, decision string) error {
+	a.lifecycle.Lock()
+	defer a.lifecycle.Unlock()
+	return a.endStoppedLocked(run, status, decision)
+}
+
+func (a *App) endStoppedLocked(run *store.Run, status, decision string) error {
 	if ar := a.activeFor(run.ID, false); ar != nil {
 		ar.stop()
 	}
@@ -460,6 +496,9 @@ func (a *App) DecideFailure(runID, decision string) error {
 		// 失敗のあとにタスクがもう直っていれば(調査セッションや人が直したとき)、そのバージョンですぐ続ける。
 		if t.ActiveVersion != run.Version {
 			if err := a.Resume(runID); err != nil {
+				if !a.stillStopped(runID) { // ほかで再開した(か、アプリを閉じている)
+					return nil
+				}
 				// 今のバージョンでは続けられないので、コーディネーターに直してもらう。
 				a.coord.wake(fixRequest(run) + fmt.Sprintf("\nいま有効なバージョン %d では続けられません: %s", t.ActiveVersion, err))
 				return nil
@@ -525,6 +564,12 @@ func (a *App) recoverRuns() error {
 		return err
 	}
 	for _, r := range running {
+		if isProbe(r) { // 待っていた調査はもうないので、続けない
+			if err := a.endStopped(r, store.RunCanceled, ""); err != nil {
+				a.Alert(fmt.Sprintf("調査のための実行 %s を中止できません", r.ID), err)
+			}
+			continue
+		}
 		if err := a.Resume(r.ID); err != nil {
 			a.failToContinue(r.ID, "前回の実行を再開できません: "+err.Error())
 		}
@@ -556,11 +601,16 @@ func (a *App) recoverRuns() error {
 	return nil
 }
 
+func isProbe(r *store.Run) bool {
+	var t RunTrigger
+	return json.Unmarshal(r.Trigger, &t) == nil && t.Type == TriggerProbe
+}
+
 // failureReported は、実行の今の失敗の失敗カードを出したか。
 func (a *App) failureReported(r *store.Run) (bool, error) {
 	var rec investigationRecord
-	if err := json.Unmarshal(r.Investigation, &rec); err != nil {
-		return false, err
+	if json.Unmarshal(r.Investigation, &rec) != nil {
+		return false, nil // 読めない結果は reportFailure が読めないこととして伝える
 	}
 	return a.db.HasCard(store.CardFailure, r.ID, rec.At)
 }

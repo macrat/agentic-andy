@@ -284,7 +284,7 @@ func TestOneShotApproval(t *testing.T) {
 	if err != nil || !strings.Contains(msg, "承認カード") {
 		t.Fatal(msg, err)
 	}
-	if _, err := a.tryOneShot(t.Context(), raw); err == nil {
+	if _, err := a.tryOneShot(t.Context(), raw, "試す"); err == nil {
 		t.Fatal("調査セッションが承認の要る単発実行をできる")
 	}
 	msgs, _ := a.db.Chat(0, 10)
@@ -298,7 +298,7 @@ func TestOneShotApproval(t *testing.T) {
 	}
 	// 外とつながらないものは承認なしで動く。
 	// 調査セッションは、承認の要らないものを終わるまで待って結果を受け取る。
-	if msg, err := a.tryOneShot(t.Context(), json.RawMessage(`{"steps": [], "output": "1"}`)); err != nil || !strings.Contains(msg, "出力: 1") {
+	if msg, err := a.tryOneShot(t.Context(), json.RawMessage(`{"steps": [], "output": "1"}`), "試す"); err != nil || !strings.Contains(msg, "出力: 1") {
 		t.Fatal(msg, err)
 	}
 }
@@ -317,6 +317,39 @@ func TestWaitSurvivesRestart(t *testing.T) {
 	a = e.open()
 	defer a.Close()
 	waitRun(t, a, run.ID, store.RunSucceeded)
+}
+
+// 調査の単発実行は、待機したら中止して断り、アプリを閉じたときに動いていたものは次に起動しても続けない。
+func TestProbeDoesNotWaitOrResume(t *testing.T) {
+	e := newEnv(t)
+	a := e.open()
+	if _, err := a.tryOneShot(t.Context(), json.RawMessage(`{"steps": [{"id": "w", "op": "time.sleep", "args": {"seconds": 60}}]}`), "試す"); !errors.Is(err, errProbeWaits) {
+		t.Fatal(err)
+	}
+	runs, err := a.db.Runs("", 10)
+	if err != nil || len(runs) != 1 || runs[0].Status != store.RunCanceled {
+		t.Fatal(runs, err)
+	}
+	a.Close()
+
+	db, err := store.Open(e.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := &store.Run{ID: "r1", Scenario: json.RawMessage(`{"steps": [{"id": "s", "op": "store.set", "args": {"key": "k", "value": 1}}]}`),
+		Trigger: mustJSON(RunTrigger{Type: TriggerProbe}), Status: store.RunRunning}
+	if err := db.CreateRun(run); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	a = e.open()
+	defer a.Close()
+	if r := waitRun(t, a, "r1", store.RunCanceled); r.Status != store.RunCanceled {
+		t.Fatal(r.Status)
+	}
+	if v, _, _ := a.db.StoreGet("k"); v != nil {
+		t.Fatal("調査の実行が続きました", v)
+	}
 }
 
 // 調べ終える前に終了した失敗は、次に起動したときに調べ直して失敗カードを出す。
