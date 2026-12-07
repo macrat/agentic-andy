@@ -1,5 +1,5 @@
 // タスクの一覧と詳細。詳細ではシナリオをフローで示し、その場で編集できる。
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { api, errorText, useAction, useCheck, useLive, type Scenario, type TaskRow, type TaskSpec, type TaskView, type Trigger } from "./api";
 import { DataFlow } from "./DataFlow";
 import { errorMarks, Flow } from "./Flow";
@@ -55,7 +55,8 @@ export function TaskDetail({ id }: { id: string }) {
   const isNew = id === "new";
   const [task, loadError] = useLive(() => (isNew ? Promise.resolve(undefined) : api.task(id)), ["tasks", "runs"], [id]);
   const [runs] = useLive(() => (isNew ? Promise.resolve([]) : api.runs(id, 20)), ["runs"], [id]);
-  const [draft, setDraft] = useState<TaskSpec>();
+  // 画面はタスクごとに作り直す(App の key)ので、新しいタスクは最初から下書きで始める。
+  const [draft, setDraft] = useState<TaskSpec | undefined>(() => (isNew ? newDraft() : undefined));
   const [error, busy, act] = useAction();
   const [showFlow, setShowFlow] = useState(true);
   const [showJson, setShowJson] = useState(false);
@@ -63,7 +64,6 @@ export function TaskDetail({ id }: { id: string }) {
   // 編集中は、保存する前にエラーを示す。
   const [problems, setProblems] = useCheck(draft?.scenario, draft?.triggers);
   const reset = (d?: TaskSpec) => setDraft(d);
-  useEffect(() => reset(isNew ? newDraft() : undefined), [id]);
 
   if (loadError) return <div class="page"><div class="error-text">{loadError}</div></div>;
   if (!isNew && !task) return <div class="page" />;
@@ -200,7 +200,8 @@ function TriggersEditor({ triggers, onChange }: { triggers: Trigger[]; onChange:
 }
 
 function JsonEditor({ value, onChange }: { value: Scenario; onChange: (s: Scenario) => void }) {
-  const initial = useMemo(() => JSON.stringify(value, null, 2), [value]);
+  // 読み直すたびに value は別のものになるので、中身が変わったときだけ書き直す(打ちかけの文字を消さない)。
+  const initial = JSON.stringify(value, null, 2);
   const [text, setText] = useState(initial);
   const [error, setError] = useState<string>();
   useEffect(() => setText(initial), [initial]);

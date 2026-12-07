@@ -7,6 +7,8 @@ const sendKey = (dest: string, type: string, sources?: string[]) => `${dest}\u00
 const secretKey = (s: SecretUse) => `${s.origin} ${s.name}`;
 
 export function DataFlow({ report, previous, triggers }: { report: Report; previous?: Report; triggers?: Trigger[] }) {
+  // エラーのあるシナリオは途中までしか確かめていないので、読むもの・送るものを「なし」と取り違えないよう示さない。
+  if (report.errors?.length) return <div class="dataflow muted">シナリオのエラーを直すと、読むもの・送るものを示します。</div>;
   const prevReads = new Set(previous?.reads.map(readKey));
   const prevSends = new Set(previous?.sends.flatMap((s) => s.data.map((d) => sendKey(s.dest, d.type, d.sources))));
   const prevSecrets = new Set(previous?.secrets.map(secretKey));

@@ -166,6 +166,15 @@ test("タスクを見ながら右側でチャットできる", async ({ page }) 
   await expect(page.locator(".side-chat .card.failure")).toBeVisible();
 });
 
+test("タスクを見ているところから新しいタスクを作り始められる", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await open(page, {}, "#/tasks/t1");
+  await page.getByTitle("新しいタスク").click();
+  await expect(page.getByRole("button", { name: "保存" })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test("設定で秘密情報を追加・削除でき、値は表示しない", async ({ page }) => {
   await open(page, {}, "#/settings");
   await page.getByPlaceholder("オリジン(https://example.com)").fill("https://a.example");

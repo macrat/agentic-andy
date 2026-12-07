@@ -137,8 +137,12 @@ function onChange(fn: Listener): () => void {
 export function useLive<T>(fetch: () => Promise<T>, topics: Topic[], deps: unknown[] = [], id?: string): [T | undefined, string | undefined, () => void] {
   const [value, setValue] = useState<T>();
   const [error, setError] = useState<string>();
+  // 遅れて届いた古い答えで、新しい答えを上書きしない。
+  const latest = useRef(0);
   const reload = useCallback(() => {
-    fetch().then((v) => { setValue(v); setError(undefined); }, (e) => setError(errorText(e)));
+    const n = ++latest.current;
+    fetch().then((v) => { if (n === latest.current) { setValue(v); setError(undefined); } },
+      (e) => { if (n === latest.current) setError(errorText(e)); });
   }, deps);
   useEffect(reload, [reload]);
   useEffect(() => {

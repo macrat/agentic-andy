@@ -8,7 +8,7 @@ import { TaskDetail, TaskList } from "./Tasks";
 import { navigate, useRoute } from "./route";
 
 export function App() {
-  const [state, , reload] = useLive(() => api.state(), ["settings", "thinking"]);
+  const [state, stateError, reload] = useLive(() => api.state(), ["settings", "thinking"]);
   const [chats] = useLive(() => api.chat(0), ["chat"]);
   const [alerts] = useLive(() => api.alerts(), ["alerts"]);
   const [actError, , act] = useAction();
@@ -18,9 +18,13 @@ export function App() {
   // セットアップは、保存のあとの接続の確かめが終わるまで出したままにする(つながらなければ、そのエラーを見せる)。
   const [inSetup, setInSetup] = useState(false);
   const area = route[0];
-  useEffect(() => { if (area === "chat" && chats?.length) setSeen(chats[chats.length - 1].id); }, [area, chats]);
+  const chatVisible = area === "chat" || sideChat;
+  useEffect(() => { if (chatVisible && chats?.length) setSeen(chats[chats.length - 1].id); }, [chatVisible, chats]);
   useEffect(() => { if (state?.setupNeeded) setInSetup(true); }, [state?.setupNeeded]);
-  if (!state) return null;
+  if (!state) {
+    // 状態を読めなければ、そのエラーとチャットに出せなかった知らせを出す(読み直せたら画面に進む)。
+    return stateError ? <div class="page"><div class="error-text">{stateError}</div>{alerts?.map((t) => <p class="error-text" key={t}>{t}</p>)}</div> : null;
+  }
   if (state.setupNeeded || inSetup) return <Setup saved={!state.setupNeeded} onDone={() => { setInSetup(false); reload(); }} />;
   const unread = (chats ?? []).filter((m) => m.id > seen && m.role === "coordinator").length;
   const showTasks = area === "tasks" || area === "runs";
