@@ -13,10 +13,17 @@ export function Settings() {
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState<string>();
   const [error, setError] = useState<string>();
+  // 保存では接続先につながるかを確かめるので時間がかかる。その間は保存し直させない。
+  const [saving, setSaving] = useState(false);
   useEffect(() => { if (settings && !draft) setDraft(settings); }, [settings]);
   if (loadError) return <div class="page"><div class="error-text">{loadError}</div></div>;
   if (!draft) return <div class="page" />;
-  const save = () => api.saveSettings(draft, keys).then(() => { setKeys({}); setDraft(undefined); setError(undefined); setMsg("保存しました"); reload(); }, (e) => { setMsg(undefined); setError(errorText(e)); });
+  const save = () => {
+    setSaving(true);
+    setMsg(undefined);
+    api.saveSettings(draft, keys).then(() => { setKeys({}); setDraft(undefined); setError(undefined); setMsg("保存しました"); reload(); }, (e) => setError(errorText(e)))
+      .finally(() => setSaving(false));
+  };
   return (
     <div class="page settings">
       <h2>設定</h2>
@@ -33,7 +40,7 @@ export function Settings() {
         <label>実行記録<span><input type="number" min={1} value={draft.runDays} onInput={(e) => setDraft({ ...draft, runDays: +(e.target as HTMLInputElement).value })} /> 日</span></label>
       </div>
       <div class="row">
-        <button class="primary" onClick={save}>保存</button>
+        <button class="primary" onClick={save} disabled={saving}>{saving ? "接続を確かめています…" : "保存"}</button>
         {msg && <span class="muted">{msg}</span>}
         {error && <span class="error-text">{error}</span>}
       </div>
@@ -133,18 +140,16 @@ export function Setup({ saved, onDone }: { saved: boolean; onDone: () => void })
   const [baseUrl, setBaseUrl] = useState("");
   const [key, setKey] = useState("");
   const [model, setModel] = useState("");
-  const [error, setError] = useState<string>();
+  const [error, busy, act] = useAction();
   const submit = async (e: Event) => {
     e.preventDefault();
-    try {
+    const ok = await act(async () => {
       const s = settings ?? await api.settings();
       const name = provider;
       const connections = [...s.connections.filter((c) => c.name !== name), { name, provider, baseUrl: baseUrl || undefined }];
       await api.saveSettings({ ...s, connections, coordinator: `${name}/${model}` }, key ? { [name]: key } : {});
-      onDone();
-    } catch (err) {
-      setError(errorText(err));
-    }
+    });
+    if (ok) onDone();
   };
   return (
     <div class="setup">
@@ -162,7 +167,7 @@ export function Setup({ saved, onDone }: { saved: boolean; onDone: () => void })
         <label>API キー<input type="password" autocomplete="off" value={key} required={provider !== "openai-compatible"} onInput={(e) => setKey((e.target as HTMLInputElement).value)} /></label>
         <label>モデル<input value={model} required placeholder="接続先のモデル ID" onInput={(e) => setModel((e.target as HTMLInputElement).value)} /></label>
         {error && <div class="error-text">{error}</div>}
-        <button class="primary">始める</button>
+        <button class="primary" disabled={busy}>{busy ? "接続を確かめています…" : "始める"}</button>
         {error && saved && <button type="button" onClick={onDone}>このまま進む</button>}
       </form>
     </div>

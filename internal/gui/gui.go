@@ -26,11 +26,11 @@ import (
 var icon []byte
 
 // Run は画面を出し、「終了」を選ぶまで戻らない。「終了」では、ウィンドウを閉じる前に closeApp でデータフォルダを閉じ、
-// 閉じられなければダイアログで知らせてから終わる。
-func Run(a *app.App, closeApp func() error, lg *slog.Logger) error {
+// 閉じられなければダイアログで知らせてから終わる。closeShown は、閉じられなかったことを利用者がダイアログで見たか。
+func Run(a *app.App, closeApp func() error, lg *slog.Logger) (closeShown bool, err error) {
 	assets, err := fs.Sub(frontend.Dist, "dist")
 	if err != nil {
-		return err
+		return false, err
 	}
 	svc := &Service{a: a}
 	tray := trayAvailable()
@@ -80,15 +80,20 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) error {
 
 	var syncPaused func()
 	setPaused := func(on bool) {
+		if quitting.Load() {
+			return // データフォルダを閉じている
+		}
 		if err := a.SetPaused(on); err != nil {
 			lg.Error("一時停止を切り替えられません", "err", err)
 			syncPaused()
 			go wa.Dialog.Error().SetTitle("Agentic Andy").SetMessage("一時停止を切り替えられません: " + err.Error()).Show()
 		}
 	}
+	var shown atomic.Bool
 	quit := func() {
 		if !quitting.CompareAndSwap(false, true) {
-			wa.Quit() // もう閉じたので、終わるだけ
+			// もう閉じ始めたので、終わるだけ。閉じられなかったことをまだ見せていなければ、Run を呼んだ側が知らせる。
+			wa.Quit()
 			return
 		}
 		win.Hide() // 閉じている間とその後に、画面からデータフォルダを使わせない
@@ -99,7 +104,7 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) error {
 		}
 		lg.Error("データフォルダを正しく閉じられません", "err", err)
 		d := wa.Dialog.Error().SetTitle("Agentic Andy").SetMessage("データフォルダを正しく閉じられません: " + err.Error())
-		end := d.AddButton("終了").OnClick(wa.Quit)
+		end := d.AddButton("終了").OnClick(func() { shown.Store(true); wa.Quit() })
 		d.SetDefaultButton(end).SetCancelButton(end) // どう閉じても終わる
 		d.Show()
 	}
@@ -141,7 +146,8 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) error {
 		wa.Event.Emit("andy", map[string]any{"topic": topic, "data": data})
 	})
 	defer unsub()
-	return wa.Run()
+	err = wa.Run()
+	return shown.Load(), err
 }
 
 // applicationMenu はウィンドウのメニュー(macOS では画面上端のメニュー)。どの OS でも、そのOSのアプリでふつうの場所に「終了」を置く。

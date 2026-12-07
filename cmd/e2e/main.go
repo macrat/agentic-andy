@@ -98,5 +98,6 @@ func run(dataDir string, setup bool) error {
 	if err := a.Start(); err != nil {
 		return err
 	}
-	return gui.Run(a, a.Close, lg)
+	_, err = gui.Run(a, a.Close, lg)
+	return err
 }

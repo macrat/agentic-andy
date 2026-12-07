@@ -72,15 +72,19 @@ func (a *App) CheckConnections(ctx context.Context, names []string) error {
 	if err != nil {
 		return err
 	}
-	var errs []error
-	for _, c := range s.Connections {
+	errs := make([]error, len(s.Connections))
+	var wg sync.WaitGroup
+	for i, c := range s.Connections {
 		if c.Provider == ai.ProviderJev || !slices.Contains(names, c.Name) {
 			continue
 		}
-		if _, err := a.connectionModels(ctx, c.Name); err != nil && !errors.Is(err, llm.ErrNoModelList) {
-			errs = append(errs, fmt.Errorf("接続 %s につながりません(URL と API キーを確かめてください): %w", c.Name, err))
-		}
+		wg.Go(func() {
+			if _, err := a.connectionModels(ctx, c.Name); err != nil && !errors.Is(err, llm.ErrNoModelList) {
+				errs[i] = fmt.Errorf("接続 %s につながりません(URL と API キーを確かめてください): %w", c.Name, err)
+			}
+		})
 	}
+	wg.Wait()
 	return errors.Join(errs...)
 }
 

@@ -14,7 +14,6 @@ import (
 	"os/signal"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"syscall"
 
 	"github.com/macrat/agentic-andy/internal/cli"
@@ -50,11 +49,10 @@ func main() {
 	inst.AlertExitErrors()
 	// 画面の「終了」で閉じる(閉じられなければ画面がダイアログで知らせる)。OS のログアウトなどで終わったときは、ここで閉じる。
 	closeOnce := sync.OnceValue(inst.App.Close)
-	var closedByGUI atomic.Bool
-	err = gui.Run(inst.App, func() error { closedByGUI.Store(true); return closeOnce() }, lg)
+	shown, err := gui.Run(inst.App, closeOnce, lg)
 	cerr := closeOnce()
-	report := err // 画面の「終了」で閉じられなかったときは、画面がもうダイアログで知らせている
-	if cerr != nil && !closedByGUI.Load() {
+	report := err
+	if cerr != nil && !shown { // 画面がダイアログで見せたものは、もう知らせなくてよい
 		report = errors.Join(report, fmt.Errorf("データフォルダを正しく閉じられません: %w", cerr))
 	}
 	deliver := func(err error) {

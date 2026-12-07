@@ -18,35 +18,48 @@ type alerter struct {
 	show func()
 	lg   *slog.Logger
 
-	mu      sync.Mutex
-	started bool            // アプリが起動したか(起動する前の知らせは、起動したときに ready でまとめて出す)
-	shown   map[string]bool // 出した知らせ(利用者が閉じるまで、同じ知らせを二度出さない)
-	usable  bool            // OS の通知を使えるか
+	mu       sync.Mutex
+	started  bool            // アプリが起動したか(起動する前の知らせは、起動したときに ready でまとめて出す)
+	shown    map[string]bool // 出した知らせ(利用者が閉じるまで、同じ知らせを二度出さない)
+	prepared bool            // OS の通知を準備できたか
+	usable   bool            // OS の通知が許可されて使えるか
 }
 
-// ServiceStartup は OS の通知を使えるようにする。使えなくてもアプリは起動する。
+// ServiceStartup は OS の通知を準備する。使えなくてもアプリは起動する。許可を求めるのは ready でする
+// (macOS では利用者が答えるまで戻らず、ここで待つとウィンドウもトレイも出ないため)。
 func (n *alerter) ServiceStartup(ctx context.Context, opts application.ServiceOptions) error {
-	usable := false
-	if err := n.ns.ServiceStartup(ctx, opts); err != nil {
+	err := n.ns.ServiceStartup(ctx, opts)
+	if err != nil {
 		n.lg.Warn("OS の通知を使えません", "err", err)
-	} else if ok, err := n.ns.RequestNotificationAuthorization(); !ok {
-		n.lg.Warn("OS の通知が許可されていません", "err", err)
-		if err := n.ns.ServiceShutdown(); err != nil {
-			n.lg.Warn("OS の通知を片付けられません", "err", err)
-		}
-	} else {
-		usable = true
 	}
 	n.mu.Lock()
-	n.usable = usable
+	n.prepared = err == nil
 	n.mu.Unlock()
 	return nil
+}
+
+// authorize は OS の通知の許可を求め、許可されれば使う。
+func (n *alerter) authorize() {
+	n.mu.Lock()
+	prepared := n.prepared
+	n.mu.Unlock()
+	if !prepared {
+		return
+	}
+	ok, err := n.ns.RequestNotificationAuthorization()
+	if !ok {
+		n.lg.Warn("OS の通知が許可されていません", "err", err)
+		return
+	}
+	n.mu.Lock()
+	n.usable = true
+	n.mu.Unlock()
 }
 
 func (n *alerter) ServiceShutdown() error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if !n.usable {
+	if !n.prepared {
 		return nil
 	}
 	return n.ns.ServiceShutdown()
@@ -105,8 +118,9 @@ func (n *alerter) published(data any) {
 	}
 }
 
-// ready は、アプリが起動したときに呼び、起動する前から残っている知らせ(alerts が返すもの)を出す。
+// ready は、アプリが起動したときに呼び、OS の通知の許可を求めてから、それまでに残っている知らせ(alerts が返すもの)を出す。
 func (n *alerter) ready(alerts func() []string) {
+	n.authorize()
 	n.mu.Lock()
 	n.started = true
 	n.mu.Unlock()
