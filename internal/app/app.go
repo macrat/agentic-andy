@@ -52,6 +52,8 @@ type App struct {
 	alerts  []string // alertMu で守る
 
 	coord *coordinator
+	// deciding は、決めたことをしている途中の承認の ID。その間は承認待ちとして見せる(できなければ承認待ちに戻すため)。
+	deciding sync.Map
 }
 
 // Open はデータフォルダを開く。バックグラウンドの処理(スケジュールや実行の再開)は Start で始める。

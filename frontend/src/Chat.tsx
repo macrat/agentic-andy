@@ -90,16 +90,8 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
   const settling = decidedHere && ap?.status === "pending";
   const draft = ap?.status === "pending" ? edited : undefined;
   const [draftReport, setDraftReport] = useCheck(draft, ap?.version?.triggers);
-  // 決まったと読めたら、直しかけのものを捨てる。ただし決めている間と、決めたあとに読み直した結果が届くまでは
-  // 捨てない(その間に読んだものは古く、できずに承認待ちに戻っていることがある)。
-  const latestAp = useRef(ap);
-  latestAp.current = ap;
-  const staleAp = useRef<typeof ap | null>(null); // 読み直しを頼んだときに持っていたもの
-  useEffect(() => {
-    if (!ap || busy || (staleAp.current !== null && ap === staleAp.current)) return;
-    staleAp.current = null;
-    if (ap.status !== "pending") setDraft(undefined);
-  }, [ap, busy]);
+  // 決まったら、直しかけのものを捨てる(決めたことをしている途中は、承認待ちとして読める。できなければ承認待ちに戻る)。
+  useEffect(() => { if (ap && ap.status !== "pending") setDraft(undefined); }, [ap?.status]);
   if (!ap) return <div class="card">{text}{loadError && <div class="error-text">{loadError}</div>}</div>;
   const pending = ap.status === "pending" && !decidedHere;
   // 決めたあとは読み直す(決める途中で読んだものには、直して実行したシナリオがまだ入っていないことがある)。
@@ -107,7 +99,6 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
   const decide = (d: string) => act(() => api.decide(id, d, ap.kind === "oneshot" ? draft : undefined))
     .then((ok) => {
       if (ok) setDecidedHere(true);
-      staleAp.current = latestAp.current;
       reload();
     });
   const original = ap.oneShot?.scenario ?? ap.version?.scenario;

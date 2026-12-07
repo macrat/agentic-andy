@@ -85,6 +85,9 @@ func (a *App) ApprovalView(id string) (*ApprovalView, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, ok := a.deciding.Load(id); ok {
+		ap.Status = store.ApprovalPending
+	}
 	v := &ApprovalView{Approval: ap}
 	if ap.TaskID != "" {
 		v.Task, err = a.db.Task(ap.TaskID)
@@ -178,6 +181,8 @@ func (a *App) Decide(id, decision string, edited json.RawMessage) error {
 		return errors.New("この承認はすでに決まっているか、取り下げられています")
 	}
 	defer a.bus.Publish(TopicChat, nil)
+	a.deciding.Store(id, true)
+	defer a.deciding.Delete(id) // 知らせる前に、決まったものとして見せる
 	if err := a.carryOut(ap, decision, oneShot); err != nil {
 		// 決めたことをできなかったので、カードを承認待ちに戻して、もう一度押せるようにする。
 		// 対象のタスクが消えていれば、押し直してもできないので取り下げる。
