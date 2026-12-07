@@ -352,7 +352,7 @@ func (s *session) runSettled(ctx context.Context, step chromedp.Action[chromedp.
 		case <-changed:
 		case <-grace:
 			if !start {
-				return nil
+				return s.explain(nil)
 			}
 		case <-timeout:
 			return s.explain(context.DeadlineExceeded)

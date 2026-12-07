@@ -238,9 +238,15 @@ func addEnums(t reflect.Type, types map[reflect.Type]*jsonschema.Schema) {
 	if _, ok := types[t]; ok {
 		return
 	}
-	if t.Kind() == reflect.String && t.Implements(reflect.TypeFor[Enum]()) {
+	if t.Implements(reflect.TypeFor[Enum]()) {
+		if t.Kind() != reflect.String {
+			panic(fmt.Sprintf("Enum の型 %v は文字列にしてください", t)) // プログラムのエラー
+		}
 		types[t] = &jsonschema.Schema{Type: "string", Enum: reflect.Zero(t).Interface().(Enum).Enum()}
 		return
+	}
+	if reflect.PointerTo(t).Implements(reflect.TypeFor[Enum]()) {
+		panic(fmt.Sprintf("Enum の型 %v の Enum は値のレシーバーで書いてください", t)) // プログラムのエラー
 	}
 	switch t.Kind() {
 	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:

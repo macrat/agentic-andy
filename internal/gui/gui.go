@@ -81,6 +81,7 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) error {
 		}
 	}
 	quit := func() {
+		win.Hide() // 閉じている間とその後に、画面からデータフォルダを使わせない
 		err := closeApp()
 		if err == nil {
 			wa.Quit()
@@ -88,7 +89,8 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) error {
 		}
 		lg.Error("データフォルダを正しく閉じられません", "err", err)
 		d := wa.Dialog.Error().SetTitle("Agentic Andy").SetMessage("データフォルダを正しく閉じられません: " + err.Error())
-		d.SetDefaultButton(d.AddButton("終了").OnClick(wa.Quit))
+		end := d.AddButton("終了").OnClick(wa.Quit)
+		d.SetDefaultButton(end).SetCancelButton(end) // どう閉じても終わる
 		d.Show()
 	}
 	appMenu, menuPause := applicationMenu(setPaused, quit)
@@ -121,7 +123,9 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) error {
 			syncPaused()
 		case app.TopicAlerts:
 			if text, ok := data.(string); ok {
-				go alerts.alert(text)
+				if alerts.mark(text) {
+					go alerts.send(text)
+				}
 			} else {
 				alerts.dismissed()
 			}
@@ -223,6 +227,9 @@ func (d dialogs) Open(title string) (string, error) {
 // ShowError は起動できないことを、標準エラー出力とダイアログで知らせる(GUI で起動したときは標準エラー出力が見えないため)。
 func ShowError(msg string) {
 	fmt.Fprintln(os.Stderr, "andy:", msg)
+	if application.Get() != nil {
+		return // Wails のアプリは 1 つの実行で 1 度しか動かせないので、画面を出した後はダイアログを出せない
+	}
 	wa := application.New(application.Options{Name: "Agentic Andy"})
 	wa.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		wa.Dialog.Error().SetTitle("Agentic Andy").SetMessage(msg).Show()

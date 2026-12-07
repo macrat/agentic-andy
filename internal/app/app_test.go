@@ -361,7 +361,7 @@ func TestFolderTrigger(t *testing.T) {
 		t.Fatalf("読めないパターンを通します: %v", err)
 	}
 	sp.Triggers = []Trigger{{Type: TriggerFolder, Folder: folder, Pattern: "sub/*.txt"}}
-	if _, err := a.SaveTask(AuthorHuman, "", sp); err == nil || !strings.Contains(err.Error(), "フォルダは書けません") {
+	if _, err := a.SaveTask(AuthorHuman, "", sp); err == nil || !strings.Contains(err.Error(), "は書けません") {
 		t.Fatalf("フォルダを含むパターンを通します: %v", err)
 	}
 	sp.Triggers = []Trigger{{Type: TriggerFolder, Folder: folder, Pattern: "*.TXT"}} // 大文字と小文字は区別しない

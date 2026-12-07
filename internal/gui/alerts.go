@@ -50,20 +50,26 @@ func (n *alerter) ServiceShutdown() error {
 	return n.ns.ServiceShutdown()
 }
 
-// alert は知らせを 1 つ出す。アプリが起動する前なら何もしない(起動したときに ready で出す)。
-func (n *alerter) alert(text string) {
+// mark は知らせを出すことにして、出すべきかを返す。アプリが起動する前(起動したときに ready で出す)と、
+// 出して利用者がまだ閉じていない知らせなら false。
+func (n *alerter) mark(text string) bool {
 	n.mu.Lock()
-	started, usable, dup := n.started, n.usable, n.shown[text]
-	if started && !dup {
-		if n.shown == nil {
-			n.shown = map[string]bool{}
-		}
-		n.shown[text] = true
+	defer n.mu.Unlock()
+	if !n.started || n.shown[text] {
+		return false
 	}
+	if n.shown == nil {
+		n.shown = map[string]bool{}
+	}
+	n.shown[text] = true
+	return true
+}
+
+// send は mark した知らせを OS の通知で出す。通知を使えなければウィンドウを前に出す。
+func (n *alerter) send(text string) {
+	n.mu.Lock()
+	usable := n.usable
 	n.mu.Unlock()
-	if !started || dup {
-		return
-	}
 	if usable {
 		err := n.ns.SendNotification(notifications.NotificationOptions{ID: rand.Text(), Title: "Agentic Andy", Body: text})
 		if err == nil {
@@ -72,6 +78,13 @@ func (n *alerter) alert(text string) {
 		n.lg.Warn("OS の通知を出せません", "err", err)
 	}
 	n.show()
+}
+
+// alert は知らせを 1 つ出す(mark と send)。
+func (n *alerter) alert(text string) {
+	if n.mark(text) {
+		n.send(text)
+	}
 }
 
 // dismissed は、利用者が知らせを閉じたときに呼ぶ。閉じたあとに同じトラブルが起きたら、また出す。

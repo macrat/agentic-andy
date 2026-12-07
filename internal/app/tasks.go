@@ -59,7 +59,7 @@ func (t Trigger) validate() error {
 			return fmt.Errorf("ファイルの名前のパターン %q を読めません: %v", t.Pattern, err)
 		}
 		if strings.ContainsAny(t.Pattern, `/\`) {
-			return fmt.Errorf("ファイルの名前のパターン %q にフォルダは書けません(監視するのはフォルダの直下だけです)", t.Pattern)
+			return fmt.Errorf("ファイルの名前のパターン %q に / と \\ は書けません(監視するのはフォルダの直下のファイルの名前だけです)", t.Pattern)
 		}
 	default:
 		return fmt.Errorf("起動のきっかけ %q はありません(schedule か folder)", t.Type)
