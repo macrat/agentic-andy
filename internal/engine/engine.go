@@ -251,8 +251,6 @@ type Machine struct {
 
 	logMu  sync.Mutex
 	logErr *StepError // 記録を残せなかった最初のエラー
-
-	pendingMu sync.Mutex // State.Pending を、LLM のツールのシナリオから変えるときに使う
 }
 
 type loc struct {
@@ -723,19 +721,25 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 	v, err := op.Run(ctx, x, args)
 	m.State.Pending = ""
 	if op.Sends && m.parent != nil {
-		// 成功したか、送ってから失敗したなら、呼んだステップも送ったものとする。どちらでもなければ送っていない。
-		if err == nil || x.sent {
+		// 成功したか、送ってから失敗したか、途中で止められた(送ったかわからない)なら、呼んだステップも送ったものとする。
+		if err == nil || x.sent || ctx.Err() != nil {
 			m.parent.markSent()
 		}
 		if serr := m.parent.sending(false); serr != nil {
 			err = errors.Join(err, fmt.Errorf("実行の状態を保存できません: %w", serr))
 		}
 	}
+	if x.unsaved {
+		// ツールのシナリオが何も送らなかったことを、保存し直す。
+		if serr := m.Journal.Save(m.State); serr != nil {
+			return nil, errors.Join(err, fmt.Errorf("実行の状態を保存できません: %w", serr))
+		}
+	}
 	if err != nil {
 		if x.sent {
 			// 送ってから失敗したものも、上限の回数に数える。
 			m.log(Event{Step: s.ID, Kind: EventOp, Message: s.Op})
-		} else if (op.Sends || x.unsaved) && ctx.Err() == nil {
+		} else if op.Sends && ctx.Err() == nil {
 			// 何も送らずに失敗したので、再開したらこのステップをやり直す。
 			if serr := m.Journal.Save(m.State); serr != nil {
 				return nil, errors.Join(err, fmt.Errorf("実行の状態を保存できません: %w", serr))

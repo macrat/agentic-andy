@@ -484,8 +484,8 @@ func TestToolScenarioSendMarksTheCallerPending(t *testing.T) {
 	}
 
 	// ツールのシナリオの送る操作を終えてから止まったとき、その操作が送ったなら(Sent を呼ばない store.set のように、
-	// 成功したことで送ったと分かるものも)、二重に送らないよう送信の途中のままにする。送る前に失敗したか、
-	// 送る前に止められたなら、何も送っていないので再開でやり直す。
+	// 成功したことで送ったと分かるものも)、二重に送らないよう送信の途中のままにする。途中で止められたときも、
+	// 送ったかわからないので同じ。送る前に失敗したなら、何も送っていないので再開でやり直す。
 	for _, c := range []struct {
 		name    string
 		run     func(ctx context.Context, stop func()) error
@@ -494,7 +494,7 @@ func TestToolScenarioSendMarksTheCallerPending(t *testing.T) {
 		{"成功した", func(context.Context, func()) error { return nil }, "ask"},
 		{"送ってから失敗した", func(context.Context, func()) error { return errSentThenFailed }, "ask"},
 		{"送る前に失敗した", func(context.Context, func()) error { return errors.New("要素が見つかりません") }, ""},
-		{"送る前に止められた", func(ctx context.Context, stop func()) error { stop(); return ctx.Err() }, ""},
+		{"途中で止められた", func(ctx context.Context, stop func()) error { stop(); return ctx.Err() }, "ask"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx, stop := context.WithCancel(context.Background())
@@ -539,30 +539,31 @@ func (j *flakySave) Save(st *engine.State) error {
 	return j.Journal.Save(st)
 }
 
-// ツールのシナリオが何も送らずに終えたことを保存できなくても、呼んだステップを終えるときに保存し直す。
+// ツールのシナリオが何も送らずに終えたことを保存できなくても、呼んだステップを終えたあとに保存し直す。
 func TestUnsavedPendingIsSavedWhenTheStepEnds(t *testing.T) {
 	failing := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.send"}, Sends: true,
 		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
 			return nil, errors.New("要素が見つかりません")
 		}}
 	sub := parse(t, `{"steps": [{"id": "x", "op": "test.send"}]}`)
-	ask := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.ask"},
-		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
-			c.RunScenario(ctx, sub, catalog(failing))
-			return nil, errors.New("LLM が答えませんでした")
-		}}
-	s := parse(t, `{"steps": [{"id": "ask", "op": "test.ask", "as": "a"}]}`)
-	m, j := newMachine(t, s, catalog(ask))
-	fj := &flakySave{Journal: j}
-	m.Journal = fj
-	if out := m.Run(context.Background()); out.Status != engine.Failed {
-		t.Fatalf("%+v", out)
-	}
-	if !fj.failed {
-		t.Fatal("保存の失敗を起こせていません")
-	}
-	if p := j.Restore(t).Pending; p != "" {
-		t.Fatalf("何も送っていないのに送信の途中のままです: %q", p)
+	for _, askErr := range []error{errors.New("LLM が答えませんでした"), nil} {
+		ask := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.ask"},
+			Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+				c.RunScenario(ctx, sub, catalog(failing))
+				return "answer", askErr
+			}}
+		// 次のステップで失敗させて、ask のあとに保存されない状態を作る。
+		s := parse(t, `{"steps": [{"id": "ask", "op": "test.ask", "as": "a"}, {"id": "f", "fail": "\"止める\""}]}`)
+		m, j := newMachine(t, s, catalog(ask))
+		fj := &flakySave{Journal: j}
+		m.Journal = fj
+		m.Run(context.Background())
+		if !fj.failed {
+			t.Fatal("保存の失敗を起こせていません")
+		}
+		if p := j.Restore(t).Pending; p != "" {
+			t.Fatalf("%v: 何も送っていないのに送信の途中のままです: %q", askErr, p)
+		}
 	}
 }
 

@@ -145,7 +145,6 @@ type Call struct {
 	Scenario *scenario.Scenario
 	machine  *Machine
 	sent     bool
-	inflight int  // LLM のツールのシナリオで、送っている途中の操作の数
 	unsaved  bool // 送信の途中を外したことを保存できていない
 
 	sharedMu sync.Mutex
@@ -181,22 +180,15 @@ func (c *Call) Shared(dest, what string) {
 // sending は、LLM のツールのシナリオで送る操作を始めるとき(started)と終えたときに呼ぶ。送っている途中か、
 // 送ったものがあれば、このステップを送信の途中として保存し、どちらでもなくなれば外す(再開でやり直せる)。
 // 始めるときに保存できなければ、何も変えずにエラーを返す(送らせない)。終えたときに保存できなければ、
-// 状態は変えたうえでエラーを返し、このステップを終えるときに保存し直す(unsaved)。
-// LLM のツールの呼び出しは重なることがある。
+// 状態は変えたうえでエラーを返し、このステップを終えたあとに保存し直す(unsaved)。
+// ツールの呼び出しは 1 つずつ進み、ツールのシナリオの中でさらにツールのシナリオは動かない(llm.chat を使えない)。
 func (c *Call) sending(started bool) error {
 	m := c.machine
-	m.pendingMu.Lock()
-	defer m.pendingMu.Unlock()
-	inflight := c.inflight - 1
-	if started {
-		inflight = c.inflight + 1
-	}
 	want := ""
-	if inflight > 0 || c.sent {
+	if started || c.sent {
 		want = c.Step
 	}
 	if m.State.Pending == want {
-		c.inflight = inflight
 		return nil
 	}
 	prev := m.State.Pending
@@ -204,21 +196,19 @@ func (c *Call) sending(started bool) error {
 	if err := m.Journal.Save(m.State); err != nil {
 		if started {
 			m.State.Pending = prev
-			return err
+		} else {
+			c.unsaved = true
 		}
-		c.inflight, c.unsaved = inflight, true
 		return err
 	}
-	c.inflight, c.unsaved = inflight, false
+	c.unsaved = false
 	return nil
 }
 
-// markSent は、このステップと、それを呼んだステップを送ったものとする(LLM のツールのシナリオで送ったとき)。
+// markSent は、このステップと、それを呼んだステップを送ったものとする。
 func (c *Call) markSent() {
 	for p := c; p != nil; p = p.machine.parent {
-		p.machine.pendingMu.Lock()
 		p.sent = true
-		p.machine.pendingMu.Unlock()
 	}
 }
 
