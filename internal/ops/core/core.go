@@ -504,10 +504,11 @@ var artifactInfoType = TArray(TObject(map[string]*Type{"name": TString, "size": 
 
 var artifactList = &engine.Op{
 	OpSpec: &OpSpec{
-		Name:    "artifact.list",
-		Summary: "アーティファクトの一覧",
-		Output:  artifactInfoType,
-		Args:    []ArgSpec{{Name: "prefix", Type: TString}},
+		Name:      "artifact.list",
+		Summary:   "アーティファクトの一覧",
+		Output:    artifactInfoType,
+		OutputDoc: "name は名前、size はバイト数、savedAt は保存した日時(RFC 3339)",
+		Args:      []ArgSpec{{Name: "prefix", Type: TString}},
 		Analyze: func(c *OpCheck) *Type {
 			c.Read(SrcArtifact, artifactInfoType)
 			return artifactInfoType

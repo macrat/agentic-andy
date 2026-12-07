@@ -18,10 +18,10 @@ import (
 
 // Trigger はタスクを起動するきっかけ。
 type Trigger struct {
-	Type    string `json:"type" jsonschema:"schedule か folder"`
-	Cron    string `json:"cron,omitempty" jsonschema:"schedule の時刻(分 時 日 月 曜日、ローカル時刻)"`
-	Folder  string `json:"folder,omitempty" jsonschema:"folder の監視するフォルダの絶対パス。フォルダの直下のファイルを、大きさが変わらなくなってから 1 つずつ渡す(監視を始めたときにすでにあるファイルも渡す。中身が変わったファイルはもう一度渡す。サブフォルダは見ない)。シナリオには作業フォルダへのコピーを渡し、元のファイルは動かさない"`
-	Pattern string `json:"pattern,omitempty" jsonschema:"folder で渡すファイルの名前のパターン(例: *.pdf。大文字と小文字は区別しない)。省くとすべて"`
+	Type    TriggerType `json:"type"`
+	Cron    string      `json:"cron,omitempty" jsonschema:"schedule の時刻(分 時 日 月 曜日、ローカル時刻)"`
+	Folder  string      `json:"folder,omitempty" jsonschema:"folder の監視するフォルダの絶対パス。フォルダの直下のファイルを、大きさが変わらなくなってから 1 つずつ渡す(監視を始めたときにすでにあるファイルも渡す。中身が変わったファイルはもう一度渡す。サブフォルダは見ない)。シナリオには作業フォルダへのコピーを渡し、元のファイルは動かさない"`
+	Pattern string      `json:"pattern,omitempty" jsonschema:"folder で渡すファイルの名前のパターン(例: *.pdf。大文字と小文字は区別しない)。省くとすべて"`
 }
 
 // matches は、監視フォルダのファイルの名前が pattern に当てはまるか(pattern は validate で確かめてある)。
@@ -33,10 +33,15 @@ func (t Trigger) matches(name string) bool {
 	return ok
 }
 
+// TriggerType は起動のきっかけの種類。
+type TriggerType string
+
 const (
-	TriggerSchedule = "schedule"
-	TriggerFolder   = "folder"
+	TriggerSchedule TriggerType = "schedule"
+	TriggerFolder   TriggerType = "folder"
 )
+
+func (TriggerType) Enum() []any { return []any{string(TriggerSchedule), string(TriggerFolder)} }
 
 var cronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
 

@@ -672,7 +672,7 @@ func TestModels(t *testing.T) {
 	}
 	out, err := callTool(t, a.tools(roleCoordinator), "list_models", map[string]any{"query": "SUMMARY"})
 	if err != nil || out != `["fake/summary-large"]` {
-		t.Fatalf("語で絞り込んだ一覧: %s %v", out, err)
+		t.Fatalf("キーワードで絞り込んだ一覧: %s %v", out, err)
 	}
 	if out, _ := callTool(t, a.tools(roleCoordinator), "list_models", map[string]any{"query": "none"}); out != "[]" {
 		t.Fatalf("当てはまるものがないとき: %s", out)

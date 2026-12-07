@@ -69,3 +69,17 @@ func TestToolsAreLoadedOnDemandWithGuideOnce(t *testing.T) {
 		t.Fatalf("読んだツールが呼べない: %+v", llmc.reqs[1].Tools)
 	}
 }
+
+type color string
+
+func (color) Enum() []any { return []any{"red", "blue"} }
+
+func TestJSONSchemaEnum(t *testing.T) {
+	type item struct {
+		Colors []color `json:"colors"`
+	}
+	s := JSONSchema[item]()
+	if got := s.Properties["colors"].Items.Enum; len(got) != 2 || got[0] != "red" {
+		t.Fatalf("enum: %v", got)
+	}
+}

@@ -59,7 +59,7 @@ func (a *App) tick(last, now time.Time, sizes, next folderFiles) {
 			switch tr.Type {
 			case TriggerSchedule:
 				if at, ok := tr.Next(last); ok && !at.After(now) {
-					a.start(taskID, RunTrigger{Type: TriggerSchedule, Time: at.Format(time.RFC3339)}, "")
+					a.start(taskID, RunTrigger{Type: string(TriggerSchedule), Time: at.Format(time.RFC3339)}, "")
 				}
 			case TriggerFolder:
 				if next != nil {
@@ -137,7 +137,7 @@ func (a *App) scanFolder(taskID string, tr Trigger, sizes, next folderFiles) {
 		cur.handled = true
 		next[key] = cur
 		if !seen {
-			a.start(taskID, RunTrigger{Type: TriggerFolder}, path)
+			a.start(taskID, RunTrigger{Type: string(TriggerFolder)}, path)
 		}
 	}
 }

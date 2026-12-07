@@ -216,16 +216,42 @@ func NewTool[In any](name, description string, run func(context.Context, In) (st
 		}}
 }
 
+// Enum を持つ文字列の型は、JSON Schema で値をその候補に限る。
+type Enum interface{ Enum() []any }
+
 // JSONSchema は T の JSON Schema。json.RawMessage は任意の JSON のオブジェクト、any は任意の値とする。
 func JSONSchema[T any]() *jsonschema.Schema {
-	s, err := jsonschema.For[T](&jsonschema.ForOptions{TypeSchemas: map[reflect.Type]*jsonschema.Schema{
+	types := map[reflect.Type]*jsonschema.Schema{
 		reflect.TypeFor[json.RawMessage](): {Type: "object"},
 		reflect.TypeFor[any]():             {},
-	}})
+	}
+	addEnums(reflect.TypeFor[T](), types)
+	s, err := jsonschema.For[T](&jsonschema.ForOptions{TypeSchemas: types})
 	if err != nil {
 		panic(err) // 引数の型のエラーで、プログラムのエラー
 	}
 	return s
+}
+
+// addEnums は t の中にある Enum の型を types に足す。
+func addEnums(t reflect.Type, types map[reflect.Type]*jsonschema.Schema) {
+	if _, ok := types[t]; ok {
+		return
+	}
+	if t.Kind() == reflect.String && t.Implements(reflect.TypeFor[Enum]()) {
+		types[t] = &jsonschema.Schema{Type: "string", Enum: reflect.Zero(t).Interface().(Enum).Enum()}
+		return
+	}
+	switch t.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
+		addEnums(t.Elem(), types)
+	case reflect.Struct:
+		types[t] = nil // 循環を止める(For は nil を無視する)
+		for _, f := range reflect.VisibleFields(t) {
+			addEnums(f.Type, types)
+		}
+		delete(types, t)
+	}
 }
 
 // SchemaFor は T の JSON Schema を、LLM に渡す形にしたもの。

@@ -14,7 +14,7 @@ import (
 
 // ModelsArgs はモデルの一覧の引数。
 type ModelsArgs struct {
-	Query string `json:"query,omitempty" jsonschema:"探す語(空白で区切ると、すべてを含むもの)。空ならすべて"`
+	Query string `json:"query,omitempty" jsonschema:"絞り込むキーワード(空白で区切ると、すべてを含むもの)。空ならすべて"`
 }
 
 // Models は、llm.chat の model に書ける "接続先の名前/モデル名" のうち、query の語をすべて含むものを返す。

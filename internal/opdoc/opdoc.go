@@ -78,7 +78,7 @@ func Define(op *engine.Op) Definition {
 type MCPLister func(ctx context.Context, server string) (any, error)
 
 type searchArgs struct {
-	Query string `json:"query,omitempty" jsonschema:"探す語(空白で区切ると、すべてを含むもの)"`
+	Query string `json:"query,omitempty" jsonschema:"絞り込むキーワード(空白で区切ると、すべてを含むもの)"`
 }
 
 type searchWithMCPArgs struct {
