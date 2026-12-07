@@ -84,7 +84,7 @@ func TestRunsAndEvents(t *testing.T) {
 
 func TestArtifactsStayInDataFolder(t *testing.T) {
 	d := open(t)
-	for _, bad := range []string{"../x", "/etc/passwd", "a/../../x", ""} {
+	for _, bad := range []string{"../x", "/etc/passwd", "a/../../x", "", ".saving/x"} {
 		if err := d.ArtifactSave(bad, []byte("x"), ""); err == nil {
 			t.Errorf("%q を保存できてしまう", bad)
 		}

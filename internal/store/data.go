@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -68,7 +69,8 @@ func queryStrings(db *sql.DB, q string, args ...any) ([]string, error) {
 // artifactPath はアーティファクトのファイルの場所。name は作業フォルダと同じ規則の相対パス。
 func (d *DB) artifactPath(name string) (string, error) {
 	clean := path.Clean(filepath.ToSlash(name))
-	if name == "" || path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") || filepath.VolumeName(name) != "" {
+	if name == "" || path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") || filepath.VolumeName(name) != "" ||
+		clean == savingDir || strings.HasPrefix(clean, savingDir+"/") {
 		return "", fmt.Errorf("アーティファクトの名前 %q は使えません", name)
 	}
 	return clean, nil
@@ -82,7 +84,11 @@ func (d *DB) artifactRoot() (*os.Root, error) {
 	return os.OpenRoot(dir)
 }
 
-// ArtifactSave はアーティファクトをデータフォルダに保存する。
+// savingDir は、保存している途中のアーティファクトを置くフォルダ(アーティファクトの名前には使えない)。
+const savingDir = ".saving"
+
+// ArtifactSave はアーティファクトをデータフォルダに保存する。別のファイルに書いてから置き換えるので、
+// 書いている途中に読んでも、失敗しても、前のものか新しいもののどちらかになる。
 func (d *DB) ArtifactSave(name string, data []byte, taskID string) error {
 	name, err := d.artifactPath(name)
 	if err != nil {
@@ -93,23 +99,48 @@ func (d *DB) ArtifactSave(name string, data []byte, taskID string) error {
 		return err
 	}
 	defer root.Close()
+	if err := root.MkdirAll(savingDir, 0o700); err != nil {
+		return err
+	}
 	if dir := path.Dir(name); dir != "." {
 		if err := root.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
 	}
-	// 別の名前に書いてから置き換える。書いている途中で読んでも、失敗しても、前のものか新しいもののどちらかになる。
-	tmp := name + ".saving-" + rand.Text()
+	tmp := savingDir + "/" + rand.Text()
 	if err := root.WriteFile(tmp, data, 0o600); err != nil {
 		return errors.Join(err, removeIfExists(root, tmp))
 	}
-	if err := root.Rename(tmp, name); err != nil {
+	tx, err := d.db.Begin()
+	if err != nil {
 		return errors.Join(err, removeIfExists(root, tmp))
 	}
-	_, err = d.db.Exec(`INSERT INTO artifacts (name, size, task_id, saved_at) VALUES (?, ?, ?, ?)
+	_, err = tx.Exec(`INSERT INTO artifacts (name, size, task_id, saved_at) VALUES (?, ?, ?, ?)
 		ON CONFLICT(name) DO UPDATE SET size = excluded.size, task_id = excluded.task_id, saved_at = excluded.saved_at`,
 		name, len(data), taskID, now())
-	return err
+	if err == nil {
+		err = replace(root, tmp, name)
+	}
+	if err != nil {
+		return errors.Join(err, tx.Rollback(), removeIfExists(root, tmp))
+	}
+	return tx.Commit()
+}
+
+// replace は tmp で name を置き換える。Windows では、name を読んでいる間は置き換えられないので、少し待ってやり直す。
+func replace(root *os.Root, tmp, name string) error {
+	for i := 0; ; i++ {
+		err := root.Rename(tmp, name)
+		if err == nil || runtime.GOOS != "windows" || i >= 20 {
+			return err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// clearSaving は、前に落ちたときに残った、保存している途中のアーティファクトを消す。
+func (d *DB) clearSaving() error {
+	return os.RemoveAll(filepath.Join(d.dir, "artifacts", savingDir))
 }
 
 func removeIfExists(root *os.Root, name string) error {

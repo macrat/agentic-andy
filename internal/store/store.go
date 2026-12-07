@@ -80,7 +80,12 @@ func Open(dir string) (*DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("andy.db をほかの利用者から読めないようにできません: %w", err)
 	}
-	return &DB{db: db, dir: dir}, nil
+	d := &DB{db: db, dir: dir}
+	if err := d.clearSaving(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("保存の途中で残ったアーティファクトを消せません: %w", err)
+	}
+	return d, nil
 }
 
 // private はファイルを本人だけが読み書きできるようにする。権限を変えられないファイルシステムでも、
