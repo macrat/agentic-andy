@@ -49,8 +49,11 @@ type keyCombo struct {
 func parseKey(s string) (keyCombo, error) {
 	k := keyCombo{name: s}
 	parts := strings.Split(s, "+")
-	// "Control++" のように + そのものを押すとき。
-	if strings.HasSuffix(s, "++") {
+	// "+" や "Control++" のように + そのものを押すとき。
+	switch {
+	case s == "+":
+		parts = []string{"+"}
+	case len(s) > 2 && strings.HasSuffix(s, "++"):
 		parts = append(strings.Split(strings.TrimSuffix(s, "++"), "+"), "+")
 	}
 	for _, m := range parts[:len(parts)-1] {

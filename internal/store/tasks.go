@@ -170,13 +170,19 @@ func (d *DB) DeleteTask(id string) error {
 }
 
 func notFoundIfNone(res sql.Result, err error) error {
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	n, err := affected(res, err)
+	if err == nil && n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return err
+}
+
+// affected は Exec の結果から、変えた行の数を返す。
+func affected(res sql.Result, err error) (int64, error) {
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // FolderSeen は監視フォルダで処理済みのファイルかを返し、まだなら記録する。
@@ -184,11 +190,8 @@ func (d *DB) FolderSeen(taskID, path string, size, mtime int64) (bool, error) {
 	res, err := d.db.Exec(`INSERT INTO folder_seen (task_id, path, size, mtime) VALUES (?, ?, ?, ?)
 		ON CONFLICT(task_id, path) DO UPDATE SET size = excluded.size, mtime = excluded.mtime
 		WHERE folder_seen.size <> excluded.size OR folder_seen.mtime <> excluded.mtime`, taskID, path, size, mtime)
-	if err != nil {
-		return false, err
-	}
-	n, _ := res.RowsAffected()
-	return n == 0, nil
+	n, err := affected(res, err)
+	return err == nil && n == 0, err
 }
 
 // ActiveTriggers は、有効で承認済みのバージョンがあるタスクの起動のきっかけ(タスクの ID ごと)。

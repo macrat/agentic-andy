@@ -767,3 +767,25 @@ func TestAlertWhenAndyDBFails(t *testing.T) {
 		t.Errorf("閉じたあとに同じトラブルが起きたら、また知らせる: %q", got)
 	}
 }
+
+// 承認したことをできなかったときは、承認カードを承認待ちに戻して、もう一度押せるようにする。
+func TestApprovalReopensWhenItCannotBeCarriedOut(t *testing.T) {
+	a, _ := openApp(t)
+	res, err := a.SaveTask(AuthorHuman, "", spec(storeSteps))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap, err := a.SetEnabled(AuthorAI, res.Task.ID, false)
+	if err != nil || ap == "" {
+		t.Fatal("AI の無効化が承認を待たない", err)
+	}
+	if err := a.db.DeleteTask(res.Task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Decide(ap, DecisionApprove, nil); err == nil {
+		t.Fatal("消えたタスクの無効化を承認できた")
+	}
+	if v, err := a.ApprovalView(ap); err != nil || v.Status != store.ApprovalPending {
+		t.Fatalf("できなかった承認が承認待ちに戻らない: %+v %v", v, err)
+	}
+}

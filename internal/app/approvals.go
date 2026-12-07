@@ -149,8 +149,20 @@ func (a *App) Decide(id, decision string, edited json.RawMessage) error {
 		return errors.New("この承認はすでに決まっているか、取り下げられています")
 	}
 	defer a.bus.Publish(TopicChat, nil)
+	if err := a.carryOut(ap, decision, oneShot); err != nil {
+		// 決めたことをできなかったので、カードを承認待ちに戻して、もう一度押せるようにする。
+		if rerr := a.db.ReopenApproval(id); rerr != nil {
+			err = errors.Join(err, fmt.Errorf("承認カードを承認待ちに戻せません: %w", rerr))
+		}
+		return err
+	}
+	return nil
+}
+
+// carryOut は承認カードで決めたことをする。
+func (a *App) carryOut(ap *store.Approval, decision string, oneShot oneShotPayload) error {
 	title := a.taskTitle(ap.TaskID)
-	if !approved {
+	if decision == DecisionCancel || decision == DecisionReject {
 		if ap.Kind == store.ApprovalTask {
 			if err := a.db.Reject(ap.TaskID, ap.Version); err != nil {
 				return err
@@ -187,7 +199,7 @@ func (a *App) Decide(id, decision string, edited json.RawMessage) error {
 			}
 		}
 		if _, err := a.startOneShot(oneShot.Scenario, oneShot.Purpose); err != nil {
-			return fmt.Errorf("承認しましたが、実行を始められませんでした: %w", err)
+			return fmt.Errorf("実行を始められませんでした: %w", err)
 		}
 	}
 	a.bus.Publish(TopicTasks, ap.TaskID)

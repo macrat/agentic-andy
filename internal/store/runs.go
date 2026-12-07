@@ -236,9 +236,5 @@ func (d *DB) CountOps(taskID, runID, step string, since time.Time) (int, error) 
 
 // DeleteRunsBefore は、t より前に終わった実行の記録を消す。
 func (d *DB) DeleteRunsBefore(t time.Time) (int64, error) {
-	res, err := d.db.Exec(`DELETE FROM runs WHERE ended_at IS NOT NULL AND ended_at < ?`, t.UnixMilli())
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+	return affected(d.db.Exec(`DELETE FROM runs WHERE ended_at IS NOT NULL AND ended_at < ?`, t.UnixMilli()))
 }

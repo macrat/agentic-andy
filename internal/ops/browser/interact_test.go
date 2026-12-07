@@ -220,3 +220,26 @@ func TestIframe(t *testing.T) {
 		t.Fatalf("%+v %+v", out, j.Events)
 	}
 }
+
+// 選択肢がなくて選べなかったときは、送ったことにしない(直して再開すると、もう一度選ぶ)。
+func TestSelectMissingOptionIsNotSent(t *testing.T) {
+	needBrowser(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, `<select id="s"><option value="1">一</option></select>`)
+	}))
+	t.Cleanup(srv.Close)
+	s := testutil.Parse(t, fmt.Sprintf(`{"steps": [
+		{"id": "open", "op": "browser.open", "args": {"url": "%s/"}},
+		{"id": "s", "op": "browser.select", "args": {"selector": "#s", "label": "三"}}
+	]}`, srv.URL))
+	out, j := testutil.Run(t, s, catalog(), testutil.NewServices())
+	if out.Status != engine.Failed || !strings.Contains(out.Error, "の選択肢がありません") {
+		t.Fatalf("%+v", out)
+	}
+	for _, e := range j.Events {
+		if e.Kind == engine.EventSent || e.Kind == engine.EventUncertain {
+			t.Fatalf("選べなかったのに送ったことにした: %+v", j.Events)
+		}
+	}
+}

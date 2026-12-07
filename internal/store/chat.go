@@ -55,23 +55,20 @@ func (d *DB) Approval(id string) (*Approval, error) {
 
 // DecideApproval は承認待ちのものを決める。すでに決まっていたら false。
 func (d *DB) DecideApproval(id, status string) (bool, error) {
-	res, err := d.db.Exec(`UPDATE approvals SET status = ?, decided_at = ? WHERE id = ? AND status = ?`, status, now(), id, ApprovalPending)
-	if err != nil {
-		return false, err
-	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
+	n, err := affected(d.db.Exec(`UPDATE approvals SET status = ?, decided_at = ? WHERE id = ? AND status = ?`, status, now(), id, ApprovalPending))
+	return n > 0, err
+}
+
+// ReopenApproval は決めた承認を承認待ちに戻す(決めたあとの処理ができなかったとき)。
+func (d *DB) ReopenApproval(id string) error {
+	return notFoundIfNone(d.db.Exec(`UPDATE approvals SET status = ?, decided_at = NULL WHERE id = ?`, ApprovalPending, id))
 }
 
 // SupersedeApprovals は、タスクの同じ種類の承認待ちを取り下げる(新しいものに置き換わるとき)。
 // 取り下げた数を返す。
 func (d *DB) SupersedeApprovals(taskID, kind string) (int64, error) {
-	res, err := d.db.Exec(`UPDATE approvals SET status = ?, decided_at = ? WHERE task_id = ? AND kind = ? AND status = ?`,
-		ApprovalSuperseded, now(), taskID, kind, ApprovalPending)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+	return affected(d.db.Exec(`UPDATE approvals SET status = ?, decided_at = ? WHERE task_id = ? AND kind = ? AND status = ?`,
+		ApprovalSuperseded, now(), taskID, kind, ApprovalPending))
 }
 
 // ChatMessage はチャットの 1 つの発言かカード。

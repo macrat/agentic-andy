@@ -226,7 +226,7 @@ func (a *App) finish(ar *activeRun, run *store.Run, out engine.Outcome) {
 		a.release(run.ID, false)
 		return
 	}
-	run.Status, run.ErrorStep, run.Error, run.WaitUntil, run.Output = string(out.Status), out.Step, out.Error, nil, nil
+	run.Status, run.ErrorStep, run.Error, run.WaitUntil, run.Output, run.Decision = string(out.Status), out.Step, out.Error, nil, nil, ""
 	if out.Status == engine.Succeeded {
 		run.Output = mustJSON(out.Output)
 	}
@@ -441,8 +441,12 @@ func (a *App) DecideFailure(runID, decision string) error {
 		a.bus.Publish(TopicRuns, runID)
 		// 失敗のあとにタスクがもう直っていれば(調査セッションや人が直したとき)、そのバージョンですぐ続ける。
 		if t.ActiveVersion != run.Version {
+			if err := a.Resume(runID); err != nil {
+				a.failToContinue(runID, "直したバージョンで続けられません: "+err.Error())
+				return nil
+			}
 			a.coord.note(fmt.Sprintf("利用者が実行 %s の失敗に「修正」を選び、タスク「%s」はすでに直っていたので、バージョン %d で続けました。", runID, t.Title, t.ActiveVersion))
-			return a.Resume(runID)
+			return nil
 		}
 		a.coord.wake(fixRequest(run))
 		return nil

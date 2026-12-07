@@ -341,22 +341,21 @@ var selectOption = &engine.Op{
 			}
 			return "ok";
 		})(%s, %q, %s)`, sel.one(), by, q)
-		var res string
+		// 選べなかったときはステップのエラーにして、送ったことにしない(直して再開すると、もう一度選ぶ)。
 		step := chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
-			var err error
-			res, err = chromedp.Evaluate[string](js)(ctx, t)
-			return err
+			res, err := chromedp.Evaluate[string](js)(ctx, t)
+			switch {
+			case err != nil:
+				return err
+			case res == "notselect":
+				return fmt.Errorf("%s は選択欄(select)ではありません", sel)
+			case res == "nooption":
+				return fmt.Errorf("%s に %s が %q の選択肢がありません", sel, by, w)
+			}
+			return nil
 		})
-		if _, err := act(ctx, c, s, nil, step, fmt.Sprintf("選ぶ: %s(%s %s)", sel, by, w)); err != nil {
-			return nil, err
-		}
-		switch res {
-		case "notselect":
-			return nil, fmt.Errorf("%s は選択欄(select)ではありません", sel)
-		case "nooption":
-			return nil, fmt.Errorf("%s に %s が %q の選択肢がありません", sel, by, w)
-		}
-		return nil, nil
+		_, err = act(ctx, c, s, nil, step, fmt.Sprintf("選ぶ: %s(%s %s)", sel, by, w))
+		return nil, err
 	},
 }
 
