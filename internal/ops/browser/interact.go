@@ -42,15 +42,16 @@ func dialogAnswerOf(args map[string]any) dialogAnswer {
 	return dialogAnswer{accept: d == "accept", text: text}
 }
 
-// act は、ページへの働きかけ step をして、ページの読み込みとダイアログを待つ。働きかけたら sent を記録する。
+// act は、find(ページを変えない下調べ。nil でもよい)のあとでページへの働きかけ send をして、
+// ページの読み込みとダイアログを待つ。働きかける前に送ったことを記録する。
 // 出たダイアログのメッセージを返す(なければ nil)。
-func act(ctx context.Context, c *engine.Call, s *session, args map[string]any, step chromedp.Action[chromedp.Void], what string) (any, error) {
+func act(ctx context.Context, c *engine.Call, s *session, args map[string]any, find, send chromedp.Action[chromedp.Void], what string) (any, error) {
 	origin, err := s.origin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	s.answerDialogs(dialogAnswerOf(args))
-	err = s.runSettled(ctx, step, func() { c.Sent(origin, what) })
+	err = s.runSettled(ctx, find, send, func() { c.Sent(origin, what) })
 	dialogs := s.takeDialogs()
 	for _, d := range dialogs {
 		answer := "キャンセルしました"
@@ -119,11 +120,23 @@ var click = &engine.Op{
 		if err != nil {
 			return nil, err
 		}
-		step := chromedp.QueryAfter(sel.one(), func(ctx context.Context, t *chromedp.Target, nodes []*chromedp.Node) (chromedp.Void, error) {
-			return chromedp.MouseClickNode(nodes[0], opts...)(ctx, t)
-		}, chromedp.NodeVisible)
-		return act(ctx, c, s, args, step, "クリック: "+sel.String())
+		find, send := clickOn(sel, opts...)
+		return act(ctx, c, s, args, find, send, "クリック: "+sel.String())
 	},
+}
+
+// clickOn は、見えている要素を探す find と、それをクリックする send。
+func clickOn(sel target, opts ...chromedp.MouseOption) (find, send chromedp.Action[chromedp.Void]) {
+	var node *chromedp.Node
+	find = chromedp.QueryAfter(sel.one(), func(ctx context.Context, t *chromedp.Target, nodes []*chromedp.Node) (chromedp.Void, error) {
+		node = nodes[0]
+		return chromedp.Void{}, nil
+	}, chromedp.NodeVisible)
+	send = chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+		_, err := chromedp.MouseClickNode(node, opts...)(ctx, t)
+		return err
+	})
+	return find, send
 }
 
 func clickModifiers(v any) (chromedp.Modifier, error) {
@@ -177,37 +190,32 @@ var press = &engine.Op{
 		if err != nil {
 			return nil, err
 		}
-		var step chromedp.Action[chromedp.Void] = key.press()
+		var find chromedp.Action[chromedp.Void]
 		what := name + " キー"
 		if _, ok := args["selector"]; ok {
 			sel, err := selector(args)
 			if err != nil {
 				return nil, err
 			}
-			step = focusThen(sel, key.press())
+			find = focus(sel)
 			what += ": " + sel.String()
 		}
-		return act(ctx, c, s, args, step, what)
+		return act(ctx, c, s, args, find, key.press(), what)
 	},
 }
 
-// focusThen は要素に入力の場所を移してから step をする。すでに入力の場所なら移さない
+// focus は要素に入力の場所を移す。すでに入力の場所なら移さない
 // (移すと選んでいた範囲が外れ、全選択してから入れ直すような操作ができない)。
-func focusThen(sel target, step chromedp.Action[chromedp.Void]) chromedp.Action[chromedp.Void] {
+func focus(sel target) chromedp.Action[chromedp.Void] {
 	return chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
 		if _, err := chromedp.WaitVisible(sel.one())(ctx, t); err != nil {
 			return err
 		}
 		active, err := chromedp.Evaluate[bool](fmt.Sprintf("(e => e && e.ownerDocument.activeElement === e)(%s)", sel.one()))(ctx, t)
-		if err != nil {
+		if err != nil || active {
 			return err
 		}
-		if !active {
-			if _, err := chromedp.Focus(sel.one())(ctx, t); err != nil {
-				return err
-			}
-		}
-		_, err = step(ctx, t)
+		_, err = chromedp.Focus(sel.one())(ctx, t)
 		return err
 	})
 }
@@ -287,7 +295,8 @@ var check = &engine.Op{
 			return nil, nil
 		}
 		// ラベルはそのものを押す(見た目を作り込んだサイトでは、チェックボックスが隠れていてラベルしか押せない)。
-		_, err = act(ctx, c, s, nil, chromedp.Click(sel.one()), fmt.Sprintf("チェックを%s: %s", map[bool]string{true: "入れる", false: "外す"}[want], sel))
+		find, send := clickOn(sel)
+		_, err = act(ctx, c, s, nil, find, send, fmt.Sprintf("チェックを%s: %s", map[bool]string{true: "入れる", false: "外す"}[want], sel))
 		return nil, err
 	},
 }
@@ -328,33 +337,36 @@ var selectOption = &engine.Op{
 		}
 		q, _ := json.Marshal(w)
 		// 人が選んだときと同じく input と change を起こし、ページの処理(絞り込みや送信)を動かす。
-		js := fmt.Sprintf(`((e, by, want) => {
-			if (!e || e.tagName !== "SELECT") return "notselect";
-			const norm = s => s.replace(/\s+/g, " ").trim();
-			const o = Array.from(e.options).find(o => by === "value" ? o.value === want : norm(o.text) === norm(want));
-			if (!o) return "nooption";
-			if (!o.selected) {
-				o.selected = true;
-				const Ev = e.ownerDocument.defaultView.Event;
-				e.dispatchEvent(new Ev("input", {bubbles: true}));
-				e.dispatchEvent(new Ev("change", {bubbles: true}));
-			}
-			return "ok";
-		})(%s, %q, %s)`, sel.one(), by, q)
-		// 選べなかったときはステップのエラーにして、送ったことにしない(直して再開すると、もう一度選ぶ)。
-		step := chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
-			res, err := chromedp.Evaluate[string](js)(ctx, t)
-			switch {
-			case err != nil:
-				return err
-			case res == "notselect":
-				return fmt.Errorf("%s は選択欄(select)ではありません", sel)
-			case res == "nooption":
-				return fmt.Errorf("%s に %s が %q の選択肢がありません", sel, by, w)
-			}
-			return nil
-		})
-		_, err = act(ctx, c, s, nil, step, fmt.Sprintf("選ぶ: %s(%s %s)", sel, by, w))
+		// apply が偽なら選ばずに、選べるかだけを確かめる。
+		choose := func(apply bool) chromedp.Action[chromedp.Void] {
+			js := fmt.Sprintf(`((e, by, want, apply) => {
+				if (!e || e.tagName !== "SELECT") return "notselect";
+				const norm = s => s.replace(/\s+/g, " ").trim();
+				const o = Array.from(e.options).find(o => by === "value" ? o.value === want : norm(o.text) === norm(want));
+				if (!o) return "nooption";
+				if (apply && !o.selected) {
+					o.selected = true;
+					const Ev = e.ownerDocument.defaultView.Event;
+					e.dispatchEvent(new Ev("input", {bubbles: true}));
+					e.dispatchEvent(new Ev("change", {bubbles: true}));
+				}
+				return "ok";
+			})(%s, %q, %s, %t)`, sel.one(), by, q, apply)
+			return chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+				res, err := chromedp.Evaluate[string](js)(ctx, t)
+				switch {
+				case err != nil:
+					return err
+				case res == "notselect":
+					return fmt.Errorf("%s は選択欄(select)ではありません", sel)
+				case res == "nooption":
+					return fmt.Errorf("%s に %s が %q の選択肢がありません", sel, by, w)
+				}
+				return nil
+			})
+		}
+		// 選べないときは、送ったことにせずステップのエラーにする(直して再開すると、もう一度選ぶ)。
+		_, err = act(ctx, c, s, nil, choose(false), choose(true), fmt.Sprintf("選ぶ: %s(%s %s)", sel, by, w))
 		return nil, err
 	},
 }

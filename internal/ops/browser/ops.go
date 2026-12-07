@@ -200,7 +200,7 @@ var typeText = &engine.Op{
 			return nil, err
 		}
 		clear, _ := args["clear"].(bool)
-		return nil, s.run(ctx, focusThen(sel, chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+		return nil, s.run(ctx, focus(sel), chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
 			if clear {
 				// 人が消したときと同じく input を起こす。chromedp.Clear は空の textarea で失敗するため使わない。
 				ok, err := chromedp.Evaluate[bool](fmt.Sprintf(`(e => {
@@ -220,7 +220,7 @@ var typeText = &engine.Op{
 			}
 			_, err := chromedp.KeyEvent(value)(ctx, t)
 			return err
-		})))
+		}))
 	},
 }
 

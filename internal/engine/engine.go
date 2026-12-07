@@ -66,19 +66,24 @@ func (st *State) Position() string {
 }
 
 // Rebase は止まった位置を、直したシナリオ next の同じ所に移す。止まったステップが消えたり置き換わったりしていても、
-// その列で最後に終えたステップのすぐ後から続ける。列ごと消えた所は、終えたものとして抜ける。
-// 終えたステップがどれも残っていない列は、移さない(Run が再開を断る)。
-// 送信の途中で止まったステップが残っていれば、そのステップに置いたままにする(Run が送信済みとみなして先へ進む)。
+// その列で最後に終えたステップのすぐ後から続ける(終えたステップを並べ替えて後ろに置いていても、やり直さない)。
+// 列ごと消えた所は、終えたものとして抜ける。
+// 終えたステップがどれも残っていない列と、関数ごと消えた所は、移さない(Run が再開を断る)。
+// 送信の途中で止まったステップは、同じ列に残っていればそのステップに置いたままにし(Run が送信済みとみなして先へ進む)、
+// 残っていなければ移さない(置き換えたステップでもう一度送らないよう、Run が再開を断る)。
 func (st *State) Rebase(prev, next *scenario.Scenario) {
 	before, after := prev.Blocks(), next.Blocks()
 	for _, fr := range st.Frames {
+		if fr.Func != "" && next.Functions[fr.Func] == nil {
+			continue
+		}
 		for i, c := range fr.Cursors {
 			b, ok := after[c.Block]
 			if !ok {
 				fr.Cursors = fr.Cursors[:i]
 				break
 			}
-			if c.Next != "" && c.Next == st.Pending && indexOf(b.Steps, c.Next) >= 0 {
+			if c.Next != "" && c.Next == st.Pending {
 				continue
 			}
 			c.Next = resumeAt(before[c.Block].Steps, b.Steps, c.Next)
@@ -94,9 +99,18 @@ func resumeAt(prev, steps []*scenario.Step, next string) string {
 			return next
 		}
 	}
+	finished := map[string]bool{}
+	for _, s := range prev[:end] {
+		finished[s.ID] = true
+	}
 	for i := end - 1; i >= 0; i-- {
 		if j := indexOf(steps, prev[i].ID); j >= 0 {
-			return firstID(steps[j+1:])
+			for _, s := range steps[j+1:] {
+				if !finished[s.ID] {
+					return s.ID
+				}
+			}
+			return ""
 		}
 	}
 	if end > 0 {
@@ -158,7 +172,7 @@ type Event struct {
 type EventKind = string
 
 const (
-	EventOp        EventKind = "op"        // 操作を実行した(送信の上限はこれで数える)
+	EventOp        EventKind = "op"        // 操作を実行した。送ってから失敗したときも残す(送信の上限はこれで数える)
 	EventSent      EventKind = "sent"      // 外へ送った
 	EventUncertain EventKind = "uncertain" // 送信の途中で止まったので、送信済みとみなした
 	EventError     EventKind = "error"
@@ -233,6 +247,9 @@ func (m *Machine) prepare() error {
 			if c.Next != "" {
 				l, ok := m.index[c.Next]
 				if !ok || l.block != c.Block {
+					if c.Next == m.State.Pending {
+						return fmt.Errorf("送信の途中で止まったステップ %s が、シナリオの同じ場所にありません。二重に送らないよう再開しません(送ったかを確かめ、id を変えずに直してください)", c.Next)
+					}
 					return fmt.Errorf("止まった位置のステップ %s が、シナリオの同じ場所にありません", c.Next)
 				}
 			}
@@ -281,8 +298,9 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 			return Outcome{Status: Failed, Step: p, Error: err.Err.Error()}
 		}
 		m.State.Pending = ""
-		if l, ok := m.index[p]; ok {
-			fr := m.top()
+		// 送信の途中のステップが列ごと消えていれば、終えたものとして抜けている(Rebase)。
+		if fr := m.top(); len(fr.Cursors) > 0 && fr.Cursors[len(fr.Cursors)-1].Next == p {
+			l := m.index[p]
 			if l.step.As != "" {
 				fr.Vars[l.step.As] = nil
 			}
@@ -355,15 +373,33 @@ func (m *Machine) blockSteps(ref string) []*scenario.Step {
 }
 
 // log は記録を残す。残せなければ、実行をそのステップの失敗にする(Run が takeLogErr で見る)。
-// 送ったものの記録が欠けたまま続けないため。
+// 送ったものの記録が欠けたまま続けないため。LLM のツールとして実行しているシナリオなら、
+// それを呼んだステップも失敗にする(ツールの失敗として LLM に返しただけでは、呼んだ側が続けてしまう)。
 func (m *Machine) log(e Event) {
-	if err := m.Journal.Log(e); err != nil {
+	err := m.Journal.Log(e)
+	if err == nil {
+		return
+	}
+	err = fmt.Errorf("実行の記録を保存できません: %w", err)
+	step := e.Step
+	for ; m != nil; m = m.caller() {
 		m.logMu.Lock()
 		if m.logErr == nil {
-			m.logErr = &StepError{Step: e.Step, Err: fmt.Errorf("実行の記録を保存できません: %w", err)}
+			m.logErr = &StepError{Step: step, Err: err}
 		}
 		m.logMu.Unlock()
+		if m.parent != nil {
+			step = m.parent.Step
+		}
 	}
+}
+
+// caller は、このシナリオを LLM のツールとして実行している Machine。
+func (m *Machine) caller() *Machine {
+	if m.parent == nil {
+		return nil
+	}
+	return m.parent.machine
 }
 
 func (m *Machine) takeLogErr() *StepError {
@@ -606,13 +642,16 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 	}
 	v, err := op.Run(ctx, x, args)
 	m.State.Pending = ""
-	if op.Sends && err != nil && !x.sent && ctx.Err() == nil {
-		// 何も送らずに失敗したので、再開したらこのステップをやり直す。
-		if serr := m.Journal.Save(m.State); serr != nil {
-			return nil, serr
-		}
-	}
 	if err != nil {
+		if x.sent {
+			// 送ってから失敗したものも、上限の回数に数える。
+			m.log(Event{Step: s.ID, Kind: EventOp, Message: s.Op})
+		} else if op.Sends && ctx.Err() == nil {
+			// 何も送らずに失敗したので、再開したらこのステップをやり直す。
+			if serr := m.Journal.Save(m.State); serr != nil {
+				return nil, errors.Join(err, fmt.Errorf("実行の状態を保存できません: %w", serr))
+			}
+		}
 		return nil, err
 	}
 	m.log(Event{Step: s.ID, Kind: EventOp, Message: s.Op, Data: summarize(v)})

@@ -302,9 +302,11 @@ func (s *session) takeDialogs() []string {
 // navigationGrace は、クリックのあとにページの読み込みが始まるのを待つ時間。
 const navigationGrace = 300 * time.Millisecond
 
-// runSettled は操作をして done を呼び、それでページの読み込みが始まったら、読み込みが終わるまで待つ。
+// runSettled は、find(ページを変えない下調べ。nil でもよい)のあとで sending を呼んでから send をし、
+// それでページの読み込みが始まったら、読み込みが終わるまで待つ。
 // フォームの送信やリンクのクリックのあと、次のステップが前のページを読まないようにする。
-func (s *session) runSettled(ctx context.Context, step chromedp.Action[chromedp.Void], done func()) error {
+// sending は働きかける前に呼ぶ。働きかけの途中で失敗しても、ページには届いているかもしれないため(再開で二重に送らない)。
+func (s *session) runSettled(ctx context.Context, find, send chromedp.Action[chromedp.Void], sending func()) error {
 	lctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 	var mu sync.Mutex
@@ -337,11 +339,15 @@ func (s *session) runSettled(ctx context.Context, step chromedp.Action[chromedp.
 	if err := s.takeTrouble(); err != nil {
 		return err
 	}
-	// 操作が成功したら、そのあとで見つけたトラブルより先に done で送ったことを残す(再開で二重に送らない)。
-	if err := s.do(ctx, step); err != nil {
+	if find != nil {
+		if err := s.do(ctx, find); err != nil {
+			return s.explain(err)
+		}
+	}
+	sending()
+	if err := s.do(ctx, send); err != nil {
 		return s.explain(err)
 	}
-	done()
 	settled := func() (bool, bool) {
 		mu.Lock()
 		defer mu.Unlock()

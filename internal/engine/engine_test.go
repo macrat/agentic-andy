@@ -181,6 +181,79 @@ func TestRebaseOntoFixedVersion(t *testing.T) {
 	}
 }
 
+// 終えたステップを並べ替えて止まった位置より後ろに置いても、やり直さない。
+func TestRebaseDoesNotRepeatFinishedSteps(t *testing.T) {
+	prev := parse(t, `{"steps": [
+		{"id": "a", "set": {"log": "[\"a\"]"}},
+		{"id": "b", "set": {"log": "$log + [\"b\"]"}},
+		{"id": "bad", "fail": "\"壊れています\""},
+		{"id": "z", "set": {"log": "$log + [\"z\"]"}}
+	], "output": "$log"}`)
+	m, j := newMachine(t, prev, catalog())
+	m.Run(context.Background())
+	fixed := parse(t, `{"steps": [
+		{"id": "b", "set": {"log": "$log + [\"b\"]"}},
+		{"id": "a", "set": {"log": "[\"a\"]"}},
+		{"id": "z", "set": {"log": "$log + [\"z\"]"}}
+	], "output": "$log"}`)
+	st := j.Restore(t)
+	st.Rebase(prev, fixed)
+	m2 := &engine.Machine{Scenario: fixed, Ops: catalog(), State: st, Journal: j, Env: m.Env}
+	if out := m2.Run(context.Background()); out.Status != engine.Succeeded || !reflect.DeepEqual(out.Output, []any{"a", "b", "z"}) {
+		t.Fatalf("%+v", out)
+	}
+}
+
+// 送信の途中で止まったステップを、直したシナリオで消したり id を変えたりしたら、置き換えたステップで二重に送らないよう再開を断る。
+// id を残していれば、送信済みとみなして次から続ける。
+func TestRebaseKeepsTheUncertainSend(t *testing.T) {
+	prev := parse(t, `{"steps": [
+		{"id": "a", "set": {"n": "1"}},
+		{"id": "s", "op": "store.set", "args": {"key": "k", "value": 1}},
+		{"id": "t", "op": "store.set", "args": {"key": "k2", "value": 2}}
+	]}`)
+	for _, c := range []struct {
+		name, fixed string
+		ok          bool
+	}{
+		{"id を変える", `{"steps": [
+			{"id": "a", "set": {"n": "1"}},
+			{"id": "s2", "op": "store.set", "args": {"key": "k", "value": 1}},
+			{"id": "t", "op": "store.set", "args": {"key": "k2", "value": 2}}
+		]}`, false},
+		{"id を残す", `{"steps": [
+			{"id": "a", "set": {"n": "1"}},
+			{"id": "s", "op": "store.set", "args": {"key": "k", "value": 10}},
+			{"id": "t", "op": "store.set", "args": {"key": "k2", "value": 2}}
+		]}`, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m, j := newMachine(t, prev, catalog())
+			// ステップ s の送信中にアプリが落ちた状態を作る。
+			m.State.Frames[0].Cursors[0].Next = "s"
+			m.State.Pending = "s"
+			if err := j.Save(m.State); err != nil {
+				t.Fatal(err)
+			}
+			fixed := parse(t, c.fixed)
+			st := j.Restore(t)
+			st.Rebase(prev, fixed)
+			m2 := &engine.Machine{Scenario: fixed, Ops: catalog(), State: st, Journal: j, Env: m.Env}
+			out := m2.Run(context.Background())
+			svc := m.Env.Services.(*testutil.Services)
+			if _, ok, _ := svc.StoreGet("k"); ok {
+				t.Fatal("送信の途中で止まったステップをもう一度送りました")
+			}
+			if c.ok && out.Status != engine.Succeeded {
+				t.Fatalf("%+v", out)
+			}
+			if !c.ok && (out.Status != engine.Failed || !strings.Contains(out.Error, "二重に送らない")) {
+				t.Fatalf("%+v", out)
+			}
+		})
+	}
+}
+
 func TestUncertainSendIsNotRepeated(t *testing.T) {
 	cat := catalog()
 	s := parse(t, `{"steps": [
@@ -287,6 +360,53 @@ func TestLimit(t *testing.T) {
 	mm, _ := newMachine(t, s, catalog())
 	out := mm.Run(context.Background())
 	if out.Status != engine.Failed || out.Step != "s" || !strings.Contains(out.Error, "上限") {
+		t.Fatalf("%+v", out)
+	}
+}
+
+// 送ってから失敗したものも、上限の回数に数える。
+func TestLimitCountsSendsThatFailed(t *testing.T) {
+	calls := 0
+	send := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.send"}, Sends: true,
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+			calls++
+			c.Sent("https://example.com", "送信")
+			return nil, errors.New("返事がありません")
+		}}
+	s := parse(t, `{"steps": [{"id": "s", "op": "test.send", "limit": {"max": 1, "per": "day"}}]}`)
+	m, j := newMachine(t, s, catalog(send))
+	m.Run(context.Background())
+	// 同じタスクの次の実行。
+	m2 := &engine.Machine{Scenario: s, Ops: catalog(send), State: engine.NewState(s, nil), Journal: j, Env: m.Env}
+	if out := m2.Run(context.Background()); out.Status != engine.Failed || !strings.Contains(out.Error, "上限") || calls != 1 {
+		t.Fatalf("calls=%d %+v", calls, out)
+	}
+}
+
+// subLogBroken は、LLM のツールとして実行するシナリオの記録だけが書けない Journal。
+type subLogBroken struct{ *testutil.Journal }
+
+func (j subLogBroken) Log(e engine.Event) error {
+	if strings.Contains(e.Step, ">") {
+		return errors.New("disk full")
+	}
+	return j.Journal.Log(e)
+}
+
+// LLM のツールとして実行したシナリオの記録を残せなければ、それを呼んだステップも失敗にする。
+func TestToolScenarioRecordFailureStopsTheCaller(t *testing.T) {
+	sub := parse(t, `{"steps": [{"id": "x", "op": "store.set", "args": {"key": "k", "value": 1}}]}`)
+	tool := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.tool"}, Sends: true,
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+			// LLM はツールの失敗を受け取っても答えを返すことがある。
+			c.RunScenario(ctx, sub, catalog())
+			return "答え", nil
+		}}
+	s := parse(t, `{"steps": [{"id": "ask", "op": "test.tool"}, {"id": "next", "set": {"n": "1"}}]}`)
+	m, j := newMachine(t, s, catalog(tool))
+	m.Journal = subLogBroken{j}
+	out := m.Run(context.Background())
+	if out.Status != engine.Failed || out.Step != "ask" || !strings.Contains(out.Error, "記録を保存できません") {
 		t.Fatalf("%+v", out)
 	}
 }
