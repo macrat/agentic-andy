@@ -135,8 +135,14 @@ func TestExitErrorsThatCannotBeMoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { inst.Close() })
-	if err := os.Mkdir(filepath.Join(inst.Dir, exitErrorShownFile), 0o700); err != nil { // 読めない
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			inst.Close()
+		}
+	})
+	shown := filepath.Join(inst.Dir, exitErrorShownFile)
+	if err := os.Mkdir(shown, 0o700); err != nil { // 読めない
 		t.Fatal(err)
 	}
 	if err := inst.RecordExitError(errors.New("一つめ")); err != nil {
@@ -148,10 +154,14 @@ func TestExitErrorsThatCannotBeMoved(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 	inst.App.DismissAlerts()
-	if err := inst.Unlock(); err != nil { // 消す goroutine を終わらせる
+	closed = true
+	if err := inst.Close(); err != nil { // 消す goroutine を終わらせる
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(filepath.Join(inst.Dir, exitErrorFile)); err != nil || !strings.Contains(string(b), "一つめ") {
 		t.Fatalf("移せなかった記録を消した: %q %v", b, err)
+	}
+	if _, err := os.Stat(shown); err != nil {
+		t.Fatal("読めなかった知らせるものを消した", err)
 	}
 }

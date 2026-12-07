@@ -194,8 +194,11 @@ func takeExitErrors(records, shown string) (b []byte, moved bool, err error) {
 	if err := replaceFile(shown, all); err != nil {
 		return all, false, err
 	}
-	// 消せなければ、次の起動で同じものをもう一度移す。
-	return all, true, os.Remove(records)
+	if err := os.Remove(records); err != nil {
+		// 消せなければ、知らせるものを戻す(次の起動で同じものをもう一度移す。知らせるものに重ねない)。
+		return all, false, errors.Join(err, replaceFile(shown, old))
+	}
+	return all, true, nil
 }
 
 func readIfExists(path string) ([]byte, error) {
@@ -207,15 +210,31 @@ func readIfExists(path string) ([]byte, error) {
 }
 
 // replaceFile は path の中身を b に置き換える。途中で止まっても前の中身か b のどちらかが残るよう、別のファイルに書いてから名前を変える。
+// 書いた中身はディスクに書き出してから名前を変える(名前の変更だけが先に残らないよう)。
 func replaceFile(path string, b []byte) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return errors.Join(err, os.Remove(tmp))
+	err := writeSynced(tmp, b)
+	if err == nil {
+		err = os.Rename(tmp, path)
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		return errors.Join(err, os.Remove(tmp))
+	if err != nil {
+		if rerr := os.Remove(tmp); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			err = errors.Join(err, rerr)
+		}
 	}
-	return nil
+	return err
+}
+
+func writeSynced(path string, b []byte) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	return errors.Join(err, f.Close())
 }
 
 func recordExitError(dataDir string, err error) error {
