@@ -348,6 +348,90 @@ func TestRebaseAllowsWrappingStepsAhead(t *testing.T) {
 	}
 }
 
+// 分岐の中で止まったとき、その分岐の中で順番を入れ替えて、まだ実行していないステップを続きの位置より前に出したら、飛ばさないよう断る。
+func TestRebaseRefusesToSkipReorderedStepsInBranch(t *testing.T) {
+	prev := parse(t, `{"steps": [
+		{"id": "a", "set": {"n": "1"}},
+		{"id": "d", "if": "true", "then": [
+			{"id": "s1", "op": "store.set", "args": {"key": "k1", "value": 1}},
+			{"id": "s2", "op": "store.set", "args": {"key": "k2", "value": 2}},
+			{"id": "s3", "op": "store.set", "args": {"key": "k3", "value": 3}}
+		]}
+	]}`)
+	m, j := newMachine(t, prev, catalog())
+	m.State.Frames[0].Cursors = []*engine.Cursor{{Block: scenario.MainRef, Next: ""}, {Block: "d/then", Next: "s2"}}
+	if err := j.Save(m.State); err != nil {
+		t.Fatal(err)
+	}
+	fixed := parse(t, `{"steps": [
+		{"id": "a", "set": {"n": "1"}},
+		{"id": "d", "if": "true", "then": [
+			{"id": "s2", "op": "store.set", "args": {"key": "k2", "value": 2}},
+			{"id": "s1", "op": "store.set", "args": {"key": "k1", "value": 1}},
+			{"id": "s3", "op": "store.set", "args": {"key": "k3", "value": 3}}
+		]}
+	]}`)
+	if err := j.Restore(t).Rebase(prev, fixed); err == nil || !strings.Contains(err.Error(), "飛ばします") {
+		t.Fatalf("入れ替えたステップを飛ばします: %v", err)
+	}
+}
+
+// これから呼ぶはずだった呼び出しを消す直し方や、終えた呼び出しの関数をもう一度呼ぶ直し方はそのまま続ける。
+// 終えた呼び出しで実行した関数のステップを、続きの位置より後ろへ出したら、二重に実行しないよう断る。
+func TestRebaseFollowsCalls(t *testing.T) {
+	prev := parse(t, `{"functions": {
+			"f": {"steps": [{"id": "x", "op": "store.set", "args": {"key": "k1", "value": 1}}]},
+			"g": {"steps": [{"id": "y", "op": "store.set", "args": {"key": "k2", "value": 2}}]}
+		},
+		"steps": [
+		{"id": "e", "call": "f"},
+		{"id": "c", "set": {"n": "1"}},
+		{"id": "h", "call": "g"}
+	]}`)
+	for _, c := range []struct{ name, fixed, want string }{
+		{"これから呼ぶ呼び出しを消す", `{"functions": {
+				"f": {"steps": [{"id": "x", "op": "store.set", "args": {"key": "k1", "value": 1}}]},
+				"g": {"steps": [{"id": "y", "op": "store.set", "args": {"key": "k2", "value": 2}}]}
+			},
+			"steps": [
+			{"id": "e", "call": "f"},
+			{"id": "c", "set": {"n": "1"}}
+		]}`, ""},
+		{"終えた関数をもう一度呼ぶ", `{"functions": {
+				"f": {"steps": [{"id": "x", "op": "store.set", "args": {"key": "k1", "value": 1}}]},
+				"g": {"steps": [{"id": "y", "op": "store.set", "args": {"key": "k2", "value": 2}}]}
+			},
+			"steps": [
+			{"id": "e", "call": "f"},
+			{"id": "c", "set": {"n": "1"}},
+			{"id": "h", "call": "g"},
+			{"id": "e2", "call": "f"}
+		]}`, ""},
+		{"終えた関数のステップを後ろへ出す", `{"functions": {
+				"f": {"steps": []},
+				"g": {"steps": [{"id": "y", "op": "store.set", "args": {"key": "k2", "value": 2}}]}
+			},
+			"steps": [
+			{"id": "e", "call": "f"},
+			{"id": "c", "set": {"n": "1"}},
+			{"id": "x", "op": "store.set", "args": {"key": "k1", "value": 1}},
+			{"id": "h", "call": "g"}
+		]}`, "二重に実行します"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m, j := newMachine(t, prev, catalog())
+			m.State.Frames[0].Cursors[0].Next = "c"
+			if err := j.Save(m.State); err != nil {
+				t.Fatal(err)
+			}
+			err := j.Restore(t).Rebase(prev, parse(t, c.fixed))
+			if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+				t.Fatalf("want %q: %v", c.want, err)
+			}
+		})
+	}
+}
+
 // 送信の途中で止まったステップを、直したシナリオで消したり id を変えたりしたら、置き換えたステップで二重に送らないよう再開を断る。
 // id を残していれば、送信済みとみなして次から続ける。
 func TestRebaseKeepsTheUncertainSend(t *testing.T) {

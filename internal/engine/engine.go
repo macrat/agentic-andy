@@ -81,19 +81,35 @@ func (st *State) Position() string {
 func (st *State) Rebase(prev, next *scenario.Scenario) error {
 	before, after := prev.Blocks(), next.Blocks()
 	loops := map[string]bool{}
-	present := map[string]bool{}
-	next.Walk(func(s *scenario.Step, _ scenario.Block) {
+	oldRef, newRef := map[string]string{}, map[string]string{} // ステップを含む列
+	next.Walk(func(s *scenario.Step, b scenario.Block) {
 		loops[s.ID] = s.Kind() == scenario.KindFor || s.Kind() == scenario.KindWhile
-		present[s.ID] = true
+		newRef[s.ID] = b.Ref()
 	})
-	// 終えたステップ。終えたステップの中の列(終えた分岐や繰り返し)のステップは、実行したかもしれないので終えたものとみなす。
-	done := map[string]bool{}
+	prev.Walk(func(s *scenario.Step, b scenario.Block) { oldRef[s.ID] = b.Ref() })
+	// 終えたステップ。終えたステップの中の列(終えた分岐や繰り返し)と、終えた呼び出しの関数のステップは、
+	// 実行したかもしれないので終えたものとみなす。止まった位置のある列は、その位置までを終えたものとする。
+	done, seen := map[string]bool{}, map[string]bool{}
+	for _, fr := range st.Frames {
+		for _, c := range fr.Cursors {
+			seen[c.Block] = true
+		}
+	}
 	var mark func(steps []*scenario.Step)
+	enter := func(ref string, steps []*scenario.Step) {
+		if !seen[ref] {
+			seen[ref] = true
+			mark(steps)
+		}
+	}
 	mark = func(steps []*scenario.Step) {
 		for _, s := range steps {
 			done[s.ID] = true
 			for _, b := range s.Blocks() {
-				mark(b.Steps)
+				enter(b.Ref(), b.Steps)
+			}
+			if f := prev.Functions[s.Call]; f != nil {
+				enter(scenario.FuncRef(s.Call), f.Steps)
 			}
 		}
 	}
@@ -133,9 +149,14 @@ func (st *State) Rebase(prev, next *scenario.Scenario) error {
 		}
 		frames[i] = n
 	}
-	// 続きから実行するところを、直す前と直したあとで比べる。
+	// 続きから実行するところを、直す前と直したあとで比べる。見るのは移したステップだけ
+	// (これから呼ぶのをやめた関数や、新しく足した呼び出しの中のステップは、移したのではない)。
 	was, will := ahead(prev, st.Frames, st.Pending), ahead(next, frames, st.Pending)
-	for _, id := range slices.Sorted(maps.Keys(present)) {
+	wasPassed, nowPassed := passed(prev, st.Frames, st.Pending), passed(next, frames, st.Pending)
+	for _, id := range slices.Sorted(maps.Keys(newRef)) {
+		if newRef[id] == oldRef[id] && wasPassed[id] == nowPassed[id] {
+			continue
+		}
 		switch {
 		case done[id] && !was[id] && will[id]:
 			return fmt.Errorf("直したシナリオでは、終えたステップ %s が続きから実行するところ(続きの位置より後ろ、これから呼ぶ関数、続いている繰り返しなど)にあるので、再開すると二重に実行します。ステップの順番を変えずに直してください", id)
@@ -145,6 +166,31 @@ func (st *State) Rebase(prev, next *scenario.Scenario) error {
 	}
 	st.Frames = frames
 	return nil
+}
+
+// passed は、frames の止まった列で、続きの位置より前にあるステップ。
+func passed(sc *scenario.Scenario, frames []*Frame, pending string) map[string]bool {
+	blocks := sc.Blocks()
+	r := map[string]bool{}
+	for _, fr := range frames {
+		for _, c := range fr.Cursors {
+			if b, ok := blocks[c.Block]; ok {
+				for _, s := range b.Steps[:resumeIndex(b.Steps, c, pending)] {
+					r[s.ID] = true
+				}
+			}
+		}
+	}
+	return r
+}
+
+// resumeIndex は、列 steps で続きから実行する最初の位置。送信の途中のステップ pending は送ったものとして飛ばす。
+func resumeIndex(steps []*scenario.Step, c *Cursor, pending string) int {
+	at := position(steps, c.Next)
+	if c.Next != "" && c.Next == pending {
+		at++
+	}
+	return at
 }
 
 // ahead は、frames の位置から続けたときに実行しうるステップ。続きの位置から後ろのステップと、その中の列、
@@ -174,11 +220,7 @@ func ahead(sc *scenario.Scenario, frames []*Frame, pending string) map[string]bo
 			if c.Loop != nil { // 次の回で、列のはじめからまた実行する
 				add(b.Steps)
 			}
-			at := position(b.Steps, c.Next)
-			if c.Next != "" && c.Next == pending {
-				at++
-			}
-			add(b.Steps[at:])
+			add(b.Steps[resumeIndex(b.Steps, c, pending):])
 		}
 	}
 	delete(r, pending)
