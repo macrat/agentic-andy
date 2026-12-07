@@ -950,3 +950,27 @@ func TestRebaseRefusesToMoveDoneStepsIntoTheCurrentLoop(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRebaseRefusesToChangeTheKindOfTheCurrentLoop(t *testing.T) {
+	prev := parse(t, `{"steps": [
+		{"id": "l", "for": "x", "in": "[1, 2]", "do": [
+			{"id": "p", "op": "store.set", "args": {"key": "p", "value": 1}},
+			{"id": "bad", "set": {"n": "1"}}
+		]}
+	]}`)
+	m, j := newMachine(t, prev, catalog())
+	m.State.Frames[0].Cursors = []*engine.Cursor{{Block: scenario.MainRef, Next: ""},
+		{Block: "l/do", Next: "bad", Loop: &engine.Loop{Step: "l", Items: []any{1.0, 2.0}, Pos: 1}}}
+	if err := j.Save(m.State); err != nil {
+		t.Fatal(err)
+	}
+	fixed := parse(t, `{"steps": [
+		{"id": "l", "while": "true", "do": [
+			{"id": "p", "op": "store.set", "args": {"key": "p", "value": 1}},
+			{"id": "bad", "set": {"n": "1"}}
+		]}
+	]}`)
+	if err := j.Restore(t).Rebase(prev, fixed); err == nil || !strings.Contains(err.Error(), "同じ種類の繰り返し") {
+		t.Fatalf("for を while に変えたのに続けます: %v", err)
+	}
+}

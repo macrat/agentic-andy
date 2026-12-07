@@ -186,7 +186,7 @@ const TriggerVar = "trigger"
 // Check はシナリオのエラーを探し、読むもの・送るものを洗い出す。
 func Check(s *Scenario, cat Catalog, opts CheckOptions) *Report {
 	c := &checker{s: s, cat: cat, opts: opts, report: &Report{}, reads: map[string]*Type{}, sends: map[string][]Value{},
-		secrets: map[SecretUse]bool{}, exprs: map[string]*Expr{}, calls: map[string]*assumption{}, limits: map[string]LimitUse{},
+		secrets: map[SecretUse]bool{}, exprs: map[string]compiled{}, calls: map[string]*assumption{}, limits: map[string]LimitUse{},
 		yields: map[Problem]bool{}}
 	c.structure()
 	if !c.report.OK() {
@@ -218,7 +218,7 @@ type checker struct {
 	reads   map[string]*Type
 	sends   map[string][]Value
 	secrets map[SecretUse]bool
-	exprs   map[string]*Expr
+	exprs   map[string]compiled
 	// calls は調べている途中の関数についての仮定。
 	calls  map[string]*assumption
 	limits map[string]LimitUse
@@ -506,16 +506,22 @@ func assigned(steps []*Step) []string {
 // expr は式をコンパイルし、エラーなら記録して nil を返す。
 func (c *checker) expr(step, src string, scope []string) *Expr {
 	key := strings.Join(scope, ",") + "\x00" + src
-	if e, ok := c.exprs[key]; ok {
-		return e
+	r, ok := c.exprs[key]
+	if !ok {
+		r.e, r.err = CompileExpr(src, scope)
+		c.exprs[key] = r
 	}
-	e, err := CompileExpr(src, scope)
-	if err != nil {
-		// 書き方のエラーは型によらないので、型が固まるのを待たずに出す(結果を覚えるので 2 度目は来ない)。
-		c.report.add(Problem{Step: step, Message: err.Error()})
+	if r.err != nil {
+		// 書き方のエラーは型によらないので、型が固まるのを待たずに出す。同じ式を書いたステップごとに出す。
+		c.report.add(Problem{Step: step, Message: r.err.Error()})
 	}
-	c.exprs[key] = e
-	return e
+	return r.e
+}
+
+// compiled は、コンパイルした式とそのエラー。
+type compiled struct {
+	e   *Expr
+	err error
 }
 
 // eval は式の型と出どころ。値を 1 つも返さない式(いつも失敗する式)はエラーにする。

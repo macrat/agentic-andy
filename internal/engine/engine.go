@@ -80,13 +80,16 @@ func (st *State) Position() string {
 //   - 止まった位置の関数や繰り返しが消えた。
 func (st *State) Rebase(prev, next *scenario.Scenario) error {
 	before, after := prev.Blocks(), next.Blocks()
-	loops := map[string]bool{}
+	oldKind, newKind := map[string]scenario.StepKind{}, map[string]scenario.StepKind{}
 	oldRef, newRef := map[string]string{}, map[string]string{} // ステップを含む列
 	next.Walk(func(s *scenario.Step, b scenario.Block) {
-		loops[s.ID] = s.Kind() == scenario.KindFor || s.Kind() == scenario.KindWhile
+		newKind[s.ID] = s.Kind()
 		newRef[s.ID] = b.Ref()
 	})
-	prev.Walk(func(s *scenario.Step, b scenario.Block) { oldRef[s.ID] = b.Ref() })
+	prev.Walk(func(s *scenario.Step, b scenario.Block) {
+		oldKind[s.ID] = s.Kind()
+		oldRef[s.ID] = b.Ref()
+	})
 	// 終えたステップ。終えたステップの中の列(終えた分岐や繰り返し)と、終えた呼び出しの関数のステップは、
 	// 実行したかもしれないので終えたものとみなす。止まった位置のある列は、その位置までを終えたものとする。
 	done, seen := map[string]bool{}, map[string]bool{}
@@ -142,8 +145,9 @@ func (st *State) Rebase(prev, next *scenario.Scenario) error {
 			} else if indexOf(b.Steps, c.Next) < 0 {
 				return fmt.Errorf("送信の途中で止まったステップ %s が、直したシナリオの同じ場所にありません。二重に送らないよう再開しません(送ったかを確かめ、id を変えずに直してください)", c.Next)
 			}
-			if c.Loop != nil && !loops[c.Loop.Step] {
-				return fmt.Errorf("止まった位置の繰り返し %s が、直したシナリオにありません", c.Loop.Step)
+			if c.Loop != nil && newKind[c.Loop.Step] != oldKind[c.Loop.Step] {
+				// for と while では止まった位置の持ち方が違うので、種類を変えたら続けられない。
+				return fmt.Errorf("止まった位置の繰り返し %s が、直したシナリオに同じ種類の繰り返し(for か while)としてありません", c.Loop.Step)
 			}
 			n.Cursors = append(n.Cursors, &nc)
 		}

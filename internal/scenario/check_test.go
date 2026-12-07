@@ -283,6 +283,13 @@ func TestSyntaxErrorInLoop(t *testing.T) {
 	}
 }
 
+func TestSameSyntaxErrorInTwoSteps(t *testing.T) {
+	r := check(t, `{"steps": [{"id": "e1", "set": {"y": "1 +"}}, {"id": "e2", "set": {"y": "1 +"}}]}`)
+	if len(r.Errors) != 2 || r.Errors[0].Step != "e1" || r.Errors[1].Step != "e2" {
+		t.Fatalf("%+v", r.Errors)
+	}
+}
+
 func TestSignatureIgnoresStepIDsButNotFlows(t *testing.T) {
 	a := check(t, `{"steps": [{"id": "a", "op": "store.set", "args": {"key": "k", "value": 1}}]}`)
 	b := check(t, `{"steps": [{"id": "b", "op": "store.set", "args": {"key": "k2", "value": 2}}]}`)
