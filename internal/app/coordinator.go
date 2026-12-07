@@ -72,7 +72,7 @@ func (a *App) Chat(msg string, files []Attachment) error {
 		used[file] = true
 		name := dir + "/" + file
 		if err := a.db.ArtifactSave(name, f.Data); err != nil {
-			return err
+			return a.dropAttachments(names, err)
 		}
 		names = append(names, name)
 		if mt := mime.TypeByExtension(strings.ToLower(path.Ext(f.Name))); mt == "image/png" || mt == "image/jpeg" {
@@ -80,7 +80,7 @@ func (a *App) Chat(msg string, files []Attachment) error {
 		}
 	}
 	if err := a.db.AddChat(&store.ChatMessage{Role: "user", Text: msg, Attachments: names}); err != nil {
-		return err
+		return a.dropAttachments(names, err)
 	}
 	if len(names) > 0 {
 		t.text += "\n\n[添付ファイル(アーティファクトとして保存済み。artifact.read で読める)]\n- " + strings.Join(names, "\n- ")
@@ -88,6 +88,17 @@ func (a *App) Chat(msg string, files []Attachment) error {
 	a.bus.Publish(TopicChat, nil)
 	a.coord.enqueue(t)
 	return nil
+}
+
+// dropAttachments は、発言を残せなかったときに、保存した添付を消して err を返す。
+func (a *App) dropAttachments(names []string, err error) error {
+	if len(names) == 0 {
+		return err
+	}
+	if derr := a.db.DeleteArtifacts(names); derr != nil {
+		err = errors.Join(err, fmt.Errorf("保存した添付を消せません: %w", derr))
+	}
+	return err
 }
 
 // maxNotes は、次の発言に添えるお知らせの数の上限。超えたら古いものから捨てる(LLM を長く選ばないままでも、
@@ -137,8 +148,16 @@ func (c *coordinator) loop(ctx context.Context) {
 		if len(notes) > 0 {
 			t.text = "[お知らせ]\n- " + strings.Join(notes, "\n- ") + "\n\n" + t.text
 		}
-		if err := c.run(ctx, t); errors.Is(err, errNoCoordinator) && t.note != "" {
-			c.note(t.note)
+		if err := c.run(ctx, t); errors.Is(err, errNoCoordinator) {
+			// 答えられないので、添えたお知らせは次に答えるときに添える。
+			c.mu.Lock()
+			c.notes = append(notes, c.notes...)
+			c.mu.Unlock()
+			if t.note != "" {
+				c.note(t.note)
+			} else {
+				c.a.notify("答えられませんでした: " + err.Error())
+			}
 		} else if err != nil && ctx.Err() == nil {
 			c.a.log.Error("コーディネーターが答えられません", "err", err)
 			c.a.notify("答えられませんでした: " + err.Error())
@@ -178,7 +197,12 @@ func (c *coordinator) run(ctx context.Context, t turn) error {
 	history = append(history, llm.Message{Role: "user", Text: t.text, Images: t.images})
 	history, answer, err := ag.Run(ctx, history)
 	if ctx.Err() != nil {
-		return ctx.Err() // 終わるときに止めたので、答えられなかったことにしない
+		// 終わるときに止めた。それまでのツールの呼び出しは残す(答えられなかったとは知らせない)。
+		history = append(history, llm.Message{Role: "assistant", Text: "(アプリを終了したため、答えの途中で止まりました)"})
+		if err := c.a.saveHistory(history); err != nil {
+			c.a.log.Error("コーディネーターとの会話を保存できません", "err", err)
+		}
+		return ctx.Err()
 	}
 	if err != nil {
 		// 答えられなかったことを会話に残す(利用者の発言が続かないように。次の回で LLM が気づけるように)。

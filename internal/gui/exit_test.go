@@ -196,4 +196,15 @@ func TestCloserInterrupt(t *testing.T) {
 	if _, p, _ := l2.state(); p != 0 {
 		t.Fatal("閉じ終えたのに仮の記録を残しました")
 	}
+	// ダイアログで見せている途中(まだ見ていない)なら、閉じた結果のエラーを残す。
+	var l3 exitLog
+	c = newCloser(l3.exit(released(), errors.New("disk full")), slog.New(slog.DiscardHandler))
+	c.wait(time.Second)
+	if c.result() == nil {
+		t.Fatal("見せるエラーがありません")
+	}
+	c.interrupt()
+	if r, _, _ := l3.state(); len(r) != 1 {
+		t.Fatalf("見ていないエラーを残しません: %q", r)
+	}
 }

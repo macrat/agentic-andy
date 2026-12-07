@@ -114,8 +114,8 @@ func (c *closer) end(d time.Duration) bool {
 	return c.wait(d)
 }
 
-// interrupt は、待たずに終わる前に呼ぶ。閉じている途中なら仮の記録を残す(閉じ始めてはいない。ほかが記録を
-// 書いている途中なら待たない)。
+// interrupt は、待たずに終わる前に呼ぶ。閉じている途中なら仮の記録を残し、閉じ終えていれば、まだ届けていない
+// 結果のエラーを残す(閉じ始めてはいない。ほかが記録を書いている途中なら待たない)。
 func (c *closer) interrupt() {
 	if !c.started.Load() || !c.mu.TryLock() {
 		return
@@ -123,6 +123,7 @@ func (c *closer) interrupt() {
 	defer c.mu.Unlock()
 	select {
 	case <-c.done:
+		c.settle() // 閉じた結果のエラーを、ダイアログで見せている途中でも残す
 	default:
 		c.pending()
 	}

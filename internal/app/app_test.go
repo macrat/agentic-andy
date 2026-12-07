@@ -1282,14 +1282,15 @@ func TestFailureWithoutCoordinator(t *testing.T) {
 	if err := a.SaveSettings(s); err != nil {
 		t.Fatal(err)
 	}
-	a.reportFailure(&store.Run{ID: "r1", TaskID: "t1", ErrorStep: "send"}, investigationRecord{Investigation: Investigation{Cause: "要素がありません"}})
-	waitFor(t, "失敗カードを出さない", func() bool {
-		msgs, _ := a.db.Chat(0, 10)
-		return slices.ContainsFunc(msgs, func(m *store.ChatMessage) bool { return m.CardKind == store.CardFailure })
-	})
+	for _, id := range []string{"r1", "r2"} {
+		a.reportFailure(&store.Run{ID: id, TaskID: "t1", ErrorStep: "send"}, investigationRecord{Investigation: Investigation{Cause: "要素がありません"}})
+	}
+	waitFor(t, "失敗カードを出さない", func() bool { msgs, _ := a.db.Chat(0, 10); return len(msgs) == 2 })
 	msgs, _ := a.db.Chat(0, 10)
-	if len(msgs) != 1 {
-		t.Fatalf("失敗カードのほかに出しました: %+v", msgs[0])
+	for _, m := range msgs {
+		if m.CardKind != store.CardFailure {
+			t.Fatalf("失敗カードのほかに出しました: %+v", m)
+		}
 	}
 	s.Coordinator = "fake/fake-model"
 	if err := a.SaveSettings(s); err != nil {
@@ -1300,7 +1301,7 @@ func TestFailureWithoutCoordinator(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "答えない", func() bool { return len(e.llm.Requests()) > 0 })
-	if req := string(e.llm.Requests()[0]); !strings.Contains(req, "実行 r1 がステップ send で失敗し") {
+	if req := string(e.llm.Requests()[0]); !strings.Contains(req, "実行 r1 がステップ send で失敗し") || !strings.Contains(req, "実行 r2 がステップ send で失敗し") {
 		t.Fatalf("失敗を伝えていません: %s", req)
 	}
 }

@@ -212,6 +212,18 @@ func (d *DB) DeleteArtifactsBefore(t time.Time) (int, error) {
 	return int(n), d.sweepContent()
 }
 
+// DeleteArtifacts は名前のアーティファクトを消し、どの行も指していない中身のファイルを片付ける。
+func (d *DB) DeleteArtifacts(names []string) error {
+	d.artifactMu.Lock() // 保存と重ねない
+	defer d.artifactMu.Unlock()
+	for _, name := range names {
+		if _, err := d.db.Exec(`DELETE FROM artifacts WHERE name = ?`, name); err != nil {
+			return err
+		}
+	}
+	return d.sweepContent()
+}
+
 // sweepContent は、どの行も指していない中身のファイルを消す。
 func (d *DB) sweepContent() error {
 	root, err := d.openContent()

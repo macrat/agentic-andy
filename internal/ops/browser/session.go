@@ -229,8 +229,17 @@ const sameTabJS = `(() => {
 	}, true);
 	const submit = HTMLFormElement.prototype.submit;
 	HTMLFormElement.prototype.submit = function () { self(this); return submit.call(this) };
-	// 開くページがなければ、ポップアップを止められたときと同じく null を返す(返したウィンドウに書くと、今のページを書き換えるため)。
-	window.open = function (url) { if (url) location.assign(url); return null };
+	// 開くページがなければ、あとで URL を入れたときに同じタブで開く代わりのウィンドウを返す(書き込みは
+	// 今のページに届かない、どこにも出ない文書にする)。
+	window.open = function (url) {
+		if (url) { location.assign(url); return null }
+		const go = u => location.assign(String(u));
+		const loc = { assign: go, replace: go, set href(u) { go(u) }, get href() { return "about:blank" } };
+		const w = { closed: false, opener: window, document: document.implementation.createHTMLDocument(""),
+			close() {}, focus() {}, blur() {}, print() {}, postMessage() {} };
+		Object.defineProperty(w, "location", { get: () => loc, set: go });
+		return w;
+	};
 })()`
 
 // guard は、許したオリジンの外へのページ移動を止める。
@@ -251,8 +260,12 @@ func (s *session) guard(paused iter.Seq2[fetch.EventRequestPaused, error]) {
 				s.blockedFrames = map[cdp.FrameID]string{}
 			}
 			s.blockedFrames[ev.FrameID] = ev.Request.URL
-		} else if ok && s.noResend && ev.Request.Method == "POST" && s.isTop(ev.FrameID) {
-			ok, s.blocked = false, "フォームの送信をやり直すことになるので、ページの読み込みを止めました: "+ev.Request.URL
+		} else if ok && s.noResend && s.isTop(ev.FrameID) {
+			// 履歴の移動で読み込む最初のページだけを見る(そのページが読み込んでから送るフォームは止めない)。
+			s.noResend = false
+			if ev.Request.Method == "POST" {
+				ok, s.blocked = false, "フォームの送信をやり直すことになるので、ページの読み込みを止めました: "+ev.Request.URL
+			}
 		}
 		s.mu.Unlock()
 		// 答えられないのは、読み込みが取り消されたか、ブラウザとの接続が切れたとき。前者は誰も待たず、後者は次の操作がエラーになる。

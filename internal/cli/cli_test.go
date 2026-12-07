@@ -206,3 +206,27 @@ func TestMCPServer(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+// serve は、MCP のクライアントとつながるパイプが閉じたら終わる。
+func TestServeEndsWhenTheClientCloses(t *testing.T) {
+	keyringMock(t)
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	w.Close()
+	done := make(chan int)
+	go func() {
+		var out, errb bytes.Buffer
+		done <- Run(context.Background(), []string{"-data", t.TempDir(), "serve"}, IO{In: r, Out: &out, Err: &errb})
+	}()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("終了コード %d", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("クライアントが閉じても終わりません")
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	goio "io"
+	"os"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -14,7 +15,8 @@ import (
 )
 
 // serve はタスクをスケジュールに沿って実行し、標準入出力で MCP サーバーとして CLI と同じ機能を出す。
-// MCP の接続が閉じても(標準入力がない常駐のサービスでも)、止められるまでタスクを実行し続ける。
+// 標準入力が MCP のクライアントとつながるパイプなら、クライアントが閉じたら終わる(ロックを持って残り続けない)。
+// そうでなければ(常駐のサービスで標準入力がないときなど)、止められるまでタスクを実行し続ける。
 // MCP の操作は利用者が CLI で行うのと同じ扱いで、承認を求めない。秘密情報の値は出さない。
 func serve(ctx context.Context, a *app.App, io IO) error {
 	if err := a.Start(); err != nil {
@@ -25,8 +27,20 @@ func serve(ctx context.Context, a *app.App, io IO) error {
 	if err != nil && !errors.Is(err, goio.EOF) && !errors.Is(err, context.Canceled) {
 		return err
 	}
-	<-ctx.Done()
+	if !fromClient(io.In) {
+		<-ctx.Done()
+	}
 	return nil
+}
+
+// fromClient は、標準入力が、ほかのプログラム(MCP のクライアント)とつながるパイプかソケットか。
+func fromClient(in goio.Reader) bool {
+	f, ok := in.(*os.File)
+	if !ok {
+		return false
+	}
+	fi, err := f.Stat()
+	return err == nil && fi.Mode()&(os.ModeNamedPipe|os.ModeSocket) != 0
 }
 
 // nopWriteCloser は、MCP の接続が閉じても標準出力を閉じない。

@@ -537,6 +537,27 @@ func TestUncertainSendIsNotRepeated(t *testing.T) {
 	}
 }
 
+// 送ってから失敗したステップは、再開しても上限の回数に二度数えない。
+func TestSentThenFailedIsCountedOnce(t *testing.T) {
+	send := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.send"}, Sends: true,
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+			c.Sent("https://example.com", "送信")
+			return nil, errors.New("500 Internal Server Error")
+		}}
+	s := parse(t, `{"steps": [{"id": "s", "op": "test.send"}, {"id": "t", "set": {"n": "1"}}]}`)
+	m, j := newMachine(t, s, catalog(send))
+	if out := m.Run(context.Background()); out.Status != engine.Failed {
+		t.Fatalf("%+v", out)
+	}
+	m2 := &engine.Machine{Scenario: s, Ops: catalog(send), State: j.Restore(t), Journal: j, Env: m.Env}
+	if out := m2.Run(context.Background()); out.Status != engine.Succeeded {
+		t.Fatalf("%+v", out)
+	}
+	if n, _ := j.CountSince("s", time.Time{}); n != 1 {
+		t.Fatalf("上限の回数に %d 回数えました", n)
+	}
+}
+
 // 送ったあとで止まったステップの結果は分からないので、結果を変数に入れるステップなら、結果がないまま先へ進まない。
 // as を外して直せば、送信済みとみなして続ける。
 func TestUncertainSendWithResultStops(t *testing.T) {

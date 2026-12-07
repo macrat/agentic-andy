@@ -24,6 +24,8 @@ type State struct {
 	// Pending は、送信している途中のステップの id。送信の途中で止まったか、送ったあとで失敗すると残り、
 	// 再開したときは送信済みとみなして先へ進む(二重に送らないため)。
 	Pending string `json:"pending,omitempty"`
+	// Counted は、Pending のステップを上限の回数にもう数えたか(再開で二度数えないため)。
+	Counted bool `json:"counted,omitempty"`
 }
 
 type Frame struct {
@@ -461,13 +463,13 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 			}
 		}
 		m.log(Event{Step: p, Kind: EventUncertain, Message: "送ったあとで止まったため、二重に送らないよう、送信済みとみなして次のステップから続けます"})
-		if ix, ok := m.index[p]; ok {
+		if ix, ok := m.index[p]; ok && !m.State.Counted {
 			m.log(Event{Step: p, Kind: EventOp, Message: ix.step.Op}) // 送ったものとして、上限の回数に数える
 		}
 		if err := m.takeLogErr(); err != nil {
 			return Outcome{Status: Failed, Step: p, Error: err.Err.Error()}
 		}
-		m.State.Pending = ""
+		m.State.Pending, m.State.Counted = "", false
 		// 送信の途中のステップが列ごと消えていれば、終えたものとして抜けている(Rebase)。
 		if atPending {
 			fr.Cursors[len(fr.Cursors)-1].Next = m.nextID(m.index[p])
@@ -838,6 +840,9 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 		if sent || x.wasShared() {
 			// 送ってから(問い合わせで外へ渡してから)失敗したものも、上限の回数に数える。
 			m.log(Event{Step: s.ID, Kind: EventOp, Message: s.Op})
+			if op.Sends {
+				m.counted(s.ID)
+			}
 		}
 		if !sent && (op.Sends || x.unsaved) {
 			// 何も送らずに失敗したので、再開したらこのステップをやり直す。
@@ -848,7 +853,22 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 		return nil, err
 	}
 	m.log(Event{Step: s.ID, Kind: EventOp, Message: s.Op, Data: summarize(v)})
+	if op.Sends {
+		m.counted(s.ID)
+	}
 	return v, nil
+}
+
+// counted は、送信の途中として保存してあるステップ id を、上限の回数に数えたことを保存する(次の保存までに止まって
+// 再開しても、二度数えないため)。保存できなければ再開で数え直すだけで、上限を超えて送ることはないので、
+// この操作の失敗にはしない(保存できないことは、次の保存がエラーにする)。
+func (m *Machine) counted(id string) {
+	if m.parent != nil {
+		return // ツールのシナリオの状態は保存しない
+	}
+	m.State.Pending, m.State.Counted = id, true
+	_ = m.Journal.Save(m.State)
+	m.State.Pending, m.State.Counted = "", false
 }
 
 // summarize は記録に残す値を、大きすぎない形にする。

@@ -348,9 +348,14 @@ func TestPageSideEffects(t *testing.T) {
 	t.Cleanup(other.Close)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if r.URL.Path == "/paid" {
+			fmt.Fprint(w, `<h1 id="paid">支払いました</h1>`)
+			return
+		}
 		fmt.Fprintf(w, `<!doctype html><script>const log = s => { document.getElementById("log").textContent += s + ";" }</script>
 			<p id="log"></p>
-			<button id="print" onclick="const w = window.open(); if (w) w.document.write('印刷'); log('print')">印刷</button>
+			<button id="print" onclick="const w = window.open(); w.document.write('印刷'); log('print')">印刷</button>
+			<button id="pay" onclick="const w = window.open(''); setTimeout(() => { w.location.href = '/paid' }, 50)">支払う</button>
 			<textarea id="memo"></textarea>
 			<nav style="display: none"><a href="#">ログイン</a></nav><button>ログイン する</button>
 			<table><tr><td>税込</td><td>1,100</td></tr></table>
@@ -364,10 +369,12 @@ func TestPageSideEffects(t *testing.T) {
 		{"id": "wait", "op": "browser.wait", "args": {"selector": "text=ログイン", "timeout": 3}},
 		{"id": "log", "op": "browser.text", "args": {"selector": "#log"}, "as": "log"},
 		{"id": "memo2", "op": "browser.text", "args": {"selector": "#memo"}, "as": "memo"},
-		{"id": "cell", "op": "browser.text", "args": {"selector": "xpath=//td[2]/text()"}, "as": "cell"}
-	], "output": "[$log, $memo, $cell]"}`, srv.URL))
+		{"id": "cell", "op": "browser.text", "args": {"selector": "xpath=//td[2]/text()"}, "as": "cell"},
+		{"id": "pay", "op": "browser.click", "args": {"selector": "#pay"}},
+		{"id": "paid", "op": "browser.text", "args": {"selector": "#paid"}, "as": "paid"}
+	], "output": "[$log, $memo, $cell, $paid]"}`, srv.URL))
 	out, j := testutil.Run(t, s, catalog(), testutil.NewServices())
-	if out.Status != engine.Succeeded || !reflect.DeepEqual(out.Output, []any{"print;", "一行目\n二行目", "1,100"}) {
+	if out.Status != engine.Succeeded || !reflect.DeepEqual(out.Output, []any{"print;", "一行目\n二行目", "1,100", "支払いました"}) {
 		t.Fatalf("%+v %+v", out, j.Events)
 	}
 }
