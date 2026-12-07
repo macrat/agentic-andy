@@ -35,7 +35,9 @@ const uiPage = `<!doctype html><html><head><title>ui</title><style>
 <span style="display: none">送る</span><button style="text-transform: uppercase" onclick="log('send')">送る (send)</button>
 <select id="pref" style="display: none" onchange="log('pref=' + this.value)"><option value="13">東京都</option><option value="27">大阪府</option></select>
 <table id="t"><tr></tr><tr><th>名前</th><th>金額</th></tr><tr><td>交通費</td><td>1,200</td></tr><tr><td>書籍代</td><td>3,000</td></tr></table>
-<p id="spinner">読み込み中</p><script>setTimeout(() => document.getElementById("spinner").remove(), 400)</script>
+<p id="spinner">読み込み中</p>
+<p id="busy">処理中</p><p>処理中の一覧</p><script>setTimeout(() => document.getElementById("busy").style.display = "none", 400)</script>
+<a href="#" onclick="log('in')">入る<span style="display: none">入る</span></a><script>setTimeout(() => document.getElementById("spinner").remove(), 400)</script>
 <button onclick="log(confirm('削除しますか?') ? 'yes' : 'no')">削除</button>
 <button id="ask" onclick="log('name=' + prompt('名前は?'))">質問</button>
 <input type="submit" value="送信" onclick="log('submit')">
@@ -87,6 +89,8 @@ func TestInteractions(t *testing.T) {
 		{"id": "table", "op": "browser.table", "args": {"selector": "#t"}, "as": "rows"},
 		{"id": "cell", "op": "browser.texts", "args": {"selector": "xpath=//table//tr[4]/td"}, "as": "third"},
 		{"id": "loaded", "op": "browser.wait", "args": {"selector": "#spinner", "state": "hidden"}},
+		{"id": "loaded2", "op": "browser.wait", "args": {"selector": "text=処理中", "state": "hidden"}},
+		{"id": "in", "op": "browser.click", "args": {"selector": "text=入る"}},
 		{"id": "no", "op": "browser.click", "args": {"selector": "text=削除"}, "as": "d1"},
 		{"id": "yes", "op": "browser.click", "args": {"selector": "text=削除", "dialog": "accept"}},
 		{"id": "ask", "op": "browser.click", "args": {"selector": "#ask", "dialog": "accept", "dialog_text": "アリス"}},
@@ -106,7 +110,7 @@ func TestInteractions(t *testing.T) {
 		t.Fatalf("%+v %+v", out, j.Events)
 	}
 	got := out.Output.(map[string]any)
-	wantLog := "memo=a;memo=;memo=b;next;C+S+K;F5;dbl;ctx;shift-click;item;agree=true;login;news=true;send;send;pref=27;no;yes;name=アリス;submit;"
+	wantLog := "memo=a;memo=;memo=b;next;C+S+K;F5;dbl;ctx;shift-click;item;agree=true;login;news=true;send;send;pref=27;in;no;yes;name=アリス;submit;"
 	if got["log"] != wantLog {
 		t.Errorf("起きたこと:\n got %v\nwant %v", got["log"], wantLog)
 	}

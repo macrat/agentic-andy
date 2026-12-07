@@ -469,7 +469,7 @@ var wait = &engine.Op{
 		if err != nil {
 			return nil, err
 		}
-		js := fmt.Sprintf(`%s.some(e => e.checkVisibility())`, sel.call())
+		js := fmt.Sprintf(`%s.some(e => e.checkVisibility())`, sel.all())
 		deadline := time.Now().Add(limit)
 		for {
 			if err := s.explain(nil); err != nil {

@@ -46,10 +46,10 @@ func selector(args map[string]any) (target, error) {
 }
 
 // findJS は、要素の指し方に当てはまる要素を、文書の順に配列で返す関数。ページの中の iframe の中も探す。
-// text= は、表示されている文字が同じ要素か文字を含む要素のうち、いちばん内側のもの。ページ全体で、
-// 見えていて文字が同じもの、見えていて文字を含むもの、隠れていて文字が同じもの、隠れていて文字を含むものの順に、
-// 最初にあった組だけを返す。ボタンの input は value を文字とみなす。
-const findJS = `((kind, q) => {
+// text= は、表示されている文字が同じ要素か文字を含む要素のうち、いちばん内側のもの。文字が同じものがあれば
+// それだけを返す。prefer なら(働きかける要素を選ぶとき)、ページ全体で、見えていて文字が同じもの、見えていて
+// 含むもの、隠れていて同じもの、隠れていて含むものの順に、最初にあった組だけを返す。ボタンの input は value を文字とみなす。
+const findJS = `((kind, q, prefer) => {
 	// ページと、その中の iframe(同じオリジンのもの)の文書。
 	const docs = [];
 	const walk = d => { docs.push(d); for (const f of d.querySelectorAll("iframe, frame")) { try { if (f.contentDocument) walk(f.contentDocument) } catch {} } };
@@ -61,26 +61,33 @@ const findJS = `((kind, q) => {
 	});
 	const norm = s => (s || "").replace(/\s+/g, " ").trim();
 	const want = norm(q);
-	const label = e => e.tagName === "INPUT" && ["button", "submit", "reset"].includes(e.type) ? e.value : e.innerText;
-	// innerText は重いので、空白を除いた textContent に含まれる要素だけを調べる(大文字と小文字は、
-	// text-transform で変わるので区別しない)。
-	const bare = want.replace(/ /g, "").toLowerCase();
+	// innerText は重いので、空白を除いた textContent に含まれる要素だけを、一度ずつ調べる。
+	// 大文字と小文字は text-transform で変わるので区別しない。
+	const bare = want.replace(/ /g, "");
+	const near = t => { t = (t || "").replace(/\s+/g, ""); return t.toLowerCase().includes(bare.toLowerCase()) || t.toUpperCase().includes(bare.toUpperCase()) };
 	const all = docs.flatMap(d => Array.from(d.body ? d.body.querySelectorAll("*") : []))
-		.filter(e => e.tagName === "INPUT" || (e.textContent || "").replace(/\s+/g, "").toLowerCase().includes(bare));
-	const hit = f => {
-		const xs = all.filter(e => f(norm(label(e))));
-		return xs.filter(e => !xs.some(x => x !== e && e.contains(x)));
-	};
-	const shown = e => !e.checkVisibility || e.checkVisibility();
-	const exact = hit(s => s === want), part = hit(s => s.includes(want));
-	for (const xs of [exact.filter(shown), part.filter(shown), exact, part]) if (xs.length) return xs;
+		.filter(e => e.tagName === "INPUT" || near(e.textContent));
+	const text = new Map(all.map(e => [e, norm(e.tagName === "INPUT" && ["button", "submit", "reset"].includes(e.type) ? e.value : e.innerText)]));
+	const inner = xs => xs.filter(e => !xs.some(x => x !== e && e.contains(x)));
+	const same = e => text.get(e) === want, has = e => text.get(e).includes(want);
+	const shown = all.filter(e => !e.checkVisibility || e.checkVisibility());
+	const tiers = prefer ? [[shown, same], [shown, has], [all, same], [all, has]] : [[all, same], [all, has]];
+	for (const [xs, f] of tiers) {
+		const hit = inner(xs.filter(f));
+		if (hit.length) return hit;
+	}
 	return [];
 })`
 
-func (t target) call() string {
+func (t target) call() string { return t.js(true) }
+
+// all は、当てはまる要素を見えているかにかかわらず選ぶ JavaScript(見えるか隠れるかを待つとき)。
+func (t target) all() string { return t.js(false) }
+
+func (t target) js(prefer bool) string {
 	k, _ := json.Marshal(t.kind)
 	q, _ := json.Marshal(t.q)
-	return fmt.Sprintf("%s(%s, %s)", findJS, k, q)
+	return fmt.Sprintf("%s(%s, %s, %t)", findJS, k, q, prefer)
 }
 
 // one は、当てはまる最初の要素を指す chromedp のセレクタ。
