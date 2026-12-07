@@ -51,7 +51,7 @@ export function DataFlow({ report, previous, triggers }: { report: Report; previ
       {report.limits.length > 0 && (
         <section>
           <h4><i class="codicon codicon-dashboard" /> 送信の上限</h4>
-          {report.limits.map((l) => <div class="df-row" key={l.step}>ステップ {l.step}({l.op}): {perLabel[l.per] ?? l.per}に {l.max} 件まで</div>)}
+          {report.limits.map((l, i) => <div class="df-row" key={i}>ステップ {l.step}({l.op}): {perLabel[l.per] ?? l.per}に {l.max} 件まで</div>)}
         </section>
       )}
       {triggers && triggers.length > 0 && (

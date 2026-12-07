@@ -936,7 +936,7 @@ func TestAlertWhenAndyDBFails(t *testing.T) {
 		return slices.Equal(published, a.Alerts())
 	})
 
-	a.DismissAlerts()
+	a.DismissAlerts(a.Alerts())
 	if got := a.Alerts(); len(got) != 0 {
 		t.Fatalf("閉じたあとの知らせ: %q", got)
 	}

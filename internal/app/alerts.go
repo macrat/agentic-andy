@@ -23,10 +23,10 @@ func (a *App) Alerts() []string {
 	return slices.Clone(a.alerts)
 }
 
-// DismissAlerts は、チャットに出せなかった知らせを閉じる。
-func (a *App) DismissAlerts() {
+// DismissAlerts は、チャットに出せなかった知らせのうち、利用者が見た texts を閉じる(見る前に増えたものは残す)。
+func (a *App) DismissAlerts(texts []string) {
 	a.alertMu.Lock()
 	defer a.alertMu.Unlock()
-	a.alerts = nil
+	a.alerts = slices.DeleteFunc(a.alerts, func(t string) bool { return slices.Contains(texts, t) })
 	a.bus.Publish(TopicAlerts, nil)
 }

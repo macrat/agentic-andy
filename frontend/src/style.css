@@ -90,6 +90,8 @@ label.check, label.switch { display: inline-flex; gap: 6px; align-items: center;
 .alerts-body p { margin: 0 0 4px; }
 .alerts.notice.error { background: linear-gradient(rgba(241, 76, 76, 0.12), rgba(241, 76, 76, 0.12)) var(--bg); }
 .notice.error { background: rgba(241, 76, 76, 0.12); border-color: rgba(241, 76, 76, 0.4); }
+fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
+.main > .notice { margin: 10px 16px 0; }
 .confirm { display: inline-flex; gap: 6px; align-items: center; }
 .triggers .row { margin-bottom: 4px; }
 .triggers input { width: 280px; }

@@ -141,8 +141,13 @@ const (
 	pausedKey   = "paused"
 )
 
+// DefaultSettings は、まだ保存していないときの設定。
+func DefaultSettings() *Settings {
+	return &Settings{ArtifactDays: 365, RunDays: 30, Connections: []engine.Connection{}}
+}
+
 func (a *App) Settings() (*Settings, error) {
-	s := &Settings{ArtifactDays: 365, RunDays: 30, Connections: []engine.Connection{}}
+	s := DefaultSettings()
 	if _, err := a.db.GetSetting(settingsKey, s); err != nil {
 		return nil, err
 	}

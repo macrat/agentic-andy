@@ -124,7 +124,7 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
       )}
       {ap.problem && <div class="error-text">{ap.problem}</div>}
       {loadError && <div class="error-text">{loadError}</div>}
-      {marks.general.map((m) => <div class="error-text" key={m}>{m}</div>)}
+      {marks.general.map((m, i) => <div class="error-text" key={i}>{m}</div>)}
       {!showFlow && Object.keys(marks.byStep).length > 0 && <div class="error-text">直したシナリオのステップにエラーがあります(シナリオのフローで示します)。</div>}
       {draft && pending && (
         <div class="notice">

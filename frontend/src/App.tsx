@@ -30,7 +30,7 @@ export function App() {
         {alerts.map((t) => <p key={t}>{t}</p>)}
         {dismissError && <p>{dismissError}</p>}
       </div>
-      <button title="閉じる" onClick={() => dismiss(() => api.dismissAlerts())}><i class="codicon codicon-close" /></button>
+      <button title="閉じる" onClick={() => dismiss(() => api.dismissAlerts(alerts))}><i class="codicon codicon-close" /></button>
     </div>
   );
   if (!state) {
@@ -59,6 +59,9 @@ export function App() {
       </nav>
       {showTasks && <TaskList selected={area === "tasks" ? route[1] : undefined} />}
       <main class="main">
+        {state.settingsProblem && area !== "settings" && (
+          <div class="notice error"><i class="codicon codicon-error" />{state.settingsProblem}<button class="link" onClick={() => navigate("/settings")}>設定を開く</button></div>
+        )}
         {area === "chat" && <Chat msgs={chats} thinking={state.thinking} />}
         {area === "tasks" && (route[1] ? <TaskDetail key={route[1]} id={route[1]} /> : <div class="page empty"><p class="muted">タスクを選んでください。</p></div>)}
         {area === "runs" && route[1] && <RunDetail key={route[1]} id={route[1]} />}

@@ -33,18 +33,25 @@ type State struct {
 	SetupNeeded bool `json:"setupNeeded"`
 	Paused      bool `json:"paused"`
 	Thinking    bool `json:"thinking"`
+	// SettingsProblem は、設定を読めないときのエラー(設定画面で保存し直せば直る)。
+	SettingsProblem string `json:"settingsProblem,omitempty"`
 }
 
-func (s *Service) State() (*State, error) {
-	st, err := s.a.Settings()
-	if err != nil {
-		return nil, err
+func (s *Service) State() *State {
+	v := &State{Thinking: s.a.Thinking()}
+	if st, err := s.a.Settings(); err != nil {
+		v.SettingsProblem = settingsProblem(err)
+	} else {
+		v.SetupNeeded = st.Coordinator == ""
 	}
+	// 一時停止しているかを読めなければ、スケジュールも止まっている(そのエラーはスケジューラーが知らせる)。
 	paused, err := s.a.Paused()
-	if err != nil {
-		return nil, err
-	}
-	return &State{SetupNeeded: st.Coordinator == "", Paused: paused, Thinking: s.a.Thinking()}, nil
+	v.Paused = paused || err != nil
+	return v
+}
+
+func settingsProblem(err error) string {
+	return "設定を読めません。設定を保存し直すと直ります: " + err.Error()
 }
 
 // SettingsView は設定画面の内容。API キーは保存されているかだけを示す。
@@ -56,15 +63,17 @@ type SettingsView struct {
 	// Providers は接続先に選べるもの、LLMProviders はそのうち LLM のもの。
 	Providers    []string `json:"providers"`
 	LLMProviders []string `json:"llmProviders"`
+	// Problem は、保存した設定を読めないときのエラー(そのときは、保存し直せるよう、まだ保存していないときの設定を示す)。
+	Problem string `json:"problem,omitempty"`
 }
 
-func (s *Service) Settings() (*SettingsView, error) {
+func (s *Service) Settings() *SettingsView {
 	st, err := s.a.Settings()
-	if err != nil {
-		return nil, err
-	}
 	v := &SettingsView{Settings: st, Keys: map[string]bool{}, Providers: app.Providers, LLMProviders: llm.Providers}
-	for _, c := range st.Connections {
+	if err != nil {
+		v.Settings, v.Problem = app.DefaultSettings(), settingsProblem(err)
+	}
+	for _, c := range v.Settings.Connections {
 		has, err := s.a.HasConnectionKey(c.Name)
 		if err != nil {
 			if v.KeyErrors == nil {
@@ -74,7 +83,7 @@ func (s *Service) Settings() (*SettingsView, error) {
 		}
 		v.Keys[c.Name] = has
 	}
-	return v, nil
+	return v
 }
 
 // SaveSettings は設定を保存する。keys は入力された API キー(空の接続は変えない)。
@@ -115,9 +124,9 @@ func (s *Service) SaveSettings(st app.Settings, keys map[string]string) error {
 
 func (s *Service) SetPaused(paused bool) error { return s.a.SetPaused(paused) }
 
-// Alerts と DismissAlerts は、andy.db に書けないなどでチャットに出せなかった知らせ。
-func (s *Service) Alerts() []string { return s.a.Alerts() }
-func (s *Service) DismissAlerts()   { s.a.DismissAlerts() }
+// Alerts と DismissAlerts は、andy.db に書けないなどでチャットに出せなかった知らせ。閉じるのは画面で見せたものだけ。
+func (s *Service) Alerts() []string             { return s.a.Alerts() }
+func (s *Service) DismissAlerts(texts []string) { s.a.DismissAlerts(texts) }
 
 func (s *Service) Secrets() ([]store.SecretRef, error) { return s.a.Secrets() }
 func (s *Service) SetSecret(origin, name, value string) error {

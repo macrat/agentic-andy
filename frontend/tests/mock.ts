@@ -66,12 +66,15 @@ export function installMock(initial: { setupNeeded?: boolean } = {}) {
   const andy: Record<string, (...a: Any[]) => unknown> = {
     State: () => {
       if (s.failState) throw new Error("一時停止しているかを読めません: database is locked");
+      if (s.settingsProblem) return { setupNeeded: false, paused: s.paused, thinking: s.thinking, settingsProblem: s.settingsProblem };
       return { setupNeeded: s.settings.coordinator === "", paused: s.paused, thinking: s.thinking };
     },
     Settings: () => ({ ...s.settings, keys: s.keys, providers: ["openai", "anthropic", "google", "openai-compatible", "typesafe"],
-      llmProviders: ["openai", "anthropic", "google", "openai-compatible"] }),
+      llmProviders: ["openai", "anthropic", "google", "openai-compatible"], problem: s.settingsProblem }),
     SaveSettings: (st: Any, keys: Record<string, string>) => {
+      if (s.saveGate) return s.saveGate.then(() => { s.saveGate = undefined; return andy.SaveSettings(st, keys); });
       s.calls.push(["SaveSettings", st, keys]);
+      s.settingsProblem = undefined;
       s.settings = { ...st };
       for (const k of Object.keys(keys)) if (keys[k]) s.keys[k] = true;
       emit("settings");
@@ -82,7 +85,7 @@ export function installMock(initial: { setupNeeded?: boolean } = {}) {
       s.paused = p; emit("settings");
     },
     Alerts: () => [...s.alerts],
-    DismissAlerts: () => { s.alerts = []; emit("alerts"); },
+    DismissAlerts: (texts: string[]) => { s.alerts = s.alerts.filter((t: string) => !texts.includes(t)); emit("alerts"); },
     Secrets: () => s.secrets,
     SetSecret: (origin: string, name: string, value: string) => {
       if (!/^https?:\/\/[^/]+$/.test(origin)) throw new Error("オリジンが正しくありません");

@@ -72,7 +72,7 @@ func TestExitErrors(t *testing.T) {
 	if err := inst.RecordExitError(errors.New("三つめ")); err != nil {
 		t.Fatal(err)
 	}
-	inst.App.DismissAlerts()
+	inst.App.DismissAlerts(inst.App.Alerts())
 	gone(shown, "閉じたのに記録が残っている")
 	if b, err := os.ReadFile(records); err != nil || !strings.Contains(string(b), "三つめ") || strings.Contains(string(b), "一つめ") {
 		t.Fatalf("知らせている間に残したエラー: %q %v", b, err)
@@ -153,7 +153,7 @@ func TestExitErrorsThatCannotBeMoved(t *testing.T) {
 	if len(got) != 2 || !slices.ContainsFunc(got, func(s string) bool { return strings.Contains(s, "一つめ") }) {
 		t.Fatalf("%q", got)
 	}
-	inst.App.DismissAlerts()
+	inst.App.DismissAlerts(inst.App.Alerts())
 	closed = true
 	if err := inst.Close(); err != nil { // 消す goroutine を終わらせる
 		t.Fatal(err)

@@ -221,6 +221,44 @@ test("チャットに出せなかった知らせは、どの画面でも上端�
   await expect(banner).toContainText("結果を保存できません: disk full");
   await banner.getByTitle("閉じる").click();
   await expect(page.getByRole("alert")).toHaveCount(0);
+
+  // 閉じるのは見せた知らせだけ。見せる前に増えたものは残す。
+  await page.evaluate(() => {
+    const m = (window as any).__mock; // eslint-disable-line @typescript-eslint/no-explicit-any
+    m.alerts.push("一つめ: disk full");
+    (window as any).__andyEmit("alerts", m.alerts[0]); // eslint-disable-line @typescript-eslint/no-explicit-any
+  });
+  await expect(banner).toContainText("一つめ");
+  await page.evaluate(() => { (window as any).__mock.alerts.push("二つめ: disk full"); }); // eslint-disable-line @typescript-eslint/no-explicit-any
+  await banner.getByTitle("閉じる").click();
+  await expect(banner).toContainText("二つめ");
+  await expect(banner).not.toContainText("一つめ");
+});
+
+test("設定を読めなければ、どの画面でもそのことを示し、設定を開いて保存し直せる", async ({ page }) => {
+  await page.addInitScript(installMock, {});
+  await page.addInitScript(() => { (window as any).__mock.settingsProblem = "設定を読めません。設定を保存し直すと直ります: json: cannot unmarshal"; }); // eslint-disable-line @typescript-eslint/no-explicit-any
+  await page.goto("/");
+  await expect(page.getByText(/設定を読めません/)).toBeVisible();
+  await page.getByRole("button", { name: "設定を開く" }).click();
+  await expect(page.locator(".settings .error-text")).toContainText("設定を読めません");
+  await page.getByRole("button", { name: "保存" }).click();
+  await expect(page.getByText("保存しました")).toBeVisible();
+  await expect(page.getByText(/設定を読めません/)).toHaveCount(0);
+});
+
+test("設定を保存している間は、入力を変えさせない", async ({ page }) => {
+  await open(page, {}, "#/settings");
+  await page.evaluate(() => {
+    const m = (window as any).__mock; // eslint-disable-line @typescript-eslint/no-explicit-any
+    m.saveGate = new Promise((resolve) => { m.openGate = resolve; });
+  });
+  await page.getByRole("button", { name: "保存" }).click();
+  await expect(page.getByRole("button", { name: "接続を確かめています…" })).toBeDisabled();
+  await expect(page.locator(".settings input[type=number]").first()).toBeDisabled();
+  await page.evaluate(() => { (window as any).__mock.openGate(); }); // eslint-disable-line @typescript-eslint/no-explicit-any
+  await expect(page.getByText("保存しました")).toBeVisible();
+  await expect(page.locator(".settings input[type=number]").first()).toBeEnabled();
 });
 
 test("一時停止を切り替えられなければ、ステータスバーにエラーを出す", async ({ page }) => {

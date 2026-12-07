@@ -10,7 +10,7 @@ const (
 	TopicChat     = "chat"
 	TopicSettings = "settings"
 	TopicThinking = "thinking"
-	TopicAlerts   = "alerts" // チャットに出せない知らせが増えた(data は増えた知らせ)か、閉じた(data は nil)
+	TopicAlerts   = "alerts" // チャットに出せない知らせが増えた(data は増えた知らせ)か、閉じられた(data は nil)
 )
 
 // Bus は変化を画面に伝える。

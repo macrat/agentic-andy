@@ -15,6 +15,7 @@ import (
 	"github.com/macrat/agentic-andy/internal/engine"
 	"github.com/macrat/agentic-andy/internal/fakeai"
 	"github.com/macrat/agentic-andy/internal/secret"
+	"github.com/macrat/agentic-andy/internal/store"
 )
 
 type fakeDialogs struct{ path string }
@@ -31,7 +32,7 @@ func TestService(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "task.json")
 	s := &Service{a: a, files: fakeDialogs{file}}
 
-	st, _ := s.State()
+	st := s.State()
 	if !st.SetupNeeded {
 		t.Fatal("LLM を選ぶ前は初回セットアップを出す")
 	}
@@ -56,7 +57,7 @@ func TestService(t *testing.T) {
 	if err := s.SaveSettings(app.Settings{ArtifactDays: 1, RunDays: 1}, map[string]string{"x": "key"}); err != nil {
 		t.Fatal(err)
 	}
-	v, _ := s.Settings()
+	v := s.Settings()
 	if len(v.Keys) != 0 {
 		t.Fatal(v.Keys)
 	}
@@ -75,7 +76,7 @@ func TestService(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "保存しました") || !strings.Contains(err.Error(), "接続 down") || strings.Contains(err.Error(), "接続 local") {
 		t.Fatal(err)
 	}
-	if v, _ := s.Settings(); len(v.Settings.Connections) != 2 {
+	if v := s.Settings(); len(v.Settings.Connections) != 2 {
 		t.Fatal("つながらない接続先が保存されない", v.Settings.Connections)
 	}
 }
@@ -103,9 +104,9 @@ func TestSettingsWithLockedKeychain(t *testing.T) {
 	if err := s.SaveSettings(app.Settings{ArtifactDays: 1, RunDays: 1, Connections: conns}, nil); err != nil {
 		t.Fatal(err)
 	}
-	v, err := s.Settings()
-	if err != nil || !strings.Contains(v.KeyErrors["jev"], "鍵がかかっています") || v.Keys["jev"] {
-		t.Fatalf("設定の画面: %+v %v", v, err)
+	v := s.Settings()
+	if !strings.Contains(v.KeyErrors["jev"], "鍵がかかっています") || v.Keys["jev"] {
+		t.Fatalf("設定の画面: %+v", v)
 	}
 	err = s.SaveSettings(app.Settings{ArtifactDays: 2, RunDays: 1}, nil)
 	if err == nil || !strings.Contains(err.Error(), "設定は保存しましたが、消した接続 jev の API キーを消せません") {
@@ -113,6 +114,38 @@ func TestSettingsWithLockedKeychain(t *testing.T) {
 	}
 	if st, _ := a.Settings(); st.ArtifactDays != 2 {
 		t.Fatalf("設定を保存していない: %+v", st)
+	}
+}
+
+// 保存した設定を読めなくても、画面は開け、設定を保存し直して直せる。
+func TestUnreadableSettings(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSetting("settings", map[string]any{"runDays": "30"}); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	a, err := app.Open(app.Options{DataDir: dir, Secrets: &secret.Memory{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	s := &Service{a: a}
+	if st := s.State(); st.SetupNeeded || !strings.Contains(st.SettingsProblem, "設定を読めません") {
+		t.Fatalf("%+v", st)
+	}
+	v := s.Settings()
+	if !strings.Contains(v.Problem, "設定を読めません") || v.RunDays != 30 {
+		t.Fatalf("%+v", v)
+	}
+	if err := s.SaveSettings(*v.Settings, nil); err == nil || !strings.Contains(err.Error(), "設定は保存しましたが") {
+		t.Fatal(err) // 前の接続の API キーを消せたかはわからないので、そのことを知らせる
+	}
+	if st := s.State(); st.SettingsProblem != "" || !st.SetupNeeded {
+		t.Fatalf("保存し直しても直りません: %+v", st)
 	}
 }
 

@@ -54,8 +54,11 @@ export type Settings = {
   runDays: number; keys: Record<string, boolean>; keyErrors?: Record<string, string>;
   // providers は接続先に選べるもの、llmProviders はそのうち LLM のもの(コーディネーターなどに選べる)。
   providers: string[]; llmProviders: string[];
+  // problem は、保存した設定を読めないときのエラー(そのときは、保存し直せるよう、まだ保存していないときの設定が入る)。
+  problem?: string;
 };
-export type State = { setupNeeded: boolean; paused: boolean; thinking: boolean };
+// settingsProblem は、設定を読めないときのエラー(設定画面で保存し直せば直る)。
+export type State = { setupNeeded: boolean; paused: boolean; thinking: boolean; settingsProblem?: string };
 export type SaveTaskResult = { task?: Task; approval?: string; problems?: Report };
 export type Attachment = { name: string; data: string }; // data は base64
 
@@ -83,10 +86,10 @@ function call<T>(method: string, ...args: unknown[]): Promise<T> {
 export const api = {
   state: () => call<State>("State"),
   settings: () => call<Settings>("Settings"),
-  saveSettings: (s: Omit<Settings, "keys" | "providers" | "llmProviders">, keys: Record<string, string>) => call<void>("SaveSettings", s, keys),
+  saveSettings: (s: Omit<Settings, "keys" | "providers" | "llmProviders" | "problem">, keys: Record<string, string>) => call<void>("SaveSettings", s, keys),
   setPaused: (p: boolean) => call<void>("SetPaused", p),
   alerts: () => call<string[]>("Alerts"),
-  dismissAlerts: () => call<void>("DismissAlerts"),
+  dismissAlerts: (texts: string[]) => call<void>("DismissAlerts", texts),
   secrets: () => call<SecretRef[]>("Secrets"),
   setSecret: (origin: string, name: string, value: string) => call<void>("SetSecret", origin, name, value),
   deleteSecret: (origin: string, name: string) => call<void>("DeleteSecret", origin, name),

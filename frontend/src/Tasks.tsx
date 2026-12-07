@@ -65,8 +65,7 @@ export function TaskDetail({ id }: { id: string }) {
   const [problems, setProblems] = useCheck(draft?.scenario, draft?.triggers);
   const reset = (d?: TaskSpec) => setDraft(d);
 
-  if (loadError) return <div class="page"><div class="error-text">{loadError}</div></div>;
-  if (!isNew && !task) return <div class="page" />;
+  if (!isNew && !task) return <div class="page">{loadError && <div class="error-text">{loadError}</div>}</div>;
   const shown = draft ?? fromTask(task!);
   const report = draft ? problems : task?.active?.report;
   const marks = errorMarks(draft ? problems?.errors : undefined);
@@ -109,8 +108,9 @@ export function TaskDetail({ id }: { id: string }) {
         </div>
       )}
       {[task?.active, task?.pending].map((v) => v?.problem && <div class="error-text" key={v.version}>バージョン {v.version}: {v.problem}</div>)}
+      {loadError && <div class="error-text">{loadError}</div>}
       {error && <div class="error-text">{error}</div>}
-      {marks.general.map((m) => <div class="error-text" key={m}>{m}</div>)}
+      {marks.general.map((m, i) => <div class="error-text" key={i}>{m}</div>)}
 
       <h3>起動のきっかけ</h3>
       <TriggersEditor triggers={shown.triggers} onChange={(triggers) => edit({ triggers })} />

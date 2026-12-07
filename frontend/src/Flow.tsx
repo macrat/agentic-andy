@@ -161,7 +161,7 @@ function Node({ step, index, steps, path, scenario, marks, edit }: NodeProps) {
         </div>
         {step.note && <div class="flow-note">{step.note}</div>}
         {stopped && <div class="flow-stop"><i class="codicon codicon-debug-pause" /> ここで止まりました{marks?.stoppedReason ? `: ${marks.stoppedReason}` : ""}</div>}
-        {errors.map((e) => <div class="flow-error" key={e}><i class="codicon codicon-error" /> {e}</div>)}
+        {errors.map((e, i) => <div class="flow-error" key={i}><i class="codicon codicon-error" /> {e}</div>)}
         {editing && edit && <StepEditor step={step} onSave={(s) => { edit([...path, index], s); setEditing(false); }} onCancel={() => setEditing(false)} />}
       </div>
       {open && children.map((k) => (
