@@ -87,7 +87,7 @@ func (a *App) tools(r role) []*agent.Tool {
 				if investigating {
 					return "", errRefused
 				}
-				res, err := a.SaveTask(AuthorAI, in.ID, in.TaskSpec)
+				res, err := a.UpdateTask(AuthorAI, in)
 				if err != nil {
 					return "", err
 				}
@@ -155,6 +155,10 @@ func (a *App) tools(r role) []*agent.Tool {
 		agent.NewTool("list_models", "llm.chat の model に書ける \"接続先の名前/モデル名\" の一覧を返す。",
 			func(ctx context.Context, in ModelsArgs) (string, error) {
 				list, err := a.Models(ctx, in.Query)
+				if err != nil && len(list) > 0 {
+					// 読めた接続先のものは使えるので、読めなかったことと一緒に返す。
+					return agent.JSON(list) + "\nエラー: " + err.Error(), nil
+				}
 				return agent.JSON(list), err
 			}),
 		agent.NewTool("list_secrets", "保存されている秘密情報のオリジンと名前の一覧を返す。値は返さない。",

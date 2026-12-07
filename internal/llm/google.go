@@ -46,7 +46,8 @@ func (c *googleClient) Chat(ctx context.Context, req Request) (*Response, error)
 	if req.System != "" {
 		config.SystemInstruction = &genai.Content{Parts: []*genai.Part{{Text: req.System}}}
 	}
-	if len(req.Tools) > 0 {
+	// Gemini は会話の中の呼び出しにツールの定義を求めず、JSON の答えとツールを一緒に使えないモデルがあるので、呼ばせないときは渡さない。
+	if len(req.Tools) > 0 && !req.NoToolCalls {
 		tool := &genai.Tool{}
 		for _, t := range req.Tools {
 			tool.FunctionDeclarations = append(tool.FunctionDeclarations, &genai.FunctionDeclaration{

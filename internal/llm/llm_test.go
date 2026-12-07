@@ -228,3 +228,35 @@ func TestModels(t *testing.T) {
 		})
 	}
 }
+
+// ツールを呼ばせないときも、会話の中の呼び出しを読めるようにツールの定義を渡し、呼び出しを止める(Anthropic は定義がないと断る)。
+func TestNoToolCalls(t *testing.T) {
+	for _, c := range []struct {
+		provider, reply, path string
+		want                  any
+	}{
+		{"anthropic", `{"id": "msg_1", "type": "message", "role": "assistant", "model": "m", "stop_reason": "end_turn",
+			"content": [{"type": "text", "text": "{}"}], "usage": {"input_tokens": 1, "output_tokens": 1}}`, "tool_choice.type", "none"},
+		{"openai", `{"id": "x", "object": "chat.completion", "created": 0, "model": "m",
+			"choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "{}"}}]}`, "tool_choice", "none"},
+	} {
+		t.Run(c.provider, func(t *testing.T) {
+			rec, url := newRecorder(t, c.reply)
+			base := url
+			if c.provider == "openai" {
+				base += "/v1"
+			}
+			cl, _ := llm.New(c.provider, base, "k", nil)
+			req := conversation()
+			req.JSONSchema, req.NoToolCalls = answerSchema, true
+			if _, err := cl.Chat(context.Background(), req); err != nil {
+				t.Fatal(err)
+			}
+			_, _, b := rec.last()
+			expect(t, b, c.path, c.want)
+			if tools, _ := b["tools"].([]any); len(tools) == 0 {
+				t.Error("ツールの定義を渡しません")
+			}
+		})
+	}
+}

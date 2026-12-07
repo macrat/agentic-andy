@@ -41,6 +41,10 @@ func SplitModel(ref string) (conn, model string, err error) {
 
 // Client は設定の接続先から LLM のクライアントを作る。
 func Client(svc engine.Services, conn string) (llm.Client, error) {
+	return newClient(svc, conn, nil)
+}
+
+func newClient(svc engine.Services, conn string, hc *http.Client) (llm.Client, error) {
 	c, err := svc.Connection(conn)
 	if err != nil {
 		return nil, err
@@ -48,8 +52,29 @@ func Client(svc engine.Services, conn string) (llm.Client, error) {
 	if c.Provider == ProviderJev {
 		return nil, fmt.Errorf("接続先 %s は Jev 用です。LLM には使えません", conn)
 	}
-	return llm.New(c.Provider, c.BaseURL, c.APIKey, nil)
+	return llm.New(c.Provider, c.BaseURL, c.APIKey, hc)
 }
+
+// onResponse は、返事が来るたびに responded を呼ぶ HTTP クライアント。返事が来たなら、エラーの返事でも相手にデータが届いている。
+func onResponse(base *http.Client, responded func()) *http.Client {
+	hc := *base
+	rt := hc.Transport
+	if rt == nil {
+		rt = http.DefaultTransport
+	}
+	hc.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		res, err := rt.RoundTrip(req)
+		if res != nil {
+			responded()
+		}
+		return res, err
+	})
+	return &hc
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 var chat = &engine.Op{
 	OpSpec: &OpSpec{
@@ -114,7 +139,9 @@ func runChat(ctx context.Context, c *engine.Call, args map[string]any) (any, err
 	if err != nil {
 		return nil, err
 	}
-	client, err := Client(c.Env.Services, conn)
+	client, err := newClient(c.Env.Services, conn, onResponse(http.DefaultClient, func() {
+		c.Shared(DestLLM(conn), "LLM("+model+")に問い合わせました")
+	}))
 	if err != nil {
 		return nil, err
 	}
@@ -153,8 +180,6 @@ func runChat(ctx context.Context, c *engine.Call, args map[string]any) (any, err
 			return nil, err
 		}
 	}
-	// LLM が答えを返したときだけ送ったものとして残す。失敗した問い合わせは、再開したらやり直す。
-	c.Sent(DestLLM(conn), "LLM("+model+")に問い合わせました")
 	if schema == nil {
 		return text, nil
 	}
@@ -346,6 +371,7 @@ func runJev(ctx context.Context, c *engine.Call, args map[string]any) (any, erro
 	if base == "" {
 		base = "https://api.typesafe.ai/v1"
 	}
+	hc := onResponse(jevHTTP, func() { c.Shared(DestJev, "Jev に判定させました") })
 	var res *http.Response
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(base, "/")+"/systemone", bytes.NewReader(data))
@@ -357,7 +383,7 @@ func runJev(ctx context.Context, c *engine.Call, args map[string]any) (any, erro
 		if len(images) > 0 {
 			req.Header.Set("TypeSafe-Danger-Zone-Images", "true")
 		}
-		res, err = jevHTTP.Do(req)
+		res, err = hc.Do(req)
 		if err != nil {
 			return nil, err
 		}
@@ -380,7 +406,6 @@ func runJev(ctx context.Context, c *engine.Call, args map[string]any) (any, erro
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("Jev が %s を返しました: %s", res.Status, bytes.TrimSpace(raw))
 	}
-	c.Sent(DestJev, "Jev に判定させました")
 	var out struct {
 		Answers map[string]any `json:"answers"`
 	}

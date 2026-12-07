@@ -60,6 +60,10 @@ func (c *anthropicClient) Chat(ctx context.Context, req Request) (*Response, err
 		}
 		params.Tools = append(params.Tools, anthropic.ToolUnionParam{OfTool: &tool})
 	}
+	// 会話にツールの呼び出しがあれば、ツールの定義が要る。呼ばせないときは tool_choice で止める。
+	if req.NoToolCalls && len(params.Tools) > 0 {
+		params.ToolChoice = anthropic.ToolChoiceUnionParam{OfNone: &anthropic.ToolChoiceNoneParam{}}
+	}
 	if req.JSONSchema != nil {
 		// Anthropic の JSON 出力は、使えるスキーマの書き方が限られている
 		// (object には additionalProperties: false が要る、など)。SDK の変換で合わせる。

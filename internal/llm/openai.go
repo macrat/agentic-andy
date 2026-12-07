@@ -57,6 +57,9 @@ func (c *openAIClient) Chat(ctx context.Context, req Request) (*Response, error)
 		}
 		params.Tools = append(params.Tools, openai.ChatCompletionFunctionTool(def))
 	}
+	if req.NoToolCalls && len(params.Tools) > 0 {
+		params.ToolChoice = openai.ChatCompletionToolChoiceOptionUnionParam{OfAuto: openai.String("none")}
+	}
 	if req.JSONSchema != nil {
 		params.ResponseFormat.OfJSONSchema = &shared.ResponseFormatJSONSchemaParam{
 			JSONSchema: shared.ResponseFormatJSONSchemaJSONSchemaParam{
@@ -152,6 +155,10 @@ func (c *openAIClient) Models(ctx context.Context) ([]string, error) {
 	it := c.client.Models.ListAutoPaging(ctx)
 	for it.Next() {
 		names = append(names, it.Current().ID)
+	}
+	// OpenAI 互換のサーバーには、一覧の API がないものがある。
+	if apierr := (*openai.Error)(nil); errors.As(it.Err(), &apierr) && (apierr.StatusCode == http.StatusNotFound || apierr.StatusCode == http.StatusMethodNotAllowed) {
+		return nil, ErrNoModelList
 	}
 	return names, explainOpenAI(it.Err())
 }

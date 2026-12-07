@@ -95,7 +95,7 @@ func NewMCPServer(a *app.App) *mcp.Server {
 		return a.SaveTask(app.AuthorHuman, "", in)
 	})
 	tool(s, "task_update", "タスクを変更する(項目はすべて渡す)", func(ctx context.Context, in app.UpdateTaskArgs) (any, error) {
-		return a.SaveTask(app.AuthorHuman, in.ID, in.TaskSpec)
+		return a.UpdateTask(app.AuthorHuman, in)
 	})
 	tool(s, "task_delete", "タスクを削除する", func(ctx context.Context, in app.TaskIDArgs) (any, error) {
 		_, err := a.DeleteTask(app.AuthorHuman, in.ID)

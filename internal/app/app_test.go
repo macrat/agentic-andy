@@ -688,29 +688,39 @@ func TestScenarioPostsToChat(t *testing.T) {
 }
 
 // モデルの一覧は、LLM の接続先ごとに接続先へ問い合わせた、llm.chat の model に書ける名前。
-// Jev の接続先と、一覧を返さない接続先のモデルは含めない。
+// Jev の接続先と、一覧の API がない接続先のモデルは含めない。つながらない接続先は、ほかの接続先の一覧と一緒にエラーを返す。
 func TestModels(t *testing.T) {
 	a, e := openApp(t)
 	e.llm.Answer("summary-large", func(fakeai.Request) fakeai.Reply { return fakeai.Reply{} })
 	down := httptest.NewServer(http.NotFoundHandler())
 	down.Close()
+	nolist := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(nolist.Close)
 	s, _ := a.Settings()
 	s.Connections = append(s.Connections,
 		engine.Connection{Name: "local", Provider: "openai-compatible", BaseURL: down.URL + "/v1"},
+		engine.Connection{Name: "nolist", Provider: "openai-compatible", BaseURL: nolist.URL + "/v1"},
 		engine.Connection{Name: "typesafe", Provider: "typesafe"})
 	if err := a.SaveSettings(s); err != nil {
 		t.Fatal(err)
 	}
 	list, err := a.Models(context.Background(), "")
-	if err != nil || !reflect.DeepEqual(list, []string{"fake/fake-model", "fake/summary-large"}) {
+	if !reflect.DeepEqual(list, []string{"fake/fake-model", "fake/summary-large"}) || err == nil ||
+		!strings.Contains(err.Error(), "接続 local") || strings.Contains(err.Error(), "nolist") {
 		t.Fatalf("一覧: %v %v", list, err)
 	}
 	out, err := callTool(t, a.tools(roleCoordinator), "list_models", map[string]any{"query": "SUMMARY"})
-	if err != nil || out != `["fake/summary-large"]` {
+	if err != nil || !strings.HasPrefix(out, `["fake/summary-large"]`) || !strings.Contains(out, "エラー: 接続 local") {
 		t.Fatalf("キーワードで絞り込んだ一覧: %s %v", out, err)
 	}
-	if out, _ := callTool(t, a.tools(roleCoordinator), "list_models", map[string]any{"query": "none"}); out != "[]" {
-		t.Fatalf("当てはまるものがないとき: %s", out)
+	if _, err := callTool(t, a.tools(roleCoordinator), "list_models", map[string]any{"query": "none"}); err == nil {
+		t.Fatal("当てはまるものがなく、つながらない接続先があるのにエラーにしない")
+	}
+	if err := a.CheckConnections(context.Background(), []string{"nolist"}); err != nil {
+		t.Fatalf("一覧の API がないだけの接続先をつながらないとする: %v", err)
+	}
+	if err := a.CheckConnections(context.Background(), []string{"local"}); err == nil {
+		t.Fatal("つながらない接続先をエラーにしない")
 	}
 }
 

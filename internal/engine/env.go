@@ -143,6 +143,9 @@ type Call struct {
 	Scenario *scenario.Scenario
 	machine  *Machine
 	sent     bool
+
+	sharedMu sync.Mutex
+	shared   map[string]bool
 }
 
 // Sent は外へ送ったものを記録する。実行の詳細と失敗カードの「すでに外へ送ったもの」になる。
@@ -153,6 +156,24 @@ func (c *Call) Sent(dest, what string) {
 		p.sent = true
 	}
 	c.machine.log(Event{Step: c.Step, Kind: EventSent, Message: what, Data: map[string]string{"dest": dest}})
+}
+
+// Shared は、問い合わせで外へデータを渡したことを、送り先ごとに一度だけ記録する。実行の詳細と失敗カードの
+// 「すでに外へ送ったもの」になる。Sent と違い、渡したあとで失敗したステップも再開でやり直す
+// (LLM や Jev への問い合わせのように、やり直しても外の世界を変えないもの)。
+func (c *Call) Shared(dest, what string) {
+	c.sharedMu.Lock()
+	first := !c.shared[dest]
+	if first {
+		if c.shared == nil {
+			c.shared = map[string]bool{}
+		}
+		c.shared[dest] = true
+	}
+	c.sharedMu.Unlock()
+	if first {
+		c.machine.log(Event{Step: c.Step, Kind: EventSent, Message: what, Data: map[string]string{"dest": dest}})
+	}
 }
 
 // Log はステップの記録を残す。

@@ -143,6 +143,14 @@ type SaveResult struct {
 	Approval string `json:"approval,omitempty"`
 }
 
+// UpdateTask は in.ID のタスクを変える(ツールから変えるとき。id が空なら作らずにエラーにする)。
+func (a *App) UpdateTask(author string, in UpdateTaskArgs) (*SaveResult, error) {
+	if strings.TrimSpace(in.ID) == "" {
+		return nil, errors.New("変えるタスクの id が空です")
+	}
+	return a.SaveTask(author, in.ID, in.TaskSpec)
+}
+
 // SaveTask はタスクを作る(id が空のとき)か変える。人が書いたものはすぐ有効になる。
 // AI が登録したもの・インポートしたものと、AI の変更で読むもの・送り先と送るデータの組み合わせが変わったものは承認を待つ。
 func (a *App) SaveTask(author, id string, spec TaskSpec) (*SaveResult, error) {

@@ -29,8 +29,8 @@ const uiPage = `<!doctype html><html><head><title>ui</title><style>
 <button id="mod" onclick="log(event.shiftKey ? 'shift-click' : 'click')">修飾</button>
 <div id="menu">メニュー<ul><li><a id="item" href="#" onclick="log('item')">項目</a></li></ul></div>
 <label><input type="checkbox" id="agree" onchange="log('agree=' + this.checked)">同意する</label>
-<select id="pref" onchange="log('pref=' + this.value)"><option value="13">東京都</option><option value="27">大阪府</option></select>
-<table id="t"><tr><th>名前</th><th>金額</th></tr><tr><td>交通費</td><td>1,200</td></tr><tr><td>書籍代</td><td>3,000</td></tr></table>
+<select id="pref" style="display: none" onchange="log('pref=' + this.value)"><option value="13">東京都</option><option value="27">大阪府</option></select>
+<table id="t"><tr></tr><tr><th>名前</th><th>金額</th></tr><tr><td>交通費</td><td>1,200</td></tr><tr><td>書籍代</td><td>3,000</td></tr></table>
 <p id="spinner">読み込み中</p><script>setTimeout(() => document.getElementById("spinner").remove(), 400)</script>
 <button onclick="log(confirm('削除しますか?') ? 'yes' : 'no')">削除</button>
 <button id="ask" onclick="log('name=' + prompt('名前は?'))">質問</button>
@@ -71,7 +71,7 @@ func TestInteractions(t *testing.T) {
 		{"id": "again", "op": "browser.check", "args": {"selector": "#agree"}},
 		{"id": "pref", "op": "browser.select", "args": {"selector": "#pref", "label": "大阪府"}},
 		{"id": "table", "op": "browser.table", "args": {"selector": "#t"}, "as": "rows"},
-		{"id": "cell", "op": "browser.texts", "args": {"selector": "xpath=//table//tr[3]/td"}, "as": "third"},
+		{"id": "cell", "op": "browser.texts", "args": {"selector": "xpath=//table//tr[4]/td"}, "as": "third"},
 		{"id": "loaded", "op": "browser.wait", "args": {"selector": "#spinner", "state": "hidden"}},
 		{"id": "no", "op": "browser.click", "args": {"selector": "text=削除"}, "as": "d1"},
 		{"id": "yes", "op": "browser.click", "args": {"selector": "text=削除", "dialog": "accept"}},
@@ -199,7 +199,7 @@ func TestIframe(t *testing.T) {
 		if r.URL.Path == "/inner" {
 			fmt.Fprint(w, `<p id="log"></p><input id="q"><select id="s" onchange="document.getElementById('log').textContent += 's=' + this.value + ';'"><option value="1">一</option><option value="2">二</option></select>
 				<button onclick="document.getElementById('log').textContent += 'q=' + document.getElementById('q').value + ';'">検索</button>
-				<table id="t"><tr><th>名前</th></tr><tr><td>中</td></tr></table>`)
+				<table id="t"><tr></tr><tr><th>名前</th></tr><tr><td>中</td></tr></table>`)
 			return
 		}
 		fmt.Fprint(w, `<h1>外</h1><iframe src="/inner" style="width: 600px; height: 300px"></iframe>`)
@@ -241,5 +241,32 @@ func TestSelectMissingOptionIsNotSent(t *testing.T) {
 		if e.Kind == engine.EventSent || e.Kind == engine.EventUncertain {
 			t.Fatalf("選べなかったのに送ったことにした: %+v", j.Events)
 		}
+	}
+}
+
+// 選んでいるラジオボタンは押しても外れないので、外せないことをエラーにする。
+// ページを移動している間も、移動先の要素が出るまで待てる。
+func TestRadioAndWaitAcrossNavigation(t *testing.T) {
+	needBrowser(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if r.URL.Path == "/done" {
+			fmt.Fprint(w, `<p id="result">完了</p>`)
+			return
+		}
+		fmt.Fprint(w, `<label><input type="radio" name="p" id="a" checked>A</label><label><input type="radio" name="p" id="b">B</label>
+			<button id="go" onclick="setTimeout(() => location.href = '/done', 500)">進む</button>`)
+	}))
+	t.Cleanup(srv.Close)
+	s := testutil.Parse(t, fmt.Sprintf(`{"steps": [
+		{"id": "open", "op": "browser.open", "args": {"url": "%s/"}},
+		{"id": "go", "op": "browser.click", "args": {"selector": "#go"}},
+		{"id": "wait", "op": "browser.wait", "args": {"selector": "#result"}},
+		{"id": "back", "op": "browser.back"},
+		{"id": "off", "op": "browser.check", "args": {"selector": "#a", "checked": false}}
+	]}`, srv.URL))
+	out, j := testutil.Run(t, s, catalog(), testutil.NewServices())
+	if out.Status != engine.Failed || out.Step != "off" || !strings.Contains(out.Error, "外れませんでした") {
+		t.Fatalf("%+v %+v", out, j.Events)
 	}
 }

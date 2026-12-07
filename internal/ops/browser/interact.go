@@ -126,6 +126,8 @@ var click = &engine.Op{
 }
 
 // clickOn は、見えている要素を探す find と、それをクリックする send。
+// 先にマウスを要素の上に動かしてから、要素の位置を測り直して押す。マウスが離れると閉じるメニューのように、
+// マウスの位置でページの配置が変わっても、要素を押せるようにする。
 func clickOn(sel target, opts ...chromedp.MouseOption) (find, send chromedp.Action[chromedp.Void]) {
 	var node *chromedp.Node
 	find = chromedp.QueryAfter(sel.one(), func(ctx context.Context, t *chromedp.Target, nodes []*chromedp.Node) (chromedp.Void, error) {
@@ -133,10 +135,28 @@ func clickOn(sel target, opts ...chromedp.MouseOption) (find, send chromedp.Acti
 		return chromedp.Void{}, nil
 	}, chromedp.NodeVisible)
 	send = chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+		if err := moveOnto(ctx, t, node); err != nil {
+			return err
+		}
 		_, err := chromedp.MouseClickNode(node, opts...)(ctx, t)
 		return err
 	})
 	return find, send
+}
+
+// moveOnto は要素を画面に入れ、マウスを要素の中心に動かす。
+func moveOnto(ctx context.Context, t *chromedp.Target, node *chromedp.Node) error {
+	if _, err := chromedp.ScrollIntoView(chromedp.NodeIDs{node.NodeID})(ctx, t); err != nil {
+		return err
+	}
+	box, err := chromedp.Dimensions(chromedp.NodeIDs{node.NodeID})(ctx, t)
+	if err != nil {
+		return err
+	}
+	q := box.Content
+	x, y := (q[0]+q[2]+q[4]+q[6])/4, (q[1]+q[3]+q[5]+q[7])/4
+	_, err = chromedp.MouseEvent(input.DispatchMouseEventTypeMouseMoved, x, y)(ctx, t)
+	return err
 }
 
 func clickModifiers(v any) (chromedp.Modifier, error) {
@@ -240,16 +260,7 @@ var hover = &engine.Op{
 			return nil, err
 		}
 		return nil, s.run(ctx, chromedp.QueryAfter(sel.one(), func(ctx context.Context, t *chromedp.Target, nodes []*chromedp.Node) (chromedp.Void, error) {
-			if _, err := chromedp.ScrollIntoView(chromedp.NodeIDs{nodes[0].NodeID})(ctx, t); err != nil {
-				return chromedp.Void{}, err
-			}
-			box, err := chromedp.Dimensions(chromedp.NodeIDs{nodes[0].NodeID})(ctx, t)
-			if err != nil {
-				return chromedp.Void{}, err
-			}
-			q := box.Content
-			x, y := (q[0]+q[2]+q[4]+q[6])/4, (q[1]+q[3]+q[5]+q[7])/4
-			return chromedp.MouseEvent(input.DispatchMouseEventTypeMouseMoved, x, y)(ctx, t)
+			return chromedp.Void{}, moveOnto(ctx, t, nodes[0])
 		}, chromedp.NodeVisible))
 	},
 }
@@ -296,8 +307,16 @@ var check = &engine.Op{
 		}
 		// ラベルはそのものを押す(見た目を作り込んだサイトでは、チェックボックスが隠れていてラベルしか押せない)。
 		find, send := clickOn(sel)
-		_, err = act(ctx, c, s, nil, find, send, fmt.Sprintf("チェックを%s: %s", map[bool]string{true: "入れる", false: "外す"}[want], sel))
-		return nil, err
+		if _, err := act(ctx, c, s, nil, find, send, fmt.Sprintf("チェックを%s: %s", map[bool]string{true: "入れる", false: "外す"}[want], sel)); err != nil {
+			return nil, err
+		}
+		// 選んでいるラジオボタンは、押しても外れない。ページの処理で戻されることもある。
+		if after, err := runValue(ctx, s, chromedp.Evaluate[any](fmt.Sprintf("(%s)?.checked", box))); err != nil {
+			return nil, err
+		} else if after != want {
+			return nil, fmt.Errorf("%s を押しましたが、チェックが%s", sel, map[bool]string{true: "入りませんでした", false: "外れませんでした(ラジオボタンは、ほかの選択肢を選んで外します)"}[want])
+		}
+		return nil, nil
 	},
 }
 
@@ -332,7 +351,8 @@ var selectOption = &engine.Op{
 		if err != nil {
 			return nil, err
 		}
-		if err := s.run(ctx, chromedp.WaitVisible(sel.one())); err != nil {
+		// 見た目を作り込んだ選択欄では、元の select が隠れているので、表示を待たない。
+		if err := s.run(ctx, chromedp.WaitReady(sel.one())); err != nil {
 			return nil, err
 		}
 		q, _ := json.Marshal(w)
@@ -399,9 +419,9 @@ var table = &engine.Op{
 			if (!t || t.tagName !== "TABLE") return null;
 			const norm = s => s.replace(/\s+/g, " ").trim();
 			const rows = Array.from(t.rows);
-			const headRow = rows.find(r => Array.from(r.cells).every(c => c.tagName === "TH"));
+			const headRow = rows.find(r => r.cells.length > 0 && Array.from(r.cells).every(c => c.tagName === "TH"));
 			const head = headRow ? Array.from(headRow.cells).map((c, i) => norm(c.innerText) || String(i + 1)) : [];
-			return rows.filter(r => r !== headRow).map(r => Object.fromEntries(Array.from(r.cells).map((c, i) => [head[i] ?? String(i + 1), norm(c.innerText)])));
+			return rows.filter(r => r !== headRow && r.cells.length > 0).map(r => Object.fromEntries(Array.from(r.cells).map((c, i) => [head[i] ?? String(i + 1), norm(c.innerText)])));
 		})(%s)`, sel.one())
 		v, err := runValue(ctx, s, chromedp.Evaluate[[]any](js))
 		if err != nil {
@@ -450,15 +470,25 @@ var wait = &engine.Op{
 		js := fmt.Sprintf(`%s.some(e => e.checkVisibility())`, sel.call())
 		deadline := time.Now().Add(limit)
 		for {
-			shown, err := runValue(ctx, s, chromedp.Evaluate[bool](js))
-			if err != nil {
+			if err := s.explain(nil); err != nil {
 				return nil, err
 			}
-			if shown != hidden {
+			// ページの移動中は調べられないことがあるので、エラーでもまだとみなして待ち続ける。
+			tctx, cancel := s.opContext(ctx)
+			shown, err := chromedp.Run(tctx, chromedp.Evaluate[bool](js))
+			cancel()
+			if err == nil && shown != hidden {
 				return nil, nil
 			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			if time.Now().After(deadline) {
-				return nil, fmt.Errorf("%s 待っても %s が%s", limit, sel, map[bool]string{false: "表示されませんでした", true: "消えませんでした"}[hidden])
+				msg := fmt.Sprintf("%s 待っても %s が%s", limit, sel, map[bool]string{false: "表示されませんでした", true: "消えませんでした"}[hidden])
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", msg, err)
+				}
+				return nil, errors.New(msg)
 			}
 			select {
 			case <-ctx.Done():

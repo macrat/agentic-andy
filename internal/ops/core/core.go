@@ -192,7 +192,7 @@ func parseCSV(data []byte, header bool) (any, error) {
 	}
 	for n, rec := range records[1:] {
 		if len(rec) != len(head) {
-			return nil, fmt.Errorf("CSV の %d 行目の列の数(%d)が、見出しの列の数(%d)と違います", n+2, len(rec), len(head))
+			return nil, fmt.Errorf("CSV の見出しの次から %d 件目の行の列の数(%d)が、見出しの列の数(%d)と違います", n+1, len(rec), len(head))
 		}
 		row := map[string]any{}
 		for i, v := range rec {

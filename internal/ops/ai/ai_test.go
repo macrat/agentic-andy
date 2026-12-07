@@ -99,3 +99,33 @@ func TestJev(t *testing.T) {
 		t.Fatalf("%+v", out)
 	}
 }
+
+// エラーの返事でも、LLM と Jev にはデータが届いているので、送ったものとして残す。問い合わせは、再開したらやり直す。
+func TestErrorRepliesAreRecordedAsShared(t *testing.T) {
+	oa, jv, svc, cat := setup(t)
+	oa.Push(fakeai.Reply{Status: 400, Text: "too long"})
+	jv.Key = "other"
+	for _, c := range []struct{ name, src, dest string }{
+		{"llm.chat", `{"steps": [{"id": "s", "op": "llm.chat", "args": {"model": "local/m", "prompt": "要約して"}}]}`, scenario.DestLLM("local")},
+		{"jev.judge", `{"steps": [{"id": "s", "op": "jev.judge", "args": {"state": "本文", "questions": {"q": {"type": "noul", "instructions": "?"}}}}]}`, scenario.DestJev},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out, j := testutil.Run(t, testutil.Parse(t, c.src), cat, svc)
+			if out.Status != engine.Failed {
+				t.Fatalf("%+v", out)
+			}
+			var dests []string
+			for _, e := range j.Events {
+				if e.Kind == engine.EventSent {
+					dests = append(dests, e.Data.(map[string]string)["dest"])
+				}
+			}
+			if !reflect.DeepEqual(dests, []string{c.dest}) {
+				t.Fatalf("送ったもの: %v", dests)
+			}
+			if st := j.Restore(t); st.Pending != "" {
+				t.Fatal("問い合わせを再開でやり直さない")
+			}
+		})
+	}
+}

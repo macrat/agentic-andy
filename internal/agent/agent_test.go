@@ -83,3 +83,19 @@ func TestJSONSchemaEnum(t *testing.T) {
 		t.Fatalf("enum: %v", got)
 	}
 }
+
+// LLM に渡すスキーマには、型の配列と true のスキーマを入れない(受け付けない LLM があるため)。
+func TestSchemaForLLMIsPlain(t *testing.T) {
+	type args struct {
+		State any      `json:"state"`
+		List  []any    `json:"list"`
+		Names []string `json:"names"`
+	}
+	b, err := json.Marshal(SchemaFor[args]())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(b); strings.Contains(got, "true") || strings.Contains(got, `"null"`) {
+		t.Fatalf("%s", got)
+	}
+}

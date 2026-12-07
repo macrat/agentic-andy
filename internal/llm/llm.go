@@ -4,6 +4,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -43,6 +44,8 @@ type Request struct {
 	System   string
 	Messages []Message
 	Tools    []Tool
+	// NoToolCalls なら、Tools は会話の中のツールの呼び出しを読ませるためだけに渡し、新しく呼ばせない。
+	NoToolCalls bool
 	// JSONSchema があるときは、この形の JSON で答えさせる。答えの JSON は Response.Text に入る。
 	JSONSchema map[string]any
 	// MaxTokens は答えの長さの上限。0 ならプロバイダーの既定値 (Anthropic は必須なので 8192)。
@@ -57,8 +60,12 @@ type Response struct {
 type Client interface {
 	Chat(ctx context.Context, req Request) (*Response, error)
 	// Models は、接続先で使えるモデルの名前(Request.Model に渡すもの)を返す。
+	// 接続先がモデルの一覧を返さない(一覧の API がない)ときは ErrNoModelList。
 	Models(ctx context.Context) ([]string, error)
 }
+
+// ErrNoModelList は、接続先にモデルの一覧の API がないこと。つながってはいる。
+var ErrNoModelList = errors.New("接続先はモデルの一覧を返しません")
 
 // New に渡せるプロバイダーの名前。
 const (

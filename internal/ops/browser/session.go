@@ -339,13 +339,12 @@ func (s *session) runSettled(ctx context.Context, find, send chromedp.Action[chr
 	if err := s.takeTrouble(); err != nil {
 		return err
 	}
+	// 下調べで見つけた要素(ノード)を働きかけに使えるよう、一続きの操作にする。
+	steps := []chromedp.Action[chromedp.Void]{chromedp.Func(func(context.Context, *chromedp.Target) error { sending(); return nil }), send}
 	if find != nil {
-		if err := s.do(ctx, find); err != nil {
-			return s.explain(err)
-		}
+		steps = append([]chromedp.Action[chromedp.Void]{find}, steps...)
 	}
-	sending()
-	if err := s.do(ctx, send); err != nil {
+	if err := s.do(ctx, steps...); err != nil {
 		return s.explain(err)
 	}
 	settled := func() (bool, bool) {

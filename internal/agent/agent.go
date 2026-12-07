@@ -147,7 +147,8 @@ func (a *Agent) RunStructured(ctx context.Context, history []llm.Message, schema
 		return history, "", err
 	}
 	history = append(history, llm.Message{Role: "user", Text: "ここまでの結果を、指定の形の JSON で答えてください。"})
-	res, err := a.Client.Chat(ctx, llm.Request{Model: a.Model, System: a.System, Messages: history, JSONSchema: schema})
+	res, err := a.Client.Chat(ctx, llm.Request{Model: a.Model, System: a.system(), Messages: history, JSONSchema: schema,
+		Tools: a.activeTools(history), NoToolCalls: true})
 	if err != nil {
 		return history, "", err
 	}
@@ -272,23 +273,34 @@ func ForLLM(s *jsonschema.Schema) map[string]any {
 	if err := json.Unmarshal(b, &m); err != nil {
 		panic(err)
 	}
-	dropNull(m)
+	simplify(m)
 	return m
 }
 
-// dropNull は、Go の nil を表す ["null", "array"] のような型を "array" にする(型の配列を受け付けない LLM があるため)。
-func dropNull(v any) {
+// simplify は、JSON Schema の一部しか受け付けない LLM(Gemini など)に合わせる。
+// Go の nil を表す ["null", "array"] のような型の配列を "array" にし、任意の値を表す true のスキーマを {} にする。
+func simplify(v any) {
 	switch v := v.(type) {
 	case map[string]any:
 		if ts, ok := v["type"].([]any); ok && len(ts) == 2 && ts[0] == "null" {
 			v["type"] = ts[1]
 		}
+		if v["items"] == true {
+			v["items"] = map[string]any{}
+		}
+		if props, ok := v["properties"].(map[string]any); ok {
+			for k, p := range props {
+				if p == true {
+					props[k] = map[string]any{}
+				}
+			}
+		}
 		for _, x := range v {
-			dropNull(x)
+			simplify(x)
 		}
 	case []any:
 		for _, x := range v {
-			dropNull(x)
+			simplify(x)
 		}
 	}
 }
