@@ -1265,3 +1265,64 @@ func TestUncountedToolSendIsCountedOnResume(t *testing.T) {
 		t.Fatalf("上限の回数に %d 回数えました", n)
 	}
 }
+
+// logFailsFor は、ステップ step の記録だけを一度書けない Journal。
+type logFailsFor struct {
+	*testutil.Journal
+	step   string
+	failed bool
+}
+
+func (j *logFailsFor) Log(e engine.Event) error {
+	if e.Step == j.step && !j.failed {
+		j.failed = true
+		return errors.New("disk full")
+	}
+	return j.Journal.Log(e)
+}
+
+// 数えられなかったものを再開で数える途中で記録を残せなくなっても、数えた分は次の再開で数え直さない。
+func TestUncountedArePartlyCounted(t *testing.T) {
+	s := parse(t, `{"steps": [{"id": "t", "set": {"n": "1"}}]}`)
+	m, j := newMachine(t, s, catalog())
+	m.State.Uncounted = []engine.Uncounted{{Step: "a", Op: "test.send"}, {Step: "b", Op: "test.send"}}
+	m.Journal = &logFailsFor{Journal: j, step: "b"}
+	if out := m.Run(context.Background()); out.Status != engine.Failed {
+		t.Fatalf("%+v", out)
+	}
+	m2 := &engine.Machine{Scenario: s, Ops: catalog(), State: j.Restore(t), Journal: j, Env: m.Env}
+	if out := m2.Run(context.Background()); out.Status != engine.Succeeded {
+		t.Fatalf("%+v", out)
+	}
+	for _, id := range []string{"a", "b"} {
+		if n, _ := j.CountSince(id, time.Time{}); n != 1 {
+			t.Fatalf("%s を上限の回数に %d 回数えました", id, n)
+		}
+	}
+}
+
+// 送信の途中で止まったステップを、直したシナリオで列ごと消しても、上限の回数に数える。
+func TestUncertainSendInRemovedBlockIsCounted(t *testing.T) {
+	prev := parse(t, `{"steps": [
+		{"id": "c", "if": "true", "then": [{"id": "s", "op": "store.set", "args": {"key": "k", "value": 1}}], "else": [{"id": "e", "set": {"n": "1"}}]},
+		{"id": "t", "set": {"n": "2"}}
+	]}`)
+	fixed := parse(t, `{"steps": [
+		{"id": "c", "set": {"n": "1"}},
+		{"id": "t", "set": {"n": "2"}}
+	]}`)
+	m, j := newMachine(t, prev, catalog())
+	m.State.Frames[0].Cursors = []*engine.Cursor{{Block: scenario.MainRef, Next: "t"}, {Block: "c/then", Next: "s"}}
+	m.State.Pending = "s"
+	st := m.State
+	if err := st.Rebase(prev, fixed); err != nil {
+		t.Fatal(err)
+	}
+	m2 := &engine.Machine{Scenario: fixed, Ops: catalog(), State: st, Journal: j, Env: m.Env}
+	if out := m2.Run(context.Background()); out.Status != engine.Succeeded {
+		t.Fatalf("%+v", out)
+	}
+	if n, _ := j.CountSince("s", time.Time{}); n != 1 {
+		t.Fatalf("上限の回数に %d 回数えました", n)
+	}
+}

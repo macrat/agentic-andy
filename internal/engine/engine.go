@@ -97,9 +97,13 @@ func (st *State) Rebase(prev, next *scenario.Scenario) error {
 		newKind[s.ID] = s.Kind()
 		newRef[s.ID] = b.Ref()
 	})
+	pendingOp := ""
 	prev.Walk(func(s *scenario.Step, b scenario.Block) {
 		oldKind[s.ID] = s.Kind()
 		oldRef[s.ID] = b.Ref()
+		if s.ID == st.Pending {
+			pendingOp = s.Op
+		}
 	})
 	// 終えたステップ。終えたステップの中の列(終えた分岐や繰り返し)と、終えた呼び出しの関数のステップは、
 	// 実行したかもしれないので終えたものとみなす。止まった位置のある列は、その位置までを終えたものとする。
@@ -183,6 +187,11 @@ func (st *State) Rebase(prev, next *scenario.Scenario) error {
 		}
 	}
 	st.Frames = frames
+	if _, kept := newRef[st.Pending]; st.Pending != "" && !kept && !st.Counted {
+		// 送信の途中のステップが列ごと消えたので、再開でシナリオから操作の名前を引けない。
+		st.Uncounted = append(st.Uncounted, Uncounted{Step: st.Pending, Op: pendingOp})
+		st.Counted = true
+	}
 	return nil
 }
 
@@ -464,10 +473,14 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 	if us := m.State.Uncounted; len(us) > 0 {
 		for _, u := range us {
 			if err := m.Journal.Log(Event{Step: u.Step, Kind: EventOp, Message: u.Op}); err != nil {
-				return Outcome{Status: Failed, Step: u.Step, Error: "実行の記録を保存できません: " + err.Error()}
+				msg := "実行の記録を保存できません: " + err.Error()
+				if serr := m.Journal.Save(m.State); serr != nil { // 数えた分は残す(次の再開で二度数えない)
+					msg += "(実行の状態も保存できません: " + serr.Error() + ")"
+				}
+				return Outcome{Status: Failed, Step: u.Step, Error: msg}
 			}
+			m.State.Uncounted = m.State.Uncounted[1:]
 		}
-		m.State.Uncounted = nil
 		if err := m.Journal.Save(m.State); err != nil { // 数えたことを残す(次の再開で二度数えない)
 			return m.fail(us[0].Step, "実行の状態を保存できません: "+err.Error())
 		}
@@ -875,7 +888,7 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 			// 送ってから(問い合わせで外へ渡してから)失敗したものも、上限の回数に数える。
 			m.countOp(s.ID, s.Op, nil)
 		}
-		if m.parent == nil {
+		if m.parent == nil && !errors.As(err, new(*ErrWait)) { // 待つなら、次へ進めてから保存する(Run)
 			// 送ったなら送信の途中のまま残し、再開で送信済みとみなす(もう数えたので、再開では数えない)。
 			// 何も送らなかったなら、再開でこのステップをやり直す。
 			if sent {
@@ -888,7 +901,7 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 		return nil, err
 	}
 	m.countOp(s.ID, s.Op, summarize(v))
-	if m.parent == nil && (op.Sends || x.sent.Load()) {
+	if m.parent == nil && (op.Sends || x.sent.Load() || x.unsaved) {
 		m.sentUnsaved = true // 送信の途中を外したことを、結果を変数に入れて次へ進めてから保存する(step)
 	}
 	return v, nil
