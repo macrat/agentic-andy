@@ -25,9 +25,10 @@ type closer struct {
 	exit Exit
 	lg   *slog.Logger
 
-	once sync.Once
-	done chan struct{}
-	err  error
+	once     sync.Once
+	deadline time.Time // 閉じ始めてから closeTimeout。once のあとに読む
+	done     chan struct{}
+	err      error
 
 	mu      sync.Mutex
 	ending  bool   // 終わりかけ(結果を見せられない)
@@ -42,6 +43,7 @@ func newCloser(exit Exit, lg *slog.Logger) *closer {
 // start は閉じ始める(2 度目からは何もしない)。
 func (c *closer) start() {
 	c.once.Do(func() {
+		c.deadline = time.Now().Add(closeTimeout)
 		go func() {
 			err := c.exit.Close()
 			// 結果を届けて仮の記録を消してから、閉じ終えたことにする(閉じ終えたのを見てプロセスを終えても失わないよう)。
@@ -56,13 +58,15 @@ func (c *closer) start() {
 	})
 }
 
-// wait は閉じ終えるのを d まで待ち、閉じ終えたかを返す。
+// wait は閉じ終えるのを d まで(閉じ始めてから closeTimeout を過ぎない範囲で)待ち、閉じ終えたかを返す。
 func (c *closer) wait(d time.Duration) bool {
 	c.start()
+	t := time.NewTimer(min(d, time.Until(c.deadline)))
+	defer t.Stop()
 	select {
 	case <-c.done:
 		return true
-	case <-time.After(d):
+	case <-t.C:
 		return false
 	}
 }
@@ -166,6 +170,6 @@ var quitTimeout = func() time.Duration {
 	return 10 * time.Second
 }()
 
-// closeTimeout は、「終了」や画面が終わったあとに、データフォルダを閉じ終えるのを待つ長さ
-// (閉じ終わらないまま、ロックを持って残り続けないように)。
-const closeTimeout = 30 * time.Second
+// closeTimeout は、データフォルダを閉じ始めてから、閉じ終えるのを待つ長さ(何度待っても合わせてこれまで。
+// 閉じ終わらないまま、ロックを持って残り続けないように)。
+var closeTimeout = 30 * time.Second

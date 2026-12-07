@@ -20,7 +20,7 @@ type alerter struct {
 	lg       *slog.Logger
 
 	mu       sync.Mutex
-	started  bool            // アプリが起動したか(起動する前の知らせは、起動したときに ready でまとめて出す)
+	started  bool            // アプリが起動したか(起動する前の知らせは、起動したときに ready で出す)
 	shown    map[string]bool // 出した知らせ(利用者が閉じるまで、同じ知らせを二度出さない)
 	prepared bool            // OS の通知を準備できたか
 	usable   bool            // OS の通知が許可されて使えるか
@@ -128,11 +128,12 @@ func (n *alerter) published(data any) {
 }
 
 // ready は、アプリが起動したときに呼び、OS の通知の許可を求めてから、それまでに残っている知らせ(alerts が返すもの)を出す。
+// 許可を求めている間(macOS では利用者が答えるまで)に増えた知らせは、ウィンドウを前に出して見せる。
 func (n *alerter) ready(alerts func() []string) {
-	n.authorize()
 	n.mu.Lock()
 	n.started = true
 	n.mu.Unlock()
+	n.authorize()
 	for _, t := range alerts() {
 		n.alert(t)
 	}

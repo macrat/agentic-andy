@@ -94,11 +94,11 @@ func run(dataDir string, setup bool) error {
 			Coordinator: "fake/model", Investigator: "fake/investigator", ArtifactDays: 365, RunDays: 30,
 		})
 		if err != nil {
-			return err
+			return errors.Join(err, a.Close())
 		}
 	}
 	if err := a.Start(); err != nil {
-		return err
+		return errors.Join(err, a.Close())
 	}
 	var mu sync.Mutex
 	var recorded []error

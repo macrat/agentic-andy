@@ -67,7 +67,8 @@ func (a *App) connectionModels(ctx context.Context, name string) ([]string, erro
 
 // CheckConnections は、LLM の接続先 names に問い合わせて、つながらないものをエラーにする。
 // 設定を保存したときに、URL や API キーがまちがっていることを利用者に示すのに使う。
-func (a *App) CheckConnections(ctx context.Context, names []string) error {
+func (a *App) CheckConnections(names []string) error {
+	ctx := a.ctx // アプリを閉じたら待たない
 	s, err := a.Settings()
 	if err != nil {
 		return err

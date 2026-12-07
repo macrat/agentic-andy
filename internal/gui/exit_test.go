@@ -208,3 +208,21 @@ func TestCloserInterrupt(t *testing.T) {
 		t.Fatalf("見ていないエラーを残しません: %q", r)
 	}
 }
+
+// 閉じ終わらなければ、何度待っても、閉じ始めてから合わせて closeTimeout までしか待たない。
+func TestCloserWaitsAtMostCloseTimeoutInTotal(t *testing.T) {
+	old := closeTimeout
+	closeTimeout = 100 * time.Millisecond
+	defer func() { closeTimeout = old }()
+	var l exitLog
+	release := make(chan struct{})
+	defer close(release)
+	c := newCloser(l.exit(release, nil), slog.New(slog.DiscardHandler))
+	begin := time.Now()
+	if c.wait(time.Hour) || c.end(time.Hour) || c.end(time.Hour) {
+		t.Fatal("閉じ終えたことになっています")
+	}
+	if d := time.Since(begin); d > time.Second {
+		t.Fatalf("%v 待ちました", d)
+	}
+}

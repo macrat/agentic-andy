@@ -844,11 +844,11 @@ func TestModels(t *testing.T) {
 	if _, err := callTool(t, a.tools(roleCoordinator), "list_models", map[string]any{"query": "none"}); err == nil {
 		t.Fatal("当てはまるものがなく、つながらない接続先があるのにエラーにしない")
 	}
-	if err := a.CheckConnections(context.Background(), []string{"nolist"}); err != nil {
+	if err := a.CheckConnections([]string{"nolist"}); err != nil {
 		t.Fatalf("一覧の API がないだけの接続先をつながらないとする: %v", err)
 	}
 	for _, name := range []string{"local", "wrong"} {
-		if err := a.CheckConnections(context.Background(), []string{name}); err == nil {
+		if err := a.CheckConnections([]string{name}); err == nil {
 			t.Fatalf("つながらない接続先 %s をエラーにしない", name)
 		}
 	}

@@ -1,13 +1,13 @@
 package gui
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path"
 	"slices"
+	"strings"
 
 	"github.com/macrat/agentic-andy/internal/app"
 	"github.com/macrat/agentic-andy/internal/llm"
@@ -113,7 +113,7 @@ func (s *Service) SaveSettings(st app.Settings, keys map[string]string) error {
 		}
 	}
 	errs := append([]error{saveErr}, keyErrs...)
-	if err := s.a.CheckConnections(context.Background(), changed); err != nil {
+	if err := s.a.CheckConnections(changed); err != nil {
 		errs = append(errs, err)
 	}
 	if err := errors.Join(errs[1:]...); err != nil && saveErr == nil {
@@ -182,11 +182,25 @@ func (s *Service) ExportTask(id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	file, err := s.files.Save("タスクをエクスポート", title+".json")
+	file, err := s.files.Save("タスクをエクスポート", fileName(title)+".json")
 	if err != nil || file == "" {
 		return false, err
 	}
 	return true, os.WriteFile(file, b, 0o600)
+}
+
+// fileName は、タイトルをどの OS でもファイル名に使える形にする(使えない文字は「_」にする)。
+func fileName(title string) string {
+	name := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || strings.ContainsRune(`/\:*?"<>|`, r) {
+			return '_'
+		}
+		return r
+	}, title)
+	if name = strings.Trim(name, " ."); name == "" {
+		return "task"
+	}
+	return name
 }
 
 // ImportTask はファイルからタスクを取り込む。取り込んだタスクは承認を待つ。選ぶのをやめたら nil。
