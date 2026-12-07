@@ -107,8 +107,12 @@ func (h hideKey) Models(ctx context.Context) ([]string, error) {
 	return names, h.hide(err)
 }
 
+// minHiddenKey は、エラーの中で隠す API キーの短さの下限。ローカルの LLM に入れる "ollama" や "x" のような
+// ダミーのキーは、ふつうの言葉と同じなので隠さない(隠すと、エラーの文が読めなくなる)。
+const minHiddenKey = 8
+
 func (h hideKey) hide(err error) error {
-	if err == nil || !strings.Contains(err.Error(), h.key) {
+	if err == nil || len(h.key) < minHiddenKey || !strings.Contains(err.Error(), h.key) {
 		return err
 	}
 	return keyHidden{err, strings.ReplaceAll(err.Error(), h.key, "(API キー)")}

@@ -720,8 +720,11 @@ func (j *journal) Save(st *engine.State) error {
 	if err != nil {
 		return err
 	}
+	if err := j.a.db.SaveState(j.run.ID, b); err != nil {
+		return err // 保存できなかった状態を、実行の記録を書き直すときに書かない
+	}
 	j.run.State = b
-	return j.a.db.SaveState(j.run.ID, b)
+	return nil
 }
 
 func (j *journal) Log(e engine.Event) error {

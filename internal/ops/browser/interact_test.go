@@ -340,3 +340,62 @@ func TestTypeNewline(t *testing.T) {
 		t.Fatalf("%+v", out)
 	}
 }
+
+// ページの中の、許可していないオリジンの iframe やページ自身のポップアップは、操作を妨げない。
+func TestPageSideEffects(t *testing.T) {
+	needBrowser(t)
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "広告") }))
+	t.Cleanup(other.Close)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, `<!doctype html><script>const log = s => { document.getElementById("log").textContent += s + ";" }</script>
+			<p id="log"></p>
+			<button id="print" onclick="const w = window.open(); if (w) w.document.write('印刷'); log('print')">印刷</button>
+			<textarea id="memo"></textarea>
+			<nav style="display: none"><a href="#">ログイン</a></nav><button>ログイン する</button>
+			<table><tr><td>税込</td><td>1,100</td></tr></table>
+			<iframe src="%s/ad"></iframe>`, other.URL)
+	}))
+	t.Cleanup(srv.Close)
+	s := testutil.Parse(t, fmt.Sprintf(`{"steps": [
+		{"id": "open", "op": "browser.open", "args": {"url": "%s/"}},
+		{"id": "print", "op": "browser.click", "args": {"selector": "#print"}},
+		{"id": "memo", "op": "browser.type", "args": {"selector": "#memo", "text": "一行目\r\n二行目"}},
+		{"id": "wait", "op": "browser.wait", "args": {"selector": "text=ログイン", "timeout": 3}},
+		{"id": "log", "op": "browser.text", "args": {"selector": "#log"}, "as": "log"},
+		{"id": "memo2", "op": "browser.text", "args": {"selector": "#memo"}, "as": "memo"},
+		{"id": "cell", "op": "browser.text", "args": {"selector": "xpath=//td[2]/text()"}, "as": "cell"}
+	], "output": "[$log, $memo, $cell]"}`, srv.URL))
+	out, j := testutil.Run(t, s, catalog(), testutil.NewServices())
+	if out.Status != engine.Succeeded || !reflect.DeepEqual(out.Output, []any{"print;", "一行目\n二行目", "1,100"}) {
+		t.Fatalf("%+v %+v", out, j.Events)
+	}
+}
+
+// フォームを送った結果のページを読み込み直すと送信をやり直すので、止めてエラーにする。
+func TestReloadDoesNotResendForms(t *testing.T) {
+	needBrowser(t)
+	var posts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+			fmt.Fprint(w, `<h1>注文しました</h1>`)
+			return
+		}
+		fmt.Fprint(w, `<form method="post" action="/order"><button id="go">注文する</button></form>`)
+	}))
+	t.Cleanup(srv.Close)
+	s := testutil.Parse(t, fmt.Sprintf(`{"steps": [
+		{"id": "open", "op": "browser.open", "args": {"url": "%s/"}},
+		{"id": "go", "op": "browser.click", "args": {"selector": "#go"}},
+		{"id": "re", "op": "browser.reload"}
+	]}`, srv.URL))
+	out, j := testutil.Run(t, s, catalog(), testutil.NewServices())
+	if out.Status != engine.Failed || out.Step != "re" || !strings.Contains(out.Error, "フォームの送信をやり直す") {
+		t.Fatalf("%+v %+v", out, j.Events)
+	}
+	if n := posts.Load(); n != 1 {
+		t.Fatalf("注文を %d 回送りました", n)
+	}
+}

@@ -199,6 +199,8 @@ var typeText = &engine.Op{
 		} else if value, err = engine.ArgString(args, "text"); err != nil {
 			return nil, err
 		}
+		// 改行は 1 つの Enter にする(Windows の改行 \r\n は、そのままでは Enter を 2 回押す)。
+		value = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(value)
 		clear, _ := args["clear"].(bool)
 		return nil, s.run(ctx, focus(sel), chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
 			if clear {

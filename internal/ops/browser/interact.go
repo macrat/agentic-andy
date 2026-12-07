@@ -469,8 +469,12 @@ var wait = &engine.Op{
 		if err != nil {
 			return nil, err
 		}
-		// xpath= で文字のノードを指したときは、それを含む要素の見え方で決める。
-		js := fmt.Sprintf(`%s.some(n => { const e = n.nodeType === 1 ? n : n.parentElement; return !!e && (!e.checkVisibility || e.checkVisibility()); })`, sel.all())
+		// 表示を待つときは、働きかける要素を選ぶのと同じく、見えているものを先に選ぶ。
+		found := sel.call()
+		if hidden {
+			found = sel.all()
+		}
+		js := fmt.Sprintf(`%s.some(e => !e.checkVisibility || e.checkVisibility())`, found)
 		deadline := time.Now().Add(limit)
 		for {
 			if err := s.explain(nil); err != nil {
@@ -508,6 +512,7 @@ var wait = &engine.Op{
 }
 
 // historyOp は、履歴を移動して読み込みを待ち、移動した先のページの URL とタイトルを返す操作を作る。
+// フォームを送った結果のページを読み込み直すと送信をやり直すので、そうなるときは止めてエラーにする。
 func historyOp(name, summary string, step chromedp.Action[chromedp.Void]) *engine.Op {
 	return &engine.Op{
 		OpSpec: &OpSpec{
@@ -524,7 +529,7 @@ func historyOp(name, summary string, step chromedp.Action[chromedp.Void]) *engin
 			if err != nil {
 				return nil, err
 			}
-			if err := s.run(ctx, step); err != nil {
+			if err := s.withoutResend(func() error { return s.run(ctx, step) }); err != nil {
 				return nil, err
 			}
 			return info(ctx, s)

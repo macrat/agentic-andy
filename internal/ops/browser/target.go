@@ -55,10 +55,11 @@ const findJS = `((kind, q, prefer) => {
 	const walk = d => { docs.push(d); for (const f of d.querySelectorAll("iframe, frame")) { try { if (f.contentDocument) walk(f.contentDocument) } catch {} } };
 	walk(document);
 	if (kind === "css") return docs.flatMap(d => Array.from(d.querySelectorAll(q)));
-	if (kind === "xpath") return docs.flatMap(d => {
+	// xpath= で文字や属性のノードを指したときは、それを持つ要素にする。
+	if (kind === "xpath") return [...new Set(docs.flatMap(d => {
 		const r = d.evaluate(q, d, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
 		return Array.from({length: r.snapshotLength}, (_, i) => r.snapshotItem(i));
-	});
+	}).map(n => n.nodeType === 1 ? n : n.nodeType === 2 ? n.ownerElement : n.parentElement).filter(Boolean))];
 	const norm = s => (s || "").replace(/\s+/g, " ").trim();
 	const want = norm(q);
 	// innerText は重いので、空白を除いた textContent に含まれる要素だけを、一度ずつ調べる。
@@ -81,7 +82,7 @@ const findJS = `((kind, q, prefer) => {
 
 func (t target) call() string { return t.js(true) }
 
-// all は、当てはまる要素を見えているかにかかわらず選ぶ JavaScript(見えるか隠れるかを待つとき)。
+// all は、当てはまる要素を見えているかにかかわらず選ぶ JavaScript(隠れるのを待つとき)。
 func (t target) all() string { return t.js(false) }
 
 func (t target) js(prefer bool) string {

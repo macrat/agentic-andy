@@ -1238,3 +1238,20 @@ func TestFolderTriggerWithAnUnreadableFolder(t *testing.T) {
 		t.Fatalf("読めない監視フォルダの知らせが %d 回", n)
 	}
 }
+
+// 保存できなかった状態は、実行の記録を書き直すときに書かない(送っていないステップを送信の途中にしない)。
+func TestJournalKeepsStateWhenSaveFails(t *testing.T) {
+	db, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	run := &store.Run{ID: "r", State: json.RawMessage(`{"old":true}`)}
+	j := &journal{a: &App{db: db}, run: run}
+	if err := j.Save(&engine.State{Pending: "send"}); err == nil {
+		t.Fatal("閉じた andy.db に保存できました")
+	}
+	if string(run.State) != `{"old":true}` {
+		t.Fatalf("保存できなかった状態: %s", run.State)
+	}
+}

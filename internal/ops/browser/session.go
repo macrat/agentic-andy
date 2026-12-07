@@ -9,15 +9,18 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/chromedp/cdproto/browser"
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/fetch"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
@@ -39,10 +42,15 @@ type session struct {
 
 	mu      sync.Mutex
 	allowed []string
-	blocked string
-	trouble error        // ページの見張りやダイアログへの答えで起きたエラー(次の操作のエラーとして返す)
-	dialog  dialogAnswer // 次に出るダイアログへの答え
-	dialogs []string     // 出たダイアログのメッセージ(takeDialogs で読むまで)
+	blocked string // 止めたページの読み込みのエラー(次の操作のエラーとして返す)
+	// blockedFrames は、止めた iframe の読み込み(iframe ごとの URL)。働きかけて移動した iframe のものだけを
+	// エラーにする(runSettled)。
+	blockedFrames map[cdp.FrameID]string
+	// noResend は、ページの読み込みでフォームの送信(POST)をやり直させないか(履歴の移動と読み込み直しの間)。
+	noResend bool
+	trouble  error        // ページの見張りやダイアログへの答えで起きたエラー(次の操作のエラーとして返す)
+	dialog   dialogAnswer // 次に出るダイアログへの答え
+	dialogs  []string     // 出たダイアログのメッセージ(takeDialogs で読むまで)
 }
 
 // dialogAnswer は、ページが出したダイアログ(alert・confirm・prompt)への答え。既定は閉じる(キャンセル)。
@@ -221,7 +229,8 @@ const sameTabJS = `(() => {
 	}, true);
 	const submit = HTMLFormElement.prototype.submit;
 	HTMLFormElement.prototype.submit = function () { self(this); return submit.call(this) };
-	window.open = function (url) { if (url) location.assign(url); return window };
+	// 開くページがなければ、ポップアップを止められたときと同じく null を返す(返したウィンドウに書くと、今のページを書き換えるため)。
+	window.open = function (url) { if (url) location.assign(url); return null };
 })()`
 
 // guard は、許したオリジンの外へのページ移動を止める。
@@ -234,8 +243,16 @@ func (s *session) guard(paused iter.Seq2[fetch.EventRequestPaused, error]) {
 		origin, oerr := scenario.OriginOf(ev.Request.URL)
 		s.mu.Lock()
 		ok := oerr == nil && matchAny(s.allowed, origin)
-		if !ok {
-			s.blocked = ev.Request.URL
+		// ページの中の iframe(広告や埋め込み)は、許さなければ読み込まないだけにする(操作の失敗にしない)。
+		if !ok && s.isTop(ev.FrameID) {
+			s.blocked = "許可していないオリジンへのページ移動を止めました: " + ev.Request.URL
+		} else if !ok {
+			if s.blockedFrames == nil {
+				s.blockedFrames = map[cdp.FrameID]string{}
+			}
+			s.blockedFrames[ev.FrameID] = ev.Request.URL
+		} else if ok && s.noResend && ev.Request.Method == "POST" && s.isTop(ev.FrameID) {
+			ok, s.blocked = false, "フォームの送信をやり直すことになるので、ページの読み込みを止めました: "+ev.Request.URL
 		}
 		s.mu.Unlock()
 		// 答えられないのは、読み込みが取り消されたか、ブラウザとの接続が切れたとき。前者は誰も待たず、後者は次の操作がエラーになる。
@@ -245,6 +262,11 @@ func (s *session) guard(paused iter.Seq2[fetch.EventRequestPaused, error]) {
 			_, _ = chromedp.Call(s.ctx, fetch.FailRequest, fetch.FailRequestParams{RequestID: ev.RequestID, ErrorReason: network.ErrorReasonBlockedByClient})
 		}
 	}
+}
+
+// isTop は、frame がタブのページそのもの(iframe でない)か。
+func (s *session) isTop(frame cdp.FrameID) bool {
+	return string(frame) == string(chromedp.FromContext(s.ctx).Target.TargetID)
 }
 
 func matchAny(patterns []string, origin string) bool {
@@ -260,10 +282,36 @@ func (s *session) setAllowed(origins []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.allowed = origins
-	s.blocked = ""
+	s.blocked, s.blockedFrames = "", nil
 }
 
-// takeBlocked は、止めたページ移動があればその URL を返して忘れる。
+// takeBlockedFrame は、frames のうち読み込みを止めた iframe があればその URL を返し、止めた iframe を忘れる。
+func (s *session) takeBlockedFrame(frames []cdp.FrameID) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer clear(s.blockedFrames)
+	for _, f := range frames {
+		if u, ok := s.blockedFrames[f]; ok {
+			return u
+		}
+	}
+	return ""
+}
+
+// withoutResend は、f の間、ページの読み込みでフォームの送信をやり直させない。
+func (s *session) withoutResend(f func() error) error {
+	s.mu.Lock()
+	s.noResend = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.noResend = false
+		s.mu.Unlock()
+	}()
+	return f()
+}
+
+// takeBlocked は、止めたページの読み込みがあればそのエラーを返して忘れる。
 func (s *session) takeBlocked() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -321,7 +369,11 @@ func (s *session) runSettled(ctx context.Context, find, send chromedp.Action[chr
 	lctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 	var mu sync.Mutex
-	loading := map[string]bool{}
+	// 見るのは、ページそのものと、移動を頼んだ iframe の読み込みだけ(スクロールで読み込み始める iframe などは、
+	// 働きかけたことによらないため)。
+	moved := map[cdp.FrameID]bool{}
+	watched := func(f cdp.FrameID) bool { return s.isTop(f) || moved[f] }
+	loading := map[cdp.FrameID]bool{}
 	started, requested, loaded := false, false, false
 	changed := make(chan struct{}, 1)
 	if err := chromedp.Listen(lctx, func(ev any) {
@@ -332,14 +384,20 @@ func (s *session) runSettled(ctx context.Context, find, send chromedp.Action[chr
 			if ev.Disposition != page.ClientNavigationDispositionCurrentTab {
 				return
 			}
-			started, requested = true, true
+			moved[ev.FrameID], started, requested = true, true, true
 		case *page.EventFrameStartedLoading:
-			started, requested, loaded, loading[string(ev.FrameID)] = true, false, true, true
+			if !watched(ev.FrameID) {
+				return
+			}
+			started, requested, loaded, loading[ev.FrameID] = true, false, true, true
 		case *page.EventFrameStoppedLoading:
-			delete(loading, string(ev.FrameID))
+			delete(loading, ev.FrameID)
 		case *page.EventFrameDetached: // 読み込みの途中で外された iframe は、読み込みを終えない
-			delete(loading, string(ev.FrameID))
+			delete(loading, ev.FrameID)
 		case *page.EventNavigatedWithinDocument: // ページの中の移動(#...)は読み込まない
+			if !watched(ev.FrameID) {
+				return
+			}
 			requested = false
 		default:
 			return
@@ -353,6 +411,17 @@ func (s *session) runSettled(ctx context.Context, find, send chromedp.Action[chr
 	}
 	if err := s.takeTrouble(); err != nil {
 		return err
+	}
+	s.takeBlockedFrame(nil) // 働きかける前に止めた iframe は、この働きかけによらない
+	// finish は、働きかけて移動した iframe を止めていれば、そのエラーを返す。
+	finish := func() error {
+		mu.Lock()
+		frames := slices.Collect(maps.Keys(moved))
+		mu.Unlock()
+		if u := s.takeBlockedFrame(frames); u != "" {
+			return s.explain(fmt.Errorf("許可していないオリジンへのページ移動を止めました: %s", u))
+		}
+		return s.explain(nil)
 	}
 	// 下調べで見つけた要素(ノード)を働きかけに使えるよう、一続きの操作にする。
 	steps := []chromedp.Action[chromedp.Void]{chromedp.Func(func(context.Context, *chromedp.Target) error { sending(); return nil }), send}
@@ -373,19 +442,19 @@ func (s *session) runSettled(ctx context.Context, find, send chromedp.Action[chr
 	for {
 		start, done, _ := settled()
 		if done {
-			return s.explain(nil)
+			return finish()
 		}
 		select {
 		case <-changed:
 		case <-grace:
 			if !start {
-				return s.explain(nil)
+				return finish()
 			}
 			// 移動を頼んでも読み込みが始まらないもの(mailto: など、ブラウザの外で開くもの)は、少し待って終える。
 			noLoad = time.After(2 * time.Second)
 		case <-noLoad:
 			if _, _, nothing := settled(); nothing {
-				return s.explain(nil)
+				return finish()
 			}
 		case <-timeout:
 			// 働きかけはページに届いているので、要素が見つからないのではなく、読み込みが終わらない。
@@ -434,7 +503,7 @@ func (s *session) explain(err error) error {
 		return trouble
 	}
 	if b := s.takeBlocked(); b != "" {
-		return fmt.Errorf("許可していないオリジンへのページ移動を止めました: %s", b)
+		return errors.New(b)
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("%s 待っても終わりませんでした(要素が見つからない可能性があります)", opTimeout)
