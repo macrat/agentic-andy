@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/macrat/agentic-andy/internal/agent"
 	"github.com/macrat/agentic-andy/internal/llm"
@@ -18,9 +19,11 @@ type Investigation struct {
 }
 
 // investigationRecord は残す調査の結果。Unavailable は調べられなかった理由(LLM の設定や障害)で、利用者が直す。
+// At は調べ終えた時刻で、それより後に出した失敗カードがこの失敗のカード。
 type investigationRecord struct {
 	Investigation
-	Unavailable string `json:"unavailable,omitempty"`
+	Unavailable string    `json:"unavailable,omitempty"`
+	At          time.Time `json:"at"`
 }
 
 var investigationSchema = func() map[string]any {
@@ -44,6 +47,7 @@ func (a *App) investigate(ctx context.Context, runID string) {
 		}
 		rec = investigationRecord{Investigation: unknown, Unavailable: err.Error()}
 	}
+	rec.At = time.Now()
 	if err := a.db.SetInvestigation(runID, rec); err != nil {
 		a.Alert(fmt.Sprintf("タスク「%s」の実行 %s が失敗しましたが、調べた結果を保存できません", a.taskTitle(run.TaskID), runID), err)
 		return

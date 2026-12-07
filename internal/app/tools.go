@@ -49,12 +49,12 @@ type (
 	}
 )
 
-// errRefused は、調査セッションが承認の要る操作かタスクの変更を求めたときのエラー。
-var errRefused = errors.New("調査セッションでは、利用者の承認が要る操作とタスクの変更はできません")
+// errRefused は、調査セッションがタスクや実行を変えようとしたか、利用者に何かを頼もうとしたときのエラー。
+var errRefused = errors.New("調査セッションでは、タスクと実行の変更、利用者への依頼(承認・秘密情報の入力)はできません")
 
-// tools はコーディネーターと調査セッションのツール。調査セッションは同じツールを持つが、承認が要る操作とタスクの変更は断る。
+// tools はコーディネーターと調査セッションのツール。調査セッションは同じツールを持つが、調べるだけなので errRefused の操作は断る。
 func (a *App) tools(r role) []*agent.Tool {
-	mayAsk := r != roleInvestigator
+	investigating := r == roleInvestigator
 	// scenarioTool はシナリオを受け取るツールに、シナリオの書き方を添える。
 	scenarioTool := func(t *agent.Tool) *agent.Tool {
 		t.Guide = scenario.Guide
@@ -73,7 +73,7 @@ func (a *App) tools(r role) []*agent.Tool {
 			}),
 		scenarioTool(agent.NewTool("add_task", "タスクを登録する。シナリオにエラーがあればエラーを返す。利用者が承認するまで動かない。",
 			func(ctx context.Context, in TaskSpec) (string, error) {
-				if !mayAsk {
+				if investigating {
 					return "", errRefused
 				}
 				res, err := a.SaveTask(AuthorAI, "", in)
@@ -84,7 +84,7 @@ func (a *App) tools(r role) []*agent.Tool {
 			})),
 		scenarioTool(agent.NewTool("update_task", "タスクを変える。id のタスクを、渡した内容に置き換える(項目はすべて渡す)。シナリオにエラーがあればエラーを返す。読むもの・送り先と送るデータの組み合わせが変わるときは、利用者の承認を待つ。",
 			func(ctx context.Context, in UpdateTaskArgs) (string, error) {
-				if !mayAsk {
+				if investigating {
 					return "", errRefused
 				}
 				res, err := a.SaveTask(AuthorAI, in.ID, in.TaskSpec)
@@ -98,7 +98,7 @@ func (a *App) tools(r role) []*agent.Tool {
 			})),
 		agent.NewTool("delete_task", "タスクを削除する。利用者の承認を待つ。",
 			func(ctx context.Context, in TaskIDArgs) (string, error) {
-				if !mayAsk {
+				if investigating {
 					return "", errRefused
 				}
 				if _, err := a.DeleteTask(AuthorAI, in.ID); err != nil {
@@ -108,7 +108,7 @@ func (a *App) tools(r role) []*agent.Tool {
 			}),
 		agent.NewTool("set_task_enabled", "タスクを有効(enabled: true)か無効にする。無効にするときは利用者の承認を待つ。",
 			func(ctx context.Context, in EnabledArgs) (string, error) {
-				if !in.Enabled && !mayAsk {
+				if !in.Enabled && investigating {
 					return "", errRefused
 				}
 				ap, err := a.SetEnabled(AuthorAI, in.ID, in.Enabled)
@@ -136,14 +136,20 @@ func (a *App) tools(r role) []*agent.Tool {
 		scenarioTool(agent.NewTool("run_scenario",
 			"タスクにしないシナリオを 1 回実行する。purpose に目的を書く。外とつながる・データを変える操作があれば承認カードを出し、承認されると実行する。結果は終わったら [お知らせ] で届く。",
 			func(ctx context.Context, in oneShotArgs) (string, error) {
-				return a.requestOneShot(in.Scenario, in.Purpose, mayAsk)
+				return a.requestOneShot(in.Scenario, in.Purpose, !investigating)
 			})),
 		agent.NewTool("cancel_run", "run_id の実行を中止する。",
 			func(ctx context.Context, in RunIDArgs) (string, error) {
+				if investigating {
+					return "", errRefused
+				}
 				return "中止しました。", a.Cancel(in.RunID)
 			}),
 		agent.NewTool("resume_run", "run_id の止まった実行を、止まった位置から、タスクのいま有効なバージョンで再開する。",
 			func(ctx context.Context, in RunIDArgs) (string, error) {
+				if investigating {
+					return "", errRefused
+				}
 				return "再開しました。", a.Resume(in.RunID)
 			}),
 		agent.NewTool("list_models", "llm.chat の model に書ける \"接続先の名前/モデル名\" の一覧を返す。",
@@ -158,6 +164,9 @@ func (a *App) tools(r role) []*agent.Tool {
 			}),
 		agent.NewTool("request_secret", "利用者に秘密情報の入力を頼む。origin で使う秘密情報 name の入力カードを出す。値はあなたには見えない。シナリオでは browser.type の secret か、mcp の URL のサーバーの secret(origin はその URL のオリジン。Authorization: Bearer で送る)で使う。",
 			func(ctx context.Context, in secretRequestArgs) (string, error) {
+				if investigating {
+					return "", errRefused
+				}
 				if err := a.RequestSecret(in.Origin, in.Name, in.Reason); err != nil {
 					return "", err
 				}

@@ -524,7 +524,7 @@ func (a *App) recoverRuns() error {
 		if r.Investigation == nil {
 			id := r.ID
 			a.goBackground(func(ctx context.Context) { a.investigate(ctx, id) })
-		} else if posted, err := a.db.HasCard(store.CardFailure, r.ID); err != nil {
+		} else if posted, err := a.failureReported(r); err != nil {
 			a.Alert(fmt.Sprintf("タスク「%s」の実行 %s が失敗しましたが、利用者に伝えたかを確かめられません", a.taskTitle(r.TaskID), r.ID), err)
 		} else if !posted {
 			a.reportFailure(r)
@@ -542,6 +542,15 @@ func (a *App) recoverRuns() error {
 		a.wakeAt(r.ID, at)
 	}
 	return nil
+}
+
+// failureReported は、実行の今の失敗の失敗カードを出したか。
+func (a *App) failureReported(r *store.Run) (bool, error) {
+	var rec investigationRecord
+	if err := json.Unmarshal(r.Investigation, &rec); err != nil {
+		return false, err
+	}
+	return a.db.HasCard(store.CardFailure, r.ID, rec.At)
 }
 
 // journal は実行の状態と記録を andy.db に書く。

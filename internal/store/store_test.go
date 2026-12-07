@@ -128,3 +128,55 @@ func TestKVAndChat(t *testing.T) {
 		t.Fatal(prev)
 	}
 }
+
+// 承認したことをできなかった承認は承認待ちに戻す。その間にタスクの同じ種類の承認待ちができていれば、戻さずに取り下げる。
+func TestReopenApproval(t *testing.T) {
+	d := open(t)
+	for _, id := range []string{"a1", "a2"} {
+		if err := d.CreateApproval(&Approval{ID: id, Kind: ApprovalTask, TaskID: "t", Payload: json.RawMessage(`{}`)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.DecideApproval(id, ApprovalApproved); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.ReopenApproval("a1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.ReopenApproval("a2"); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"a1": ApprovalPending, "a2": ApprovalSuperseded} {
+		if ap, _ := d.Approval(id); ap.Status != want {
+			t.Fatalf("%s: %s(期待は %s)", id, ap.Status, want)
+		}
+	}
+}
+
+// 失敗した実行が動き始めたら前の失敗の調べた結果を消し、失敗カードは調べ終えたあとに出したものだけを数える。
+func TestRefailedRunIsInvestigatedAgain(t *testing.T) {
+	d := open(t)
+	r := &Run{ID: "r1", TaskID: "t", Scenario: json.RawMessage(`{}`), Trigger: json.RawMessage(`{}`), Status: RunFailed}
+	if err := d.CreateRun(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetInvestigation("r1", map[string]string{"cause": "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.AddChat(&ChatMessage{Role: "coordinator", Text: "失敗", CardKind: CardFailure, CardRef: "r1"}); err != nil {
+		t.Fatal(err)
+	}
+	r.Status = RunRunning
+	if err := d.UpdateRun(r); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := d.Run("r1"); got.Investigation != nil {
+		t.Fatalf("前の失敗の調べた結果が残っています: %s", got.Investigation)
+	}
+	if ok, _ := d.HasCard(CardFailure, "r1", time.Now().Add(time.Second)); ok {
+		t.Fatal("調べ終える前のカードを数えました")
+	}
+	if ok, _ := d.HasCard(CardFailure, "r1", time.Time{}); !ok {
+		t.Fatal("カードを数えません")
+	}
+}

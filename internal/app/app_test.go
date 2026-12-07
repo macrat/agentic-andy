@@ -364,7 +364,8 @@ func TestFolderTrigger(t *testing.T) {
 	if _, err := a.SaveTask(AuthorHuman, "", sp); err == nil || !strings.Contains(err.Error(), "は書けません") {
 		t.Fatalf("フォルダを含むパターンを通します: %v", err)
 	}
-	sp.Triggers = []Trigger{{Type: TriggerFolder, Folder: folder, Pattern: "*.TXT"}} // 大文字と小文字は区別しない
+	// 大文字と小文字は区別しない。同じフォルダをパターンごとのトリガーで見る。
+	sp.Triggers = []Trigger{{Type: TriggerFolder, Folder: folder, Pattern: "*.TXT"}, {Type: TriggerFolder, Folder: folder, Pattern: "*.md"}}
 	res, err := a.SaveTask(AuthorHuman, "", sp)
 	if err != nil {
 		t.Fatal(err)
@@ -400,6 +401,23 @@ func TestFolderTrigger(t *testing.T) {
 		t.Fatalf("実行の数 %d", len(runs))
 	}
 
+	// 起動できなかったファイルは知らせて、処理済みにしない。次に起動したときにもう一度渡す。
+	b := filepath.Join(folder, "b.txt")
+	os.WriteFile(b, []byte("second"), 0o600)
+	os.Chtimes(b, old, old)
+	t.Setenv("TMPDIR", filepath.Join(folder, "missing")) // 作業フォルダを作れない
+	scan()
+	scan()
+	scan()
+	t.Setenv("TMPDIR", t.TempDir())
+	if !chatContains(t, a, "b.txt で起動できませんでした") {
+		t.Fatal("起動できなかったことを知らせない")
+	}
+	sizes = folderFiles{} // 起動し直した
+	scan()
+	scan()
+	waitFor(t, "起動できなかったファイルをもう一度渡さない", func() bool { v, _, _ := a.db.StoreGet("got"); return v == "second" })
+
 	// 監視フォルダが読めなくなると、監視できないことを一度だけ知らせる。
 	os.RemoveAll(folder)
 	scan()
@@ -414,6 +432,20 @@ func TestFolderTrigger(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("読めない監視フォルダの知らせが %d 回", n)
 	}
+}
+
+func chatContains(t *testing.T, a *App, text string) bool {
+	t.Helper()
+	msgs, err := a.db.Chat(0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgs {
+		if strings.Contains(m.Text, text) {
+			return true
+		}
+	}
+	return false
 }
 
 func mustTaskReport(t *testing.T, a *App, id string) json.RawMessage {
@@ -525,6 +557,9 @@ func TestInvestigatorRefusesApprovalsAndTaskChanges(t *testing.T) {
 	refused("set_task_enabled", map[string]any{"id": id, "enabled": false})
 	same := spec(`[{"id": "a", "op": "store.set", "args": {"key": "a"}, "with": {"value": "2"}}]`)
 	refused("update_task", UpdateTaskArgs{ID: id, TaskSpec: same})
+	refused("cancel_run", map[string]any{"run_id": "r"})
+	refused("resume_run", map[string]any{"run_id": "r"})
+	refused("request_secret", map[string]any{"origin": "https://example.com", "name": "pw", "reason": "ログイン"})
 	if v, _ := a.TaskView(id); v.Pending != nil || v.ActiveVersion != 1 {
 		t.Fatalf("断った変更が残っている: %+v", v)
 	}
@@ -692,7 +727,7 @@ func TestInvestigationUnavailable(t *testing.T) {
 	e.llm.Push(fakeai.Reply{Text: "失敗しました。"})
 	res, _ := a.SaveTask(AuthorHuman, "", spec(`[{"id": "f", "op": "store.get", "args": {"key": ""}}]`))
 	run, _ := a.StartTask(res.Task.ID, RunTrigger{Type: TriggerManual}, "")
-	waitFor(t, "失敗カードが出ない", func() bool { ok, _ := a.db.HasCard(store.CardFailure, run.ID); return ok })
+	waitFor(t, "失敗カードが出ない", func() bool { ok, _ := a.db.HasCard(store.CardFailure, run.ID, time.Time{}); return ok })
 	r, _ := a.db.Run(run.ID)
 	var rec investigationRecord
 	json.Unmarshal(r.Investigation, &rec)
@@ -714,7 +749,7 @@ func TestWaitingRunThatCannotContinueFails(t *testing.T) {
 	run, _ := a.StartTask(res.Task.ID, RunTrigger{Type: TriggerManual}, "")
 	waitRun(t, a, run.ID, store.RunWaiting)
 	a.failToContinue(run.ID, "待機していた実行を再開できません: x")
-	waitFor(t, "失敗カードが出ない", func() bool { ok, _ := a.db.HasCard(store.CardFailure, run.ID); return ok })
+	waitFor(t, "失敗カードが出ない", func() bool { ok, _ := a.db.HasCard(store.CardFailure, run.ID, time.Time{}); return ok })
 	if r, _ := a.db.Run(run.ID); r.Status != store.RunFailed || r.Error != "待機していた実行を再開できません: x" {
 		t.Fatalf("実行: %s %s", r.Status, r.Error)
 	}
@@ -768,8 +803,9 @@ func TestAlertWhenAndyDBFails(t *testing.T) {
 	}
 }
 
-// 承認したことをできなかったときは、承認カードを承認待ちに戻して、もう一度押せるようにする。
-func TestApprovalReopensWhenItCannotBeCarriedOut(t *testing.T) {
+// 承認したことを、対象のタスクが消えていてできなかったときは、押し直してもできないので承認カードを取り下げる。
+// (そのほかの理由でできなかったときは承認待ちに戻す。store の TestReopenApproval)
+func TestApprovalIsWithdrawnWhenItsTaskIsGone(t *testing.T) {
 	a, _ := openApp(t)
 	res, err := a.SaveTask(AuthorHuman, "", spec(storeSteps))
 	if err != nil {
@@ -785,8 +821,8 @@ func TestApprovalReopensWhenItCannotBeCarriedOut(t *testing.T) {
 	if err := a.Decide(ap, DecisionApprove, nil); err == nil {
 		t.Fatal("消えたタスクの無効化を承認できた")
 	}
-	if v, err := a.ApprovalView(ap); err != nil || v.Status != store.ApprovalPending {
-		t.Fatalf("できなかった承認が承認待ちに戻らない: %+v %v", v, err)
+	if v, err := a.ApprovalView(ap); err != nil || v.Status != store.ApprovalSuperseded {
+		t.Fatalf("消えたタスクの承認を取り下げない: %+v %v", v, err)
 	}
 }
 

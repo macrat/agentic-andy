@@ -76,11 +76,24 @@ func Open(dir string) (*DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("andy.db を準備できません: %w", err)
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
+	if err := private(path); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("andy.db をほかの利用者から読めないようにできません: %w", err)
 	}
 	return &DB{db: db, dir: dir}, nil
+}
+
+// private はファイルを本人だけが読み書きできるようにする。権限を変えられないファイルシステムでも、
+// もう本人だけになっていればよい。
+func private(path string) error {
+	err := os.Chmod(path, 0o600)
+	if err == nil {
+		return nil
+	}
+	if info, serr := os.Stat(path); serr == nil && info.Mode().Perm()&0o077 == 0 {
+		return nil
+	}
+	return err
 }
 
 func (d *DB) Close() error { return d.db.Close() }

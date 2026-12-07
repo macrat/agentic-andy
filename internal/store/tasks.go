@@ -200,6 +200,12 @@ func (d *DB) FolderSeen(taskID, path string, size, mtime int64) (bool, error) {
 	return err == nil && n == 0, err
 }
 
+// ForgetFolderFile は、監視フォルダのファイルを処理済みでなくする(タスクに渡せなかったとき)。
+func (d *DB) ForgetFolderFile(taskID, path string) error {
+	_, err := d.db.Exec(`DELETE FROM folder_seen WHERE task_id = ? AND path = ?`, taskID, path)
+	return err
+}
+
 // ActiveTriggers は、有効で承認済みのバージョンがあるタスクの起動のきっかけ(タスクの ID ごと)。
 func (d *DB) ActiveTriggers() (map[string]json.RawMessage, error) {
 	rows, err := d.db.Query(`SELECT t.id, v.triggers FROM tasks t JOIN task_versions v ON v.task_id = t.id AND v.version = t.active_version WHERE t.enabled`)

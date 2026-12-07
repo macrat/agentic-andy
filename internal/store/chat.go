@@ -15,7 +15,7 @@ type Approval struct {
 	TaskID    string          `json:"taskId,omitempty"`
 	Version   int             `json:"version,omitempty"`
 	Payload   json.RawMessage `json:"payload"`
-	Status    string          `json:"status"` // pending, approved, rejected
+	Status    string          `json:"status"` // Approval* のどれか
 	CreatedAt time.Time       `json:"createdAt"`
 }
 
@@ -28,7 +28,7 @@ const (
 	ApprovalPending  = "pending"
 	ApprovalApproved = "approved"
 	ApprovalRejected = "rejected"
-	// ApprovalSuperseded は、新しいバージョンができて意味を失った承認待ち。
+	// ApprovalSuperseded は、新しいものに置き換わったか、対象が消えて意味を失った承認。
 	ApprovalSuperseded = "superseded"
 )
 
@@ -63,8 +63,20 @@ func (d *DB) DecideApproval(id, status string) (bool, error) {
 }
 
 // ReopenApproval は決めた承認を承認待ちに戻す(決めたあとの処理ができなかったとき)。
+// その間にタスクの同じ種類の承認待ちができていれば、戻さずに取り下げる。
 func (d *DB) ReopenApproval(id string) error {
-	return notFoundIfNone(d.db.Exec(`UPDATE approvals SET status = ?, decided_at = NULL WHERE id = ?`, ApprovalPending, id))
+	n, err := affected(d.db.Exec(`UPDATE approvals SET status = ?, decided_at = NULL WHERE id = ? AND status IN (?, ?)
+		AND NOT EXISTS (SELECT 1 FROM approvals o WHERE o.id != approvals.id AND o.task_id = approvals.task_id AND o.kind = approvals.kind AND o.status = ?)`,
+		ApprovalPending, id, ApprovalApproved, ApprovalRejected, ApprovalPending))
+	if err != nil || n > 0 {
+		return err
+	}
+	return d.WithdrawApproval(id)
+}
+
+// WithdrawApproval は決めた承認を取り下げる(決めたことが、もうできなくなったとき)。
+func (d *DB) WithdrawApproval(id string) error {
+	return notFoundIfNone(d.db.Exec(`UPDATE approvals SET status = ? WHERE id = ?`, ApprovalSuperseded, id))
 }
 
 // SupersedeApprovals は、タスクの同じ種類の承認待ちを取り下げる(新しいものに置き換わるとき)。
@@ -92,10 +104,10 @@ const (
 	CardFailure  = "failure"
 )
 
-// HasCard は、その種類と参照先のカードがチャットにあるかを返す。
-func (d *DB) HasCard(kind, ref string) (bool, error) {
+// HasCard は、その種類と参照先のカードを since 以降にチャットに出したかを返す。
+func (d *DB) HasCard(kind, ref string, since time.Time) (bool, error) {
 	var n int
-	err := d.db.QueryRow(`SELECT COUNT(*) FROM chat WHERE card_kind = ? AND card_ref = ?`, kind, ref).Scan(&n)
+	err := d.db.QueryRow(`SELECT COUNT(*) FROM chat WHERE card_kind = ? AND card_ref = ? AND at >= ?`, kind, ref, since.UnixMilli()).Scan(&n)
 	return n > 0, err
 }
 

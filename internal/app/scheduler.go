@@ -105,7 +105,7 @@ func (a *App) scanFolder(taskID string, tr Trigger, sizes, next folderFiles) {
 	if err != nil {
 		// 読めない間は監視できないので、読めなくなったときに一度だけ知らせる。
 		key := taskID + "\x00" + folder
-		if !sizes[key].unreadable {
+		if !sizes[key].unreadable && !next[key].unreadable { // 同じフォルダを見るトリガーが複数あっても一度だけ
 			a.notify(fmt.Sprintf("タスク「%s」の監視フォルダ %s を読めないので、監視できません: %v", a.taskTitle(taskID), folder, err))
 		}
 		next[key] = folderFile{unreadable: true}
@@ -140,8 +140,16 @@ func (a *App) scanFolder(taskID string, tr Trigger, sizes, next folderFiles) {
 		}
 		cur.handled = true
 		next[key] = cur
-		if !seen {
-			a.start(taskID, RunTrigger{Type: string(TriggerFolder)}, path)
+		if seen {
+			continue
+		}
+		if _, err := a.StartTask(taskID, RunTrigger{Type: string(TriggerFolder)}, path); err != nil {
+			// 渡せなかったファイルは処理済みにしない。置き直すか次に起動したときに、もう一度渡す。
+			msg := fmt.Sprintf("タスク「%s」を監視フォルダのファイル %s で起動できませんでした。ファイルを置き直すと、もう一度渡します: %v", a.taskTitle(taskID), path, err)
+			if ferr := a.db.ForgetFolderFile(taskID, path); ferr != nil {
+				msg = fmt.Sprintf("タスク「%s」を監視フォルダのファイル %s で起動できませんでした: %v", a.taskTitle(taskID), path, errors.Join(err, ferr))
+			}
+			a.notify(msg)
 		}
 	}
 }

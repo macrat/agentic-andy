@@ -62,7 +62,7 @@ function Card({ m }: { m: ChatMessage }) {
 }
 
 const decided: Record<Approval["status"], string> = {
-  pending: "", approved: "承認しました", rejected: "キャンセルしました", superseded: "新しいバージョンができたので取り下げました",
+  pending: "", approved: "承認しました", rejected: "キャンセルしました", superseded: "取り下げました",
 };
 
 // ApprovalCard は承認カード。シナリオのフローはカードの上で直せる。タスクは直したものを人の編集として保存し、

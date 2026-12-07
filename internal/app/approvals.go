@@ -155,7 +155,12 @@ func (a *App) Decide(id, decision string, edited json.RawMessage) error {
 	defer a.bus.Publish(TopicChat, nil)
 	if err := a.carryOut(ap, decision, oneShot); err != nil {
 		// 決めたことをできなかったので、カードを承認待ちに戻して、もう一度押せるようにする。
-		if rerr := a.db.ReopenApproval(id); rerr != nil {
+		// 対象のタスクが消えていれば、押し直してもできないので取り下げる。
+		if errors.Is(err, store.ErrNotFound) {
+			if rerr := a.db.WithdrawApproval(id); rerr != nil {
+				err = errors.Join(err, fmt.Errorf("承認カードを取り下げられません: %w", rerr))
+			}
+		} else if rerr := a.db.ReopenApproval(id); rerr != nil {
 			err = errors.Join(err, fmt.Errorf("承認カードを承認待ちに戻せません: %w", rerr))
 		}
 		return err
