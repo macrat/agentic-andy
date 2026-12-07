@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/term"
 
@@ -38,23 +39,47 @@ func StdIO() IO {
 	io := IO{In: os.Stdin, Out: os.Stdout, Err: os.Stderr}
 	if fd := int(os.Stdin.Fd()); term.IsTerminal(fd) {
 		io.ReadSecret = func(ctx context.Context) (string, error) {
-			st, err := term.GetState(fd)
+			// 表示を止めたうえで自分で読む(Ctrl+C もシグナルにならず、読んだ 1 文字として受ける)。
+			// 読み始める前に止めておくので、止めた途中で戻しても、あとから止め直されない。
+			st, err := term.MakeRaw(fd)
 			if err != nil {
 				return "", err
 			}
+			defer term.Restore(fd, st)
 			fmt.Fprint(os.Stderr, "値: ")
-			defer fmt.Fprintln(os.Stderr)
-			v, err := readCtx(ctx, func() (string, error) {
-				b, err := term.ReadPassword(fd)
-				return string(b), err
-			})
-			if ctx.Err() != nil {
-				term.Restore(fd, st) // 読んでいる途中で止めたので、表示しない設定を戻す
-			}
-			return v, err
+			defer fmt.Fprint(os.Stderr, "\r\n")
+			return readCtx(ctx, func() (string, error) { return readRaw(os.Stdin) })
 		}
 	}
 	return io
+}
+
+// errCanceled は、入力の途中で止められたこと。
+var errCanceled = errors.New("中止しました")
+
+// readRaw は、表示を止めた端末から 1 行読む。Ctrl+C で止め、Backspace で 1 文字消す。
+func readRaw(r io.Reader) (string, error) {
+	var line []byte
+	buf := make([]byte, 1)
+	for {
+		if _, err := r.Read(buf); err != nil {
+			if errors.Is(err, io.EOF) {
+				return string(line), nil
+			}
+			return "", err
+		}
+		switch c := buf[0]; c {
+		case '\r', '\n':
+			return string(line), nil
+		case 3: // Ctrl+C
+			return "", errCanceled
+		case 8, 127: // Backspace
+			_, n := utf8.DecodeLastRune(line)
+			line = line[:len(line)-n]
+		default:
+			line = append(line, c)
+		}
+	}
 }
 
 // readCtx は read の結果を待つ。ctx が終われば待たずに戻る(端末からの読み込みは止められないので、残して戻る)。
@@ -72,7 +97,7 @@ func readCtx(ctx context.Context, read func() (string, error)) (string, error) {
 	case r := <-ch:
 		return r.v, r.err
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return "", errCanceled
 	}
 }
 
@@ -90,7 +115,7 @@ func readLine(ctx context.Context, r io.Reader) (string, error) {
 const usage = `使い方: andy [-data フォルダ] <コマンド> [引数]
 
   check <ファイル>                  シナリオかタスクのファイルを静的チェックする(画面の起動中も使える)
-  run <ファイル>                    シナリオ(タスクのファイルならそのシナリオ)を 1 回実行し、出力を表示する
+  run <ファイル>                    シナリオを 1 回実行し、出力を表示する
   task list                         タスクの一覧
   task get <ID>                     タスクの詳細
   task add [-y] <ファイル>          タスクを追加する(読むもの・送るものを示して確認する。-y で省く)
@@ -212,13 +237,19 @@ func readTaskFile(path string) (app.TaskSpec, bool, error) {
 	if _, ok := probe["scenario"]; !ok {
 		return app.TaskSpec{Scenario: b}, false, nil
 	}
-	var spec app.TaskSpec
+	var f struct {
+		Format string `json:"format"` // エクスポートしたファイルの印
+		app.TaskSpec
+	}
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields() // 書き間違えた項目(起動のきっかけなど)を黙って捨てない
-	if err := d.Decode(&spec); err != nil {
-		return spec, true, fmt.Errorf("%s をタスクとして読めません: %w", path, err)
+	if err := d.Decode(&f); err != nil {
+		return f.TaskSpec, true, fmt.Errorf("%s をタスクとして読めません: %w", path, err)
 	}
-	return spec, true, nil
+	if strings.TrimSpace(f.Title) == "" {
+		return f.TaskSpec, true, errors.New("タスクのファイルには title と scenario を書いてください(description・triggers・browserVisible は省けます)")
+	}
+	return f.TaskSpec, true, nil
 }
 
 func check(args []string, io IO) error {
@@ -238,12 +269,16 @@ func check(args []string, io IO) error {
 }
 
 func (c *cmdCtx) run(args []string) error {
-	if err := need(args, 1, "run にはシナリオかタスクのファイルを 1 つ渡してください"); err != nil {
+	if err := need(args, 1, "run にはシナリオのファイルを 1 つ渡してください"); err != nil {
 		return err
 	}
-	spec, _, err := readTaskFile(args[0])
+	spec, isTask, err := readTaskFile(args[0])
 	if err != nil {
 		return err
+	}
+	if isTask {
+		// 起動のきっかけやブラウザの画面の設定は、単発の実行では使えないので、タスクとして登録して実行する。
+		return usageError("run にはシナリオのファイルを渡してください(タスクのファイルは task add で登録します)")
 	}
 	r, err := c.a.RunScenario(c.ctx, spec.Scenario)
 	if err != nil {
@@ -340,7 +375,7 @@ func (c *cmdCtx) save(sub string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if !isTask || strings.TrimSpace(spec.Title) == "" {
+	if !isTask {
 		return errors.New("タスクのファイルには title と scenario を書いてください(description・triggers・browserVisible は省けます)")
 	}
 	_, rep := c.a.Check(spec.Scenario, spec.Triggers)
@@ -351,7 +386,9 @@ func (c *cmdCtx) save(sub string, args []string) error {
 		fmt.Fprintf(c.io.Err, "タスク「%s」\n%s", spec.Title, app.DescribeReport(rep, spec.Triggers))
 		fmt.Fprint(c.io.Err, "この内容で保存しますか? [y/N] ")
 		line, err := readLine(c.ctx, c.io.In)
-		if err != nil {
+		if errors.Is(err, errCanceled) {
+			return err
+		} else if err != nil {
 			return fmt.Errorf("答えを読めません: %w", err)
 		}
 		if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {

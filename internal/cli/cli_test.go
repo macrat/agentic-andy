@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -97,9 +99,12 @@ func TestCheckAndRun(t *testing.T) {
 	if r := andy(t, dir, "", "nope"); r.code != 2 {
 		t.Fatal(r)
 	}
-	// タスクのファイルも、check と同じく、そのシナリオを実行する。
-	task := write(t, "task.json", `{"title": "t", "scenario": {"steps": [{"id": "a", "set": {"x": "1 + 1"}}], "output": "$x"}}`)
-	if r := andy(t, dir, "", "run", task); r.code != 0 || strings.TrimSpace(r.out) != "2" {
+	// タスクのファイルは実行せず、登録するよう示す。エクスポートしたファイルも確かめられる。
+	task := write(t, "task.json", `{"format": "agentic-andy-task", "title": "t", "scenario": {"steps": [{"id": "a", "set": {"x": "1 + 1"}}], "output": "$x"}}`)
+	if r := andy(t, dir, "", "run", task); r.code != 2 || !strings.Contains(r.err, "task add") {
+		t.Fatal(r)
+	}
+	if r := andy(t, dir, "", "check", task); r.code != 0 {
 		t.Fatal(r)
 	}
 	// 書き間違えた項目を黙って捨てない。
@@ -107,8 +112,11 @@ func TestCheckAndRun(t *testing.T) {
 	if r := andy(t, dir, "", "check", typo); r.code != 1 || !strings.Contains(r.err, "trigers") {
 		t.Fatal(r)
 	}
-	// タイトルのないタスクは、確認を出す前に断る。
+	// タイトルのないタスクは、check でも断り、task add は確認を出す前に断る。
 	untitled := write(t, "untitled.json", `{"scenario": {"steps": [{"id": "a", "set": {"x": "1"}}]}}`)
+	if r := andy(t, dir, "", "check", untitled); r.code != 1 || !strings.Contains(r.err, "title") {
+		t.Fatal(r)
+	}
 	if r := andy(t, dir, "y\n", "task", "add", untitled); r.code != 1 || strings.Contains(r.err, "保存しますか") {
 		t.Fatal(r)
 	}
@@ -135,19 +143,49 @@ func TestPromptIsCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	r, w, _ := os.Pipe()
 	defer w.Close()
+	errb := &syncBuffer{}
 	done := make(chan int)
 	go func() {
-		done <- Run(ctx, []string{"-data", dir, "task", "add", f}, IO{In: r, Out: &bytes.Buffer{}, Err: &bytes.Buffer{}})
+		done <- Run(ctx, []string{"-data", dir, "task", "add", f}, IO{In: r, Out: &bytes.Buffer{}, Err: errb})
 	}()
-	time.Sleep(200 * time.Millisecond)
+	for !strings.Contains(errb.String(), "保存しますか") {
+		time.Sleep(10 * time.Millisecond)
+	}
 	cancel()
 	select {
 	case code := <-done:
-		if code != 1 {
-			t.Fatal(code)
+		if code != 1 || !strings.Contains(errb.String(), "中止しました") {
+			t.Fatal(code, errb.String())
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("止めても答えを待ち続けます")
+	}
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
+}
+
+// 表示を止めた端末からの入力は、Backspace で文字ごと消し、Ctrl+C で止める。
+func TestReadRaw(t *testing.T) {
+	if v, err := readRaw(strings.NewReader("pass\x7fsé\x7fs\r")); err != nil || v != "passs" {
+		t.Fatalf("%q %v", v, err)
+	}
+	if _, err := readRaw(strings.NewReader("pa\x03ss\r")); !errors.Is(err, errCanceled) {
+		t.Fatal(err)
 	}
 }
 
