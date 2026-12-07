@@ -713,14 +713,29 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 		if err := m.Journal.Save(m.State); err != nil {
 			return nil, err
 		}
+		// LLM のツールのシナリオなら、呼んだステップも送信の途中にする(このシナリオの状態は保存しないため)。
+		if m.parent != nil {
+			if err := m.parent.sending(true); err != nil {
+				return nil, err
+			}
+		}
 	}
 	v, err := op.Run(ctx, x, args)
 	m.State.Pending = ""
+	if op.Sends && m.parent != nil {
+		// 成功したか、送ってから失敗したなら、呼んだステップも送ったものとする。どちらでもなければ送っていない。
+		if err == nil || x.sent {
+			m.parent.markSent()
+		}
+		if serr := m.parent.sending(false); serr != nil {
+			err = errors.Join(err, fmt.Errorf("実行の状態を保存できません: %w", serr))
+		}
+	}
 	if err != nil {
 		if x.sent {
 			// 送ってから失敗したものも、上限の回数に数える。
 			m.log(Event{Step: s.ID, Kind: EventOp, Message: s.Op})
-		} else if (op.Sends || x.pending) && ctx.Err() == nil {
+		} else if op.Sends && ctx.Err() == nil {
 			// 何も送らずに失敗したので、再開したらこのステップをやり直す。
 			if serr := m.Journal.Save(m.State); serr != nil {
 				return nil, errors.Join(err, fmt.Errorf("実行の状態を保存できません: %w", serr))
