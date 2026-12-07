@@ -46,6 +46,7 @@ function Message({ m }: { m: ChatMessage }) {
           <i class="codicon codicon-file" /> {a.split("/").pop()}
         </button>
       ))}
+      {m.problem && <div class="error-text">{m.problem}</div>}
       {error && <div class="error-text">{error}</div>}
       <div class="msg-time">{timeText(m.at)}</div>
     </div>

@@ -55,6 +55,7 @@ CREATE INDEX IF NOT EXISTS run_events_limit ON run_events (task_id, step, kind, 
 CREATE TABLE IF NOT EXISTS chat (
 	id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL,
 	card_kind TEXT NOT NULL DEFAULT '', card_ref TEXT NOT NULL DEFAULT '', attachments TEXT);
+CREATE INDEX IF NOT EXISTS chat_card ON chat (card_kind, card_ref, at);
 CREATE TABLE IF NOT EXISTS coordinator_history (id INTEGER PRIMARY KEY AUTOINCREMENT, message TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS artifacts (name TEXT PRIMARY KEY, size INTEGER NOT NULL, saved_at INTEGER NOT NULL, file TEXT NOT NULL DEFAULT '');
@@ -70,6 +71,10 @@ func Open(dir string) (*DB, error) {
 		return nil, err
 	}
 	path := filepath.Join(dir, "andy.db")
+	// 開く前に本人だけのものにする(SQLite は、あとから作る -wal と -shm のファイルを andy.db と同じ権限で作る)。
+	if err := privateFiles(path); err != nil {
+		return nil, fmt.Errorf("andy.db をほかの利用者から読めないようにできません: %w", err)
+	}
 	// 行を書いたら、電源が落ちても残るまで待つ(macOS ではドライブのキャッシュからも書き出す。送る前の記録や、アーティファクトの前の中身を消すのは、行が残ったあと)。
 	dsn := "file:" + filepath.ToSlash(path) + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)&_pragma=synchronous(FULL)&_pragma=fullfsync(1)&_pragma=checkpoint_fullfsync(1)"
 	db, err := sql.Open("sqlite", dsn)
@@ -81,19 +86,33 @@ func Open(dir string) (*DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("andy.db を準備できません: %w", err)
 	}
-	if err := migrate(db); err != nil {
+	d := &DB{db: db, dir: dir}
+	if err := d.tx(migrate); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("andy.db を今のバージョンに合わせられません: %w", err)
 	}
-	if err := private(path); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("andy.db をほかの利用者から読めないようにできません: %w", err)
-	}
-	return &DB{db: db, dir: dir}, nil
+	return d, nil
 }
 
-// migrate は、前のバージョンで作った andy.db の表を今の形にする。
-func migrate(db *sql.DB) error {
+// privateFiles は andy.db と、前に開いたときの -wal と -shm のファイルを本人だけのものにする。andy.db がなければ作る。
+func privateFiles(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		if err := private(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// migrate は、前のバージョンで作った andy.db の表を今の形にする(途中で止まっても、次に開いたときにやり直せるよう一度に)。
+func migrate(db *sql.Tx) error {
 	cols, err := columns(db, "artifacts")
 	if err != nil {
 		return err
@@ -124,7 +143,7 @@ func migrate(db *sql.DB) error {
 }
 
 // columns は表 table の列の名前。
-func columns(db *sql.DB, table string) (map[string]bool, error) {
+func columns(db *sql.Tx, table string) (map[string]bool, error) {
 	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
 	if err != nil {
 		return nil, err
@@ -145,8 +164,8 @@ func columns(db *sql.DB, table string) (map[string]bool, error) {
 // ファイルかそれを入れたフォルダが、もう本人だけのものになっていればよい。
 func private(path string) error {
 	err := os.Chmod(path, 0o600)
-	if err == nil {
-		return nil
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	for _, p := range []string{path, filepath.Dir(path)} {
 		if info, serr := os.Stat(p); serr == nil && info.Mode().Perm()&0o077 == 0 {

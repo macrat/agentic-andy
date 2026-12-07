@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -90,7 +91,7 @@ func TestRunsAndEvents(t *testing.T) {
 
 func TestArtifactsStayInDataFolder(t *testing.T) {
 	d := open(t)
-	for _, bad := range []string{"../x", "/etc/passwd", "a/../../x", ""} {
+	for _, bad := range []string{"../x", "/etc/passwd", "a/../../x", "", ".", "./", "a/..", "a/"} {
 		if err := d.ArtifactSave(bad, []byte("x")); err == nil {
 			t.Errorf("%q を保存できてしまう", bad)
 		}
@@ -167,6 +168,31 @@ func TestReopenApproval(t *testing.T) {
 		if ap, _ := d.Approval(id); ap.Status != want {
 			t.Fatalf("%s: %s(期待は %s)", id, ap.Status, want)
 		}
+	}
+	// 承認待ちのものは、戻すことも取り下げることもしない。
+	if err := d.ReopenApproval("a1"); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	if ap, _ := d.Approval("a1"); ap.Status != ApprovalPending {
+		t.Fatalf("承認待ちのものを取り下げました: %s", ap.Status)
+	}
+}
+
+// 添付ファイルの一覧を読めない発言があっても、ほかの発言は読める。
+func TestChatWithUnreadableAttachments(t *testing.T) {
+	d := open(t)
+	for _, s := range []string{"1", "2"} {
+		d.AddChat(&ChatMessage{Role: "user", Text: s, Attachments: []string{"chat/x/a.txt"}})
+	}
+	if _, err := d.db.Exec(`UPDATE chat SET attachments = '[' WHERE text = '1'`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.Chat(0, 10)
+	if err != nil || len(got) != 2 {
+		t.Fatal(got, err)
+	}
+	if got[0].Problem == "" || got[1].Problem != "" || len(got[1].Attachments) != 1 {
+		t.Fatalf("%+v %+v", got[0], got[1])
 	}
 }
 

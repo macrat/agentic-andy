@@ -38,7 +38,7 @@ export type TaskView = Task & TaskProgress & { active?: Version; pending?: Versi
 export type TaskRow = Task & TaskProgress & { triggers: Trigger[]; pending: boolean; lastStatus?: RunStatus; problem?: string };
 export type ChatMessage = {
   id: number; at: string; role: "user" | "coordinator"; text: string;
-  cardKind?: "approval" | "secret" | "failure"; cardRef?: string; attachments?: string[];
+  cardKind?: "approval" | "secret" | "failure"; cardRef?: string; attachments?: string[]; problem?: string;
 };
 export type Approval = {
   id: string; kind: "task" | "delete" | "disable" | "oneshot"; taskId?: string;

@@ -29,7 +29,7 @@ const (
 // artifactName はアーティファクトの名前を確かめる。name は作業フォルダと同じ規則の相対パス。
 func artifactName(name string) (string, error) {
 	clean := path.Clean(filepath.ToSlash(name))
-	if name == "" || path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") || filepath.VolumeName(name) != "" {
+	if name == "" || clean == "." || strings.HasSuffix(filepath.ToSlash(name), "/") || path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") || filepath.VolumeName(name) != "" {
 		return "", fmt.Errorf("アーティファクトの名前 %q は使えません", name)
 	}
 	return clean, nil

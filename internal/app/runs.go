@@ -451,9 +451,9 @@ func (a *App) resumeIf(runID string, expect func(*store.Run) bool) error {
 		if err := state.Rebase(prev, s); err != nil {
 			return err
 		}
-		if run.State, err = json.Marshal(&state); err != nil {
-			return err
-		}
+	}
+	if run.State, err = json.Marshal(&state); err != nil { // シナリオと、それに合わせた状態を一緒に書く
+		return err
 	}
 	if err := os.MkdirAll(run.WorkDir, 0o700); err != nil {
 		return err

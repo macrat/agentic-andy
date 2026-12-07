@@ -80,9 +80,10 @@ func (d *DB) ReopenApproval(id string) error {
 	return d.WithdrawApproval(id)
 }
 
-// WithdrawApproval は決めた承認を取り下げる(決めたことが、もうできなくなったとき)。
+// WithdrawApproval は決めた承認を取り下げる(決めたことが、もうできなくなったとき)。決めた承認がなければ ErrNotFound。
 func (d *DB) WithdrawApproval(id string) error {
-	return notFoundIfNone(d.db.Exec(`UPDATE approvals SET status = ? WHERE id = ?`, ApprovalSuperseded, id))
+	return notFoundIfNone(d.db.Exec(`UPDATE approvals SET status = ?, decided_at = ? WHERE id = ? AND status IN (?, ?)`,
+		ApprovalSuperseded, now(), id, ApprovalApproved, ApprovalRejected))
 }
 
 // SupersedeApprovals は、タスクの同じ種類の承認待ちを取り下げる(新しいものに置き換わるとき)。
@@ -101,6 +102,8 @@ type ChatMessage struct {
 	CardKind    string    `json:"cardKind,omitempty"` // Card* のどれか
 	CardRef     string    `json:"cardRef,omitempty"`
 	Attachments []string  `json:"attachments,omitempty"`
+	// Problem は、添付ファイルの一覧を読めなかったときのエラー(ほかの発言は読めるようにする)。
+	Problem string `json:"problem,omitempty"`
 }
 
 // カードの種類。CardRef は、承認なら承認の ID、秘密情報なら入力の依頼の ID、失敗なら実行の ID。
@@ -161,7 +164,7 @@ func (d *DB) Chat(before int64, limit int) ([]*ChatMessage, error) {
 		}
 		m.At = Time(at)
 		if m.Attachments, err = fromJSON[[]string](att); err != nil {
-			return nil, err
+			m.Problem = "添付ファイルの一覧を読めません: " + err.Error()
 		}
 		out = append(out, &m)
 	}
