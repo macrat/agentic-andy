@@ -58,6 +58,7 @@ var open = &engine.Op{
 		Output:  pageInfo,
 		Doc: `origins はページが行き来できるオリジンの一覧(例: ["https://example.com", "https://*.example.com"])。` +
 			"url を固定で書くときは省略でき、そのときは url のオリジンだけになる。url を式で渡すときは必ず書く。" +
+			"同じ実行の中で何度開いても同じタブで開き、クッキーやログインの状態は残る(origins は開くたびに置き換わる)。" +
 			fmt.Sprintf("要素を指すブラウザの操作は、要素が現れるまで %d 秒待ち、現れなければ失敗する(すべての要素を読む操作は待たない)。", int(opTimeout.Seconds())),
 		Args: []ArgSpec{{Name: "url", Type: TString, Required: true},
 			{Name: "origins", Type: TArray(TString), Literal: true}},
