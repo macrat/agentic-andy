@@ -98,6 +98,9 @@ func (a *App) startRun(run *store.Run, trigger RunTrigger, file string) (*store.
 	if err != nil {
 		return nil, err
 	}
+	if a.ctx.Err() != nil && (run.TaskID == "" || file != "") { // 下で断るものは、ファイルを写す前に断る
+		return nil, errClosing
+	}
 	work, err := os.MkdirTemp("", "andy-run-")
 	if err != nil {
 		return nil, err
