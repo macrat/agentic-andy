@@ -50,8 +50,8 @@ func StdIO() IO {
 			v, err := readLine(ctx, os.Stdin)
 			if errors.Is(err, io.EOF) {
 				err = errCanceled // 端末では、何も入れずに入力を終えるのは止めたとき(Ctrl+D、Windows の Ctrl+C)
-			} else if err == nil && strings.ContainsFunc(v, unicode.IsControl) {
-				err = errors.New("値に制御文字(矢印キーや Ctrl を押した文字など)が入っています。入れ直してください")
+			} else if err == nil && strings.ContainsFunc(v, func(r rune) bool { return r != '\t' && unicode.IsControl(r) }) {
+				err = errors.New("値に制御文字(矢印キーや Ctrl を押した文字など)が入っています。もう一度コマンドを実行して入れ直してください")
 			}
 			return v, err
 		}
