@@ -83,7 +83,6 @@ func main() {
 	}
 }
 
-// isCLI は、引数に CLI のコマンドがあるか(-data の値は飛ばす)。
 // withoutActivation は、Windows が OS の通知を押されて起動するときに付ける引数(-Embedding)を除く。
 func withoutActivation(args []string) []string {
 	return slices.DeleteFunc(slices.Clone(args), func(a string) bool {
@@ -91,6 +90,7 @@ func withoutActivation(args []string) []string {
 	})
 }
 
+// isCLI は、引数に CLI のコマンドがあるか(-data の値は飛ばす)。
 func isCLI(args []string) bool {
 	for i := 0; i < len(args); i++ {
 		a := args[i]

@@ -12,6 +12,7 @@ export function App() {
   const [chats] = useLive(() => api.chat(0), ["chat"]);
   const [alerts] = useLive(() => api.alerts(), ["alerts"]);
   const [actError, , act] = useAction();
+  const [dismissError, , dismiss] = useAction();
   const route = useRoute();
   const [sideChat, setSideChat] = useState(false);
   const [seen, setSeen] = useState(0);
@@ -27,9 +28,9 @@ export function App() {
       <i class="codicon codicon-error" />
       <div class="alerts-body">
         {alerts.map((t) => <p key={t}>{t}</p>)}
-        {actError && <p>{actError}</p>}
+        {dismissError && <p>{dismissError}</p>}
       </div>
-      <button title="閉じる" onClick={() => act(() => api.dismissAlerts())}><i class="codicon codicon-close" /></button>
+      <button title="閉じる" onClick={() => dismiss(() => api.dismissAlerts())}><i class="codicon codicon-close" /></button>
     </div>
   );
   if (!state) {
