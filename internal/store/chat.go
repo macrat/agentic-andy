@@ -64,7 +64,7 @@ func (d *DB) DecideApproval(id, status string) (bool, error) {
 
 // SetApprovalPayload は承認の中身を書き換える(単発実行を直したシナリオで承認したとき、実行したものを残す)。
 func (d *DB) SetApprovalPayload(id string, payload []byte) error {
-	_, err := d.db.Exec(`UPDATE approvals SET payload = ? WHERE id = ?`, payload, id)
+	_, err := d.db.Exec(`UPDATE approvals SET payload = ? WHERE id = ?`, string(payload), id)
 	return err
 }
 

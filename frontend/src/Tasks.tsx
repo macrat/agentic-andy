@@ -110,7 +110,7 @@ export function TaskDetail({ id }: { id: string }) {
       {draft && (
         <div class="notice">
           <i class="codicon codicon-edit" /> 編集中です。
-          <button class="primary" disabled={busy} onClick={save}>保存</button>
+          <button class="primary" disabled={busy || !!locked} onClick={save}>保存</button>
           {!isNew && <button onClick={() => reset()}>キャンセル</button>}
         </div>
       )}
