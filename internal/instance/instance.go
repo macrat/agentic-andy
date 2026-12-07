@@ -67,7 +67,11 @@ type Instance struct {
 	App    *app.App
 	Dir    string // データフォルダ
 	unlock func() error
-	wg     sync.WaitGroup // データフォルダに書く goroutine。ロックを外す前に待つ
+	// データフォルダに書く goroutine。ロックを外すときに止めて(stop)、終わるのを待つ。
+	wg         sync.WaitGroup
+	stop       chan struct{}
+	stopOnce   sync.Once
+	alertsOnce sync.Once
 }
 
 // Open はデータフォルダ(空なら OS ごとの既定の場所)をロックして App を開く。
@@ -87,7 +91,7 @@ func Open(dataDir string, lg *slog.Logger) (*Instance, error) {
 	if err != nil {
 		return nil, errors.Join(err, unlock())
 	}
-	return &Instance{App: a, Dir: dataDir, unlock: unlock}, nil
+	return &Instance{App: a, Dir: dataDir, unlock: unlock, stop: make(chan struct{})}, nil
 }
 
 // Close は App を閉じてロックを外す。
@@ -98,6 +102,7 @@ func (i *Instance) Close() error {
 
 // Unlock はロックを外す。App.Close で閉じたあと、データフォルダに書き終えてから呼ぶ。
 func (i *Instance) Unlock() error {
+	i.stopOnce.Do(func() { close(i.stop) })
 	i.wg.Wait()
 	return i.unlock()
 }
@@ -114,13 +119,15 @@ const (
 func (i *Instance) RecordExitError(err error) error { return recordExitError(i.Dir, err) }
 
 // AlertExitErrors は、前に終了したときに残したエラーを App.Alert で知らせ、利用者が知らせを閉じたら消す
-// (閉じる前に終わったら、次に起動したときにもう一度知らせる)。起動できたあとに呼ぶ。
-func (i *Instance) AlertExitErrors() {
+// (閉じる前に終わったら、次に起動したときにもう一度知らせる)。起動できたあとに呼ぶ。2 度目からは何もしない。
+func (i *Instance) AlertExitErrors() { i.alertsOnce.Do(i.alertExitErrors) }
+
+func (i *Instance) alertExitErrors() {
 	shown := filepath.Join(i.Dir, exitErrorShownFile)
 	b, err := takeExitErrors(filepath.Join(i.Dir, exitErrorFile), shown)
 	if err != nil {
-		i.App.Alert("前回の終了のときのエラーを読めません", err)
-		return
+		// 移せなくても、知らせるものがあれば知らせる。
+		i.App.Alert("前回の終了のときのエラーの記録を整理できません(同じエラーをもう一度知らせることがあります)", err)
 	}
 	prev := strings.TrimSpace(string(b))
 	if prev == "" {
@@ -148,7 +155,7 @@ func (i *Instance) AlertExitErrors() {
 		for slices.Contains(i.App.Alerts(), text) {
 			select {
 			case <-changed:
-			case <-i.App.Done():
+			case <-i.stop:
 				if slices.Contains(i.App.Alerts(), text) {
 					return // 閉じる前に終わったので、次の起動でもう一度知らせる
 				}
@@ -160,35 +167,50 @@ func (i *Instance) AlertExitErrors() {
 	})
 }
 
+// exitErrorMu は、エラーを残すことと知らせるものへ移すことを順に行う(移す途中で残したエラーを失わないよう)。
+var exitErrorMu sync.Mutex
+
 // takeExitErrors は、残したエラー records を知らせるもの shown の後ろに移し、知らせるものを返す。
-// 移す途中で止まっても失わないよう、足してから消す。
+// 移す途中で止まっても失わないよう、足してから消す(消せなかったら、次の起動で同じエラーをもう一度移す)。
 func takeExitErrors(records, shown string) ([]byte, error) {
-	b, err := os.ReadFile(records)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
-		return nil, err
-	default:
-		f, err := os.OpenFile(shown, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-		if err != nil {
-			return nil, err
-		}
-		_, werr := f.Write(b)
-		if err := errors.Join(werr, f.Close()); err != nil {
-			return nil, err
-		}
-		if err := os.Remove(records); err != nil {
-			return nil, err
-		}
+	exitErrorMu.Lock()
+	defer exitErrorMu.Unlock()
+	var err error
+	if _, serr := os.Stat(shown); errors.Is(serr, fs.ErrNotExist) {
+		err = os.Rename(records, shown) // まだ知らせるものがなければ、そのまま移す
+	} else {
+		err = appendFile(records, shown)
 	}
-	b, err = os.ReadFile(shown)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		err = nil // 残したエラーがない
 	}
-	return b, err
+	b, rerr := os.ReadFile(shown)
+	if errors.Is(rerr, fs.ErrNotExist) {
+		rerr = nil
+	}
+	return b, errors.Join(err, rerr)
+}
+
+// appendFile は from を to の後ろに足してから消す。
+func appendFile(from, to string) error {
+	b, err := os.ReadFile(from)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(to, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(b)
+	if err := errors.Join(werr, f.Close()); err != nil {
+		return err
+	}
+	return os.Remove(from)
 }
 
 func recordExitError(dataDir string, err error) error {
+	exitErrorMu.Lock()
+	defer exitErrorMu.Unlock()
 	f, ferr := os.OpenFile(filepath.Join(dataDir, exitErrorFile), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if ferr != nil {
 		return ferr

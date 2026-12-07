@@ -53,10 +53,6 @@ func TestExitErrors(t *testing.T) {
 			}
 		}
 	}
-	inst.AlertExitErrors()
-	if got := inst.App.Alerts(); len(got) != 0 {
-		t.Fatalf("残していないのに知らせた: %q", got)
-	}
 	for _, e := range []error{errors.New("一つめ"), errors.New("二つめ")} {
 		if err := inst.RecordExitError(e); err != nil {
 			t.Fatal(err)
@@ -81,15 +77,7 @@ func TestExitErrors(t *testing.T) {
 		t.Fatalf("知らせている間に残したエラー: %q %v", b, err)
 	}
 
-	// 同じ知らせがすでに出ていても、閉じたら記録を消す。
-	inst.AlertExitErrors()
-	inst.AlertExitErrors()
-	if got := inst.App.Alerts(); len(got) != 1 || !strings.Contains(got[0], "三つめ") {
-		t.Fatalf("%q", got)
-	}
-	inst.App.DismissAlerts()
-	gone(shown, "同じ知らせが出ていたときに、閉じても記録が残っている")
-	inst.AlertExitErrors()
+	inst.AlertExitErrors() // 知らせるのは起動したときの 1 度だけ
 	if got := inst.App.Alerts(); len(got) != 0 {
 		t.Fatalf("二度知らせた: %q", got)
 	}
@@ -102,20 +90,40 @@ func TestExitErrorsShownAgainUntilDismissed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			inst.Close()
+		}
+	})
 	if err := inst.RecordExitError(errors.New("一つめ")); err != nil {
 		t.Fatal(err)
 	}
 	inst.AlertExitErrors()
+	closed = true
 	if err := errors.Join(inst.App.Close(), inst.RecordExitError(errors.New("二つめ")), inst.Unlock()); err != nil {
 		t.Fatal(err)
 	}
-	inst, err = Open(dir, slog.New(slog.DiscardHandler))
+	next, err := Open(dir, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { next.Close() })
+	inst = next
+	inst.AlertExitErrors()
+	if got := inst.App.Alerts(); len(got) != 1 || !strings.Contains(got[0], "一つめ") || !strings.Contains(got[0], "二つめ") {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestNoExitErrors(t *testing.T) {
+	inst, err := Open(t.TempDir(), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { inst.Close() })
 	inst.AlertExitErrors()
-	if got := inst.App.Alerts(); len(got) != 1 || !strings.Contains(got[0], "一つめ") || !strings.Contains(got[0], "二つめ") {
-		t.Fatalf("%q", got)
+	if got := inst.App.Alerts(); len(got) != 0 {
+		t.Fatalf("残していないのに知らせた: %q", got)
 	}
 }

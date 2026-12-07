@@ -110,9 +110,6 @@ func (a *App) goBackground(fn func(context.Context)) {
 	}()
 }
 
-// Done は、App を閉じ始めると閉じるチャネル。
-func (a *App) Done() <-chan struct{} { return a.ctx.Done() }
-
 // Close はバックグラウンドの処理を止めて、データフォルダを閉じる。実行中のものは止まった位置から次回再開する。
 func (a *App) Close() error {
 	a.lifecycle.Lock()
