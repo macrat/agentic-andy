@@ -90,14 +90,26 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
   const settling = decidedHere && ap?.status === "pending";
   const draft = ap?.status === "pending" ? edited : undefined;
   const [draftReport, setDraftReport] = useCheck(draft, ap?.version?.triggers);
-  // 決め終えて、決まったと読めたら、直しかけのものを捨てる。
-  useEffect(() => { if (decidedHere && ap && ap.status !== "pending") setDraft(undefined); }, [decidedHere, ap?.status]);
+  // 決まったと読めたら、直しかけのものを捨てる。ただし決めている間と、決めたあとに読み直した結果が届くまでは
+  // 捨てない(その間に読んだものは古く、できずに承認待ちに戻っていることがある)。
+  const latestAp = useRef(ap);
+  latestAp.current = ap;
+  const staleAp = useRef<typeof ap | null>(null); // 読み直しを頼んだときに持っていたもの
+  useEffect(() => {
+    if (!ap || busy || (staleAp.current !== null && ap === staleAp.current)) return;
+    staleAp.current = null;
+    if (ap.status !== "pending") setDraft(undefined);
+  }, [ap, busy]);
   if (!ap) return <div class="card">{text}{loadError && <div class="error-text">{loadError}</div>}</div>;
   const pending = ap.status === "pending" && !decidedHere;
   // 決めたあとは読み直す(決める途中で読んだものには、直して実行したシナリオがまだ入っていないことがある)。
   // できなかったときは承認待ちに戻っていることがあるので、読み直して押し直せるようにする(直しかけのものは残す)。
   const decide = (d: string) => act(() => api.decide(id, d, ap.kind === "oneshot" ? draft : undefined))
-    .then((ok) => { setDecidedHere(ok); reload(); });
+    .then((ok) => {
+      if (ok) setDecidedHere(true);
+      staleAp.current = latestAp.current;
+      reload();
+    });
   const original = ap.oneShot?.scenario ?? ap.version?.scenario;
   const scenario = draft ?? original;
   // 直しているときは、直したシナリオを確かめ終えるまで、データの流れを出さない(元のシナリオのものと取り違えない)。
@@ -124,7 +136,7 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
       )}
       {ap.oneShot?.purpose && <div class="card-task">目的: {ap.oneShot.purpose}</div>}
       {ap.previous && ap.kind === "task" && <div class="muted">前のバージョンから変わったところを強調しています。</div>}
-      {draft && !draftReport && <div class="muted"><i class="codicon codicon-loading codicon-modifier-spin" /> 直したシナリオを確かめています…</div>}
+      {draft && pending && !draftReport && <div class="muted"><i class="codicon codicon-loading codicon-modifier-spin" /> 直したシナリオを確かめています…</div>}
       {report && (ap.kind === "task" || ap.kind === "oneshot") && (
         <DataFlow report={report} previous={ap.kind === "task" ? ap.previous?.report : undefined} triggers={ap.version?.triggers} />
       )}
