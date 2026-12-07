@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -113,24 +114,40 @@ func (i *Instance) AlertExitErrors() {
 		i.App.Alert("前回の終了のときのエラーを読めません", err)
 		return
 	}
-	// 知らせを閉じている途中に知らせを足さないよう、閉じたのを受けてから別の goroutine で消す。
-	// 知らせる前に購読して、すぐに閉じられても取りこぼさない。
+	prev := strings.TrimSpace(string(b))
+	if prev == "" {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			i.App.Alert("前回の終了のときのエラーの記録を消せません", err)
+		}
+		return
+	}
+	const msg = "前回の終了のときにエラーが起きました"
+	text := msg + ": " + prev
+	// 知らせる前に購読して、出したこの知らせが閉じられたのを取りこぼさない。知らせを閉じている途中に知らせを
+	// 足さないよう、記録は別の goroutine で消す。
+	var shown atomic.Bool
 	var once sync.Once
 	dismissed := make(chan struct{})
 	unsubscribe := i.App.Subscribe(func(topic string, data any) {
-		if topic == app.TopicAlerts && data == nil { // 利用者が知らせを閉じた
+		switch {
+		case topic != app.TopicAlerts:
+		case data == text:
+			shown.Store(true)
+		case data == nil && shown.Load(): // 利用者がこの知らせを閉じた
 			once.Do(func() { close(dismissed) })
 		}
 	})
-	if prev := strings.TrimSpace(string(b)); prev != "" {
-		i.App.Alert("前回の終了のときにエラーが起きました", errors.New(prev))
-	}
+	i.App.Alert(msg, errors.New(prev))
 	go func() {
 		defer unsubscribe()
 		select {
 		case <-dismissed:
-		case <-i.App.Done(): // 閉じる前に終わったので、次の起動でもう一度知らせる
-			return
+		case <-i.App.Done():
+			select {
+			case <-dismissed:
+			default:
+				return // 閉じる前に終わったので、次の起動でもう一度知らせる
+			}
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			i.App.Alert("前回の終了のときのエラーの記録を消せません(次の起動でもう一度知らせます)", err)

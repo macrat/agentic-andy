@@ -443,11 +443,11 @@ func TestFolderTrigger(t *testing.T) {
 	old := time.Now().Add(-time.Minute)
 	os.Chtimes(p, old, old)
 	os.Chtimes(other, old, old)
-	sizes, tr := folderFiles{}, troubles{}
+	fs, tr := newFolderScan(), newTroubles()
 	scan := func() {
-		next := folderFiles{}
-		a.tick(time.Now(), time.Now(), sizes, next, tr)
-		sizes = next
+		tr.round()
+		fs.round()
+		a.tick(time.Now(), time.Now(), fs, tr)
 	}
 	scan() // 1 回目は大きさを覚えるだけ
 	scan()
@@ -470,7 +470,7 @@ func TestFolderTrigger(t *testing.T) {
 	if !chatContains(t, a, "b.txt で起動できませんでした") {
 		t.Fatal("起動できなかったことを知らせない")
 	}
-	sizes, tr = folderFiles{}, troubles{} // 起動し直した
+	fs, tr = newFolderScan(), newTroubles() // 起動し直した
 	scan()
 	scan()
 	waitFor(t, "起動できなかったファイルをもう一度渡さない", func() bool { v, _, _ := a.db.StoreGet("got"); return v == "second" })
@@ -905,9 +905,13 @@ func TestAlertWhenAndyDBFails(t *testing.T) {
 	})
 	_ = a.db.Close()
 
-	tr := troubles{}
-	a.tick(time.Now(), time.Now(), nil, nil, tr)
-	a.tick(time.Now(), time.Now(), nil, nil, tr)
+	tr := newTroubles()
+	tick := func() {
+		tr.round()
+		a.tick(time.Now(), time.Now(), nil, tr)
+	}
+	tick()
+	tick()
 	a.notify("タスク「日報」を起動できませんでした: ブラウザがありません")
 	alerts := a.Alerts()
 	count := func(alerts []string, prefix string) int {
@@ -934,12 +938,12 @@ func TestAlertWhenAndyDBFails(t *testing.T) {
 	if got := a.Alerts(); len(got) != 0 {
 		t.Fatalf("閉じたあとの知らせ: %q", got)
 	}
-	a.tick(time.Now(), time.Now(), nil, nil, tr)
+	tick()
 	if got := a.Alerts(); len(got) != 0 {
 		t.Errorf("続いているトラブルを、閉じたあとに毎秒知らせ直しています: %q", got)
 	}
-	tr.fresh(troubleKey{at: "triggers"}, nil) // 一度直った
-	a.tick(time.Now(), time.Now(), nil, nil, tr)
+	tr.round() // 一度直った(確かめた回にトラブルがなかった)
+	tick()
 	if got := a.Alerts(); count(got, "スケジュールと監視フォルダのタスクを読めません: ") != 1 {
 		t.Errorf("直ったあとに同じトラブルが起きたら、また知らせる: %q", got)
 	}
@@ -1156,17 +1160,29 @@ func TestOldPauseCarriesOver(t *testing.T) {
 }
 
 func TestTroublesAlertWhenTheErrorChanges(t *testing.T) {
-	tr := troubles{}
+	tr := newTroubles()
 	key := troubleKey{"t", "x"}
 	if !tr.fresh(key, errors.New("locked")) || tr.fresh(key, errors.New("locked")) {
-		t.Fatal("同じトラブルは起きたときに一度だけ")
+		t.Fatal("同じ回に同じトラブルを 2 度確かめても、知らせるのは 1 度だけ")
 	}
+	tr.round()
+	if tr.fresh(key, errors.New("locked")) {
+		t.Fatal("続いているトラブルを知らせ直しています")
+	}
+	tr.round()
 	if !tr.fresh(key, errors.New("disk I/O error")) {
 		t.Fatal("トラブルが変わったら知らせる")
 	}
-	tr.forget(map[string]json.RawMessage{})
-	if len(tr) != 0 {
-		t.Fatalf("消えたタスクのトラブルを覚えています: %v", tr)
+	tr.round()
+	tr.round() // 確かめなかった回のあとは、新しく起きたトラブル
+	if !tr.fresh(key, errors.New("disk I/O error")) {
+		t.Fatal("確かめなくなったトラブルを覚えています")
+	}
+	tr.round()
+	tr.keep("t") // 確かめられなかった回は引き継ぐ
+	tr.round()
+	if tr.fresh(key, errors.New("disk I/O error")) {
+		t.Fatal("確かめられなかった回のあとに知らせ直しています")
 	}
 }
 

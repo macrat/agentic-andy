@@ -77,7 +77,7 @@ func (st *State) Position() string {
 //   - 終えたステップ(送信の途中のものと、終えた分岐や繰り返しの中のものを含む)を、続きから実行するところ
 //     (止まった回の続きの位置より後ろ、その入れ子、これから呼ぶ関数、止まった繰り返しの次の回)に移した。
 //   - まだ実行していなかったステップを、続きから実行するところの外に移した。
-//   - 止まった位置の関数や繰り返しが消えた。
+//   - 止まった位置の関数や繰り返しが消えたか、止まった繰り返しの種類(for か while)が変わった。
 func (st *State) Rebase(prev, next *scenario.Scenario) error {
 	before, after := prev.Blocks(), next.Blocks()
 	oldKind, newKind := map[string]scenario.StepKind{}, map[string]scenario.StepKind{}

@@ -306,12 +306,14 @@ func (a *App) settle(ar *activeRun, run *store.Run, out engine.Outcome) {
 	}
 }
 
-// release は実行を手放す。done なら作業フォルダも消す。
+// release は実行を手放す。done なら作業フォルダも消す。片付けてから手放す(手放した実行は片付いている)。
 func (a *App) release(runID string, done bool) {
-	a.mu.Lock()
-	ar := a.active[runID]
-	delete(a.active, runID)
-	a.mu.Unlock()
+	ar := a.activeFor(runID, false)
+	defer func() {
+		a.mu.Lock()
+		delete(a.active, runID)
+		a.mu.Unlock()
+	}()
 	var errs []error
 	if ar != nil && ar.env != nil {
 		errs = append(errs, ar.env.Close())
