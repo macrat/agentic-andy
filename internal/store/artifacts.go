@@ -36,19 +36,11 @@ func artifactName(name string) (string, error) {
 }
 
 func (d *DB) contentRoot() (*os.Root, error) {
-	return os.OpenRoot(filepath.Join(d.dir, contentDir))
-}
-
-// makeContentDir は、データフォルダ dir に contentDir がなければ作り、電源断で消えないようにする。
-func makeContentDir(dir string) error {
-	err := os.Mkdir(filepath.Join(dir, contentDir), 0o700)
-	if errors.Is(err, os.ErrExist) {
-		return nil
+	p := filepath.Join(d.dir, contentDir)
+	if err := os.MkdirAll(p, 0o700); err != nil {
+		return nil, err
 	}
-	if err != nil {
-		return err
-	}
-	return syncDir(func() (*os.File, error) { return os.Open(dir) })
+	return os.OpenRoot(p)
 }
 
 // ArtifactSave はアーティファクトを保存する。同じ名前があれば置き換える。
@@ -64,7 +56,7 @@ func (d *DB) ArtifactSave(name string, data []byte) error {
 	defer root.Close()
 	d.artifactMu.Lock() // 使われていないファイルを消すのと重ねない
 	defer d.artifactMu.Unlock()
-	file, err := writeContent(root, data)
+	file, err := d.writeContent(root, data)
 	if err != nil {
 		return err
 	}
@@ -86,7 +78,7 @@ func (d *DB) ArtifactSave(name string, data []byte) error {
 }
 
 // writeContent は中身を新しい名前のファイルに書き、ファイルとその名前がディスクに届くまで待って、名前を返す。
-func writeContent(root *os.Root, data []byte) (string, error) {
+func (d *DB) writeContent(root *os.Root, data []byte) (string, error) {
 	file := strings.ToLower(rand.Text())
 	f, err := root.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -97,8 +89,9 @@ func writeContent(root *os.Root, data []byte) (string, error) {
 		err = f.Sync()
 	}
 	err = errors.Join(err, f.Close())
-	if err == nil {
-		err = syncDir(func() (*os.File, error) { return root.Open(".") })
+	if err == nil { // ファイルの名前と、contentDir そのものも残るように
+		err = errors.Join(syncDir(func() (*os.File, error) { return root.Open(".") }),
+			syncDir(func() (*os.File, error) { return os.Open(d.dir) }))
 	}
 	if err != nil {
 		return "", errors.Join(err, removeIfExists(root, file))
@@ -106,7 +99,7 @@ func writeContent(root *os.Root, data []byte) (string, error) {
 	return file, nil
 }
 
-// syncDir は、開いたフォルダの中のファイルの作成がディスクに届くまで待つ。
+// syncDir は、open で開いたフォルダの中の変更がディスクに届くまで待つ。Windows では何もしない。
 func syncDir(open func() (*os.File, error)) error {
 	if runtime.GOOS == "windows" { // NTFS はフォルダの変更をジャーナルに残し、フォルダは Sync できない
 		return nil
@@ -136,7 +129,8 @@ func (d *DB) ArtifactRead(name string) ([]byte, error) {
 	}
 	defer root.Close()
 	// 読む前に置き換えられたり移されたりして前の中身が消えたら、新しい中身を読み直す。
-	for range 3 {
+	tried, missing := false, ""
+	for range 10 {
 		var file string
 		err := d.db.QueryRow(`SELECT file FROM artifacts WHERE name = ?`, name).Scan(&file)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -149,8 +143,12 @@ func (d *DB) ArtifactRead(name string) ([]byte, error) {
 		if !errors.Is(err, os.ErrNotExist) {
 			return b, err
 		}
+		if tried && file == missing { // 置き換えられていないのに、中身がない
+			return nil, fmt.Errorf("アーティファクト %s の中身のファイルがありません(データフォルダから消されたかもしれません)", name)
+		}
+		tried, missing = true, file
 	}
-	return nil, fmt.Errorf("アーティファクト %s の中身のファイルがありません(データフォルダから消されたかもしれません)", name)
+	return nil, fmt.Errorf("アーティファクト %s は、読むあいだに保存し直され続けたため読めませんでした", name)
 }
 
 func (d *DB) readContent(root *os.Root, name, file string) ([]byte, error) {
@@ -283,17 +281,16 @@ func (d *DB) moveOne(from, to *os.Root, name string) error {
 	if err != nil {
 		return err
 	}
-	file, err := writeContent(to, data)
+	file, err := d.writeContent(to, data)
 	if err != nil {
 		return err
 	}
 	res, err := d.db.Exec(`UPDATE artifacts SET file = ?, size = ? WHERE name = ? AND file = ''`, file, len(data), name)
-	var n int64
-	if err == nil {
-		n, err = res.RowsAffected()
-	}
-	if err != nil || n == 0 { // 移す前に保存し直された
+	if err != nil {
 		return errors.Join(err, removeIfExists(to, file))
 	}
-	return nil
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return err
+	}
+	return removeIfExists(to, file) // 移す前に保存し直された
 }
