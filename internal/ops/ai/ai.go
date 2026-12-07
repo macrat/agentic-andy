@@ -14,7 +14,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/macrat/agentic-andy/internal/agent"
@@ -57,7 +56,7 @@ func newClient(svc engine.Services, conn string, hc *http.Client) (llm.Client, e
 	return llm.New(c.Provider, c.BaseURL, c.APIKey, hc)
 }
 
-// onDelivered は、相手につないだ要求ごとに、要求を終えるときに delivered を呼ぶ HTTP クライアント。
+// onDelivered は、相手につないだ要求ごとに delivered を呼ぶ HTTP クライアント。
 // つないだなら、返事が来なくても(時間切れや中止でも)相手にデータが届いているかもしれないので、届いたものとみなす。
 func onDelivered(base *http.Client, delivered func()) *http.Client {
 	hc := *base
@@ -66,13 +65,9 @@ func onDelivered(base *http.Client, delivered func()) *http.Client {
 		rt = http.DefaultTransport
 	}
 	hc.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		var connected atomic.Bool
-		trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}
-		res, err := rt.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
-		if err == nil || connected.Load() {
-			delivered()
-		}
-		return res, err
+		// 返事を待つ間に落ちても残るよう、つないだときに記録する。
+		trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { delivered() }}
+		return rt.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
 	})
 	return &hc
 }
@@ -223,10 +218,11 @@ type subScenarioArgs struct {
 }
 
 type jevArgs struct {
-	State     any            `json:"state" jsonschema:"判定の対象(文字列か JSON)"`
-	Questions map[string]any `json:"questions" jsonschema:"問いの名前と問い"`
-	Images    []string       `json:"images,omitempty" jsonschema:"作業フォルダの PNG/JPEG のパス。state の中で $image0 のように順番で参照する"`
-	Model     string         `json:"model,omitempty" jsonschema:"既定 jev-latest"`
+	State      any            `json:"state" jsonschema:"判定の対象(文字列か JSON)"`
+	Questions  map[string]any `json:"questions" jsonschema:"問いの名前と問い"`
+	Images     []string       `json:"images,omitempty" jsonschema:"作業フォルダの PNG/JPEG のパス。state の中で $image0 のように順番で参照する"`
+	Connection string         `json:"connection,omitempty" jsonschema:"設定の Jev の接続先の名前(既定 typesafe)"`
+	Model      string         `json:"model,omitempty" jsonschema:"既定 jev-latest"`
 }
 
 // tools は llm.chat の LLM に渡すツール。
@@ -256,7 +252,7 @@ func tools(c *engine.Call, allow []string) []*agent.Tool {
 					images[i] = p
 				}
 				v, err := runJev(ctx, c, map[string]any{"state": in.State, "questions": in.Questions, "images": images,
-					"model": in.Model}) // 接続先は既定のもの(LLM に、承認で示していない接続先を選ばせない)
+					"connection": in.Connection, "model": in.Model})
 				return agent.JSON(v), err
 			}))
 	}
