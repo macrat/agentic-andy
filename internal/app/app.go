@@ -286,7 +286,7 @@ func (s services) Connection(name string) (*engine.Connection, error) {
 	return nil, fmt.Errorf("接続 %s が設定にありません", name)
 }
 
-// cleanupLoop は保存期間を過ぎた実行の記録とアーティファクトを、起動時と 1 日ごとに消す。
+// cleanupLoop は、起動時と 1 日ごとに Cleanup する。
 func (a *App) cleanupLoop(ctx context.Context) {
 	for {
 		if err := a.Cleanup(); err != nil {
