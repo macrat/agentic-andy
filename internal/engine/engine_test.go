@@ -558,6 +558,49 @@ func TestSentThenFailedIsCountedOnce(t *testing.T) {
 	}
 }
 
+// opLogFailsOnce は、上限の回数に数える記録(op)だけを一度書けない Journal。
+type opLogFailsOnce struct {
+	*testutil.Journal
+	failed bool
+}
+
+func (j *opLogFailsOnce) Log(e engine.Event) error {
+	if e.Kind == engine.EventOp && !j.failed {
+		j.failed = true
+		return errors.New("disk full")
+	}
+	return j.Journal.Log(e)
+}
+
+// 送り終えたのに上限の回数に数える記録を残せなければ、再開で数える(送ったかどうか分からないとはしない)。
+func TestUncountedSendIsCountedOnResume(t *testing.T) {
+	calls := 0
+	send := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.send"}, Sends: true,
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+			calls++
+			c.Sent("https://example.com", "送信")
+			return "ok", nil
+		}}
+	s := parse(t, `{"steps": [{"id": "s", "op": "test.send"}, {"id": "t", "set": {"n": "1"}}]}`)
+	m, j := newMachine(t, s, catalog(send))
+	m.Journal = &opLogFailsOnce{Journal: j}
+	if out := m.Run(context.Background()); out.Status != engine.Failed {
+		t.Fatalf("%+v", out)
+	}
+	m2 := &engine.Machine{Scenario: s, Ops: catalog(send), State: j.Restore(t), Journal: j, Env: m.Env}
+	if out := m2.Run(context.Background()); out.Status != engine.Succeeded || calls != 1 {
+		t.Fatalf("calls=%d %+v", calls, out)
+	}
+	if n, _ := j.CountSince("s", time.Time{}); n != 1 {
+		t.Fatalf("上限の回数に %d 回数えました", n)
+	}
+	for _, e := range j.Events {
+		if e.Kind == engine.EventUncertain {
+			t.Fatalf("送り終えたステップを、送ったか分からないとしました: %+v", e)
+		}
+	}
+}
+
 // 送ったあとで止まったステップの結果は分からないので、結果を変数に入れるステップなら、結果がないまま先へ進まない。
 // as を外して直せば、送信済みとみなして続ける。
 func TestUncertainSendWithResultStops(t *testing.T) {

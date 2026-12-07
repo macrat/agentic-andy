@@ -26,6 +26,8 @@ type State struct {
 	Pending string `json:"pending,omitempty"`
 	// Counted は、Pending のステップを上限の回数にもう数えたか(再開で二度数えないため)。
 	Counted bool `json:"counted,omitempty"`
+	// Uncounted は、送り終えたのに記録を残せず、上限の回数に数えられなかったステップの id(再開で数える)。
+	Uncounted string `json:"uncounted,omitempty"`
 }
 
 type Frame struct {
@@ -450,6 +452,15 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 	if err := m.prepare(); err != nil {
 		return Outcome{Status: Failed, Step: m.State.Position(), Error: err.Error()}
 	}
+	if u := m.State.Uncounted; u != "" {
+		if ix, ok := m.index[u]; ok {
+			m.log(Event{Step: u, Kind: EventOp, Message: ix.step.Op})
+		}
+		if err := m.takeLogErr(); err != nil {
+			return Outcome{Status: Failed, Step: u, Error: err.Err.Error()}
+		}
+		m.State.Uncounted = ""
+	}
 	if p := m.State.Pending; p != "" {
 		// 送ったあとで止まったステップは、二重に送らないように送信済みとみなして先へ進む。
 		// その結果は分からないので、結果を変数に入れるステップなら進まない(型のとおりの値を入れられないため)。
@@ -841,9 +852,12 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 		sent := x.sent.Load()
 		if sent || x.wasShared() {
 			// 送ってから(問い合わせで外へ渡してから)失敗したものも、上限の回数に数える。
-			// 記録を残せなければ、保存してある送信の途中のまま再開で数える。
-			if m.log(Event{Step: s.ID, Kind: EventOp, Message: s.Op}) && (op.Sends || sent) {
-				m.counted(s.ID)
+			if m.log(Event{Step: s.ID, Kind: EventOp, Message: s.Op}) {
+				if op.Sends || sent {
+					m.counted(s.ID)
+				}
+			} else if (op.Sends || sent) && m.parent == nil {
+				m.State.Pending = s.ID // 保存してある送信の途中のまま、再開で数える
 			}
 		}
 		if !sent && (op.Sends || x.unsaved) {
@@ -859,9 +873,8 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 		if logged {
 			m.counted(s.ID)
 		} else if m.parent == nil {
-			// 上限の回数に数えられなかったので、送信の途中として残し、再開で数える(記録を残せないので、
-			// この実行はこのあと失敗にする。Run)。
-			m.State.Pending = s.ID
+			// 上限の回数に数えられなかったので、再開で数える(記録を残せないので、この実行はこのあと失敗にする。Run)。
+			m.State.Uncounted = s.ID
 		}
 	}
 	return v, nil

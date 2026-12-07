@@ -46,8 +46,8 @@ type session struct {
 	// blockedFrames は、止めた iframe の読み込み(iframe ごとの URL)。働きかけて移動した iframe のものだけを
 	// エラーにする(runSettled)。
 	blockedFrames map[cdp.FrameID]string
-	// noResend は、履歴の移動と読み込み直しで移る先のページの URL。その URL へのフォームの送信(POST)は、
-	// 送信のやり直しなので止める(ページが自分で送るほかのフォームは止めない)。
+	// noResend は、履歴の移動と読み込み直しで移る先のページの URL。その URL への最初の読み込みがフォームの
+	// 送信(POST)なら、送信のやり直しなので止める(そのあとにページが自分で送るフォームは止めない)。
 	noResend string
 	trouble  error        // ページの見張りやダイアログへの答えで起きたエラー(次の操作のエラーとして返す)
 	dialog   dialogAnswer // 次に出るダイアログへの答え
