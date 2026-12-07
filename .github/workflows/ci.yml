@@ -3,26 +3,59 @@ name: CI
 on:
   pull_request:
 
+# 同じ PR に新しいコミットが来たら、古いコミットの検証は結果を使わないので止める。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
+  # 画面はバイナリに埋め込むので、ここで一度だけ作って後のジョブに渡す。
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci && npm run build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: frontend-dist
+          path: frontend/dist/
+          retention-days: 1
+      # ヘッドレスで動かすので、ヘッドレス用のブラウザだけを入れる。依存ライブラリはランナーの Chrome のために入っている。
+      - run: npx playwright install --only-shell chromium
+      - run: npm test
+      # 画面から本物の Go のバックエンド(LLM はダミー)まで通す。
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: npm run e2e
+
   test:
+    needs: frontend
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@v6
+      - uses: actions/download-artifact@v8
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      # 画面はバイナリに埋め込むので、Go より先に作る。
-      - run: npm ci && npm run build
-        working-directory: frontend
+          name: frontend-dist
+          path: frontend/dist/
       # Ubuntu 23.10 以降は AppArmor が非特権のユーザー名前空間を禁じ、ブラウザのテストで Chrome がサンドボックスを作れない。
       - if: runner.os == 'Linux'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -36,53 +69,35 @@ jobs:
       - if: runner.os != 'Linux'
         run: go vet ./... && go test ./...
 
-  frontend:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: frontend
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - run: npm ci && npm run build
-      - run: npx playwright install --with-deps chromium
-      - run: npm test
-      # 画面から本物の Go のバックエンド(LLM はダミー)まで通す。
-      - run: npm run e2e
-
+  # 配布用のバイナリはクロスビルドで作れるので、1 台でまとめて作り、ビルドキャッシュを共有する。
   build:
-    strategy:
-      matrix:
-        target:
-          - { goos: windows, goarch: amd64, tags: production, ldflags: -H windowsgui, ext: .exe }
-          - { goos: darwin, goarch: arm64, tags: "purego,production" }
-          - { goos: linux, goarch: amd64, tags: "purego,production" }
+    needs: frontend
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@v6
+      - uses: actions/download-artifact@v8
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - run: npm ci && npm run build
-        working-directory: frontend
-      - run: go build -trimpath -tags ${{ matrix.target.tags }} -ldflags "-s -w ${{ matrix.target.ldflags }}" -o dist/andy${{ matrix.target.ext }} ./cmd/andy
+          name: frontend-dist
+          path: frontend/dist/
+      - name: build
         env:
-          GOOS: ${{ matrix.target.goos }}
-          GOARCH: ${{ matrix.target.goarch }}
           CGO_ENABLED: "0"
-      - uses: actions/upload-artifact@v5
+        run: |
+          GOOS=windows GOARCH=amd64 go build -trimpath -tags production -ldflags "-s -w -H windowsgui" -o dist/windows-amd64/andy.exe ./cmd/andy
+          GOOS=darwin GOARCH=arm64 go build -trimpath -tags purego,production -ldflags "-s -w" -o dist/darwin-arm64/andy ./cmd/andy
+          GOOS=linux GOARCH=amd64 go build -trimpath -tags purego,production -ldflags "-s -w" -o dist/linux-amd64/andy ./cmd/andy
+      - uses: actions/upload-artifact@v7
         with:
-          name: andy-${{ matrix.target.goos }}-${{ matrix.target.goarch }}
-          path: dist/
+          name: andy-windows-amd64
+          path: dist/windows-amd64/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: andy-darwin-arm64
+          path: dist/darwin-arm64/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: andy-linux-amd64
+          path: dist/linux-amd64/
