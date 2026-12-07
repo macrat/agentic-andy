@@ -22,7 +22,8 @@ type DB struct {
 	db  *sql.DB
 	dir string
 
-	artifactMu sync.Mutex // アーティファクトの置き換えと、古いものを消すのを重ねない
+	artifactMu    sync.Mutex // アーティファクトの置き換えと、古いものを消すのを重ねない
+	contentSynced bool       // contentDir をデータフォルダに残した。artifactMu で守る
 }
 
 // ErrNotFound は探したものがないときのエラー。

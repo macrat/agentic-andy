@@ -48,13 +48,12 @@ func (d *DB) openContent() (*os.Root, error) {
 func (d *DB) makeContent() (*os.Root, error) {
 	p := filepath.Join(d.dir, contentDir)
 	err := os.Mkdir(p, 0o700)
-	if err == nil {
-		// 作ったフォルダも電源断で消えないように。できなければ消して、次に作るときにまた Sync する
-		if err = syncDir(func() (*os.File, error) { return os.Open(d.dir) }); err != nil {
-			err = errors.Join(err, os.Remove(p))
-		}
-	} else if errors.Is(err, os.ErrExist) {
+	if err == nil || errors.Is(err, os.ErrExist) {
 		err = nil
+		if !d.contentSynced { // 作ったフォルダも電源断で消えないように(前に作ったまま落ちたときのため、開いて最初の一度は必ず)
+			err = syncDir(func() (*os.File, error) { return os.Open(d.dir) })
+			d.contentSynced = err == nil
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("アーティファクトのフォルダを作れません: %w", err)
@@ -141,13 +140,6 @@ func (d *DB) ArtifactRead(name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	root, err := d.openContent()
-	if err != nil {
-		return nil, err
-	}
-	if root != nil {
-		defer root.Close()
-	}
 	// 読む前に置き換えられたり移されたりして前の中身が消えたら、新しい中身を読み直す。
 	tried, missing := false, ""
 	for range 10 {
@@ -159,7 +151,7 @@ func (d *DB) ArtifactRead(name string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		b, err := d.readContent(root, name, file)
+		b, err := d.readContent(name, file)
 		if !errors.Is(err, os.ErrNotExist) {
 			return b, err
 		}
@@ -171,19 +163,18 @@ func (d *DB) ArtifactRead(name string) ([]byte, error) {
 	return nil, fmt.Errorf("アーティファクト %s は、読むあいだに保存し直され続けたため読めませんでした", name)
 }
 
-func (d *DB) readContent(root *os.Root, name, file string) ([]byte, error) {
-	if file != "" {
-		if root == nil {
-			return nil, os.ErrNotExist
-		}
-		return root.ReadFile(file)
+// readContent は行の中身を読む。file が空の行は、前のバージョンが置いた namedDir/<名前> から読む。
+func (d *DB) readContent(name, file string) ([]byte, error) {
+	dir := contentDir
+	if file == "" {
+		dir, file = namedDir, name
 	}
-	named, err := os.OpenRoot(filepath.Join(d.dir, namedDir))
+	root, err := os.OpenRoot(filepath.Join(d.dir, dir))
 	if err != nil {
 		return nil, err
 	}
-	defer named.Close()
-	return named.ReadFile(name)
+	defer root.Close()
+	return root.ReadFile(file)
 }
 
 // ArtifactList は、名前が prefix で始まるアーティファクトを名前の順に返す。
@@ -266,6 +257,13 @@ func (d *DB) MoveOldArtifacts() error {
 		_, err = d.db.Exec(`DELETE FROM artifacts WHERE file = ''`)
 		return err
 	}
+	names, err := queryStrings(d.db, `SELECT name FROM artifacts WHERE file = ''`)
+	if err != nil {
+		return err
+	}
+	if len(names) == 0 {
+		return inUseLater(os.RemoveAll(old))
+	}
 	d.artifactMu.Lock()
 	to, err := d.makeContent()
 	d.artifactMu.Unlock()
@@ -278,10 +276,6 @@ func (d *DB) MoveOldArtifacts() error {
 		return err
 	}
 	defer from.Close()
-	names, err := queryStrings(d.db, `SELECT name FROM artifacts WHERE file = ''`)
-	if err != nil {
-		return err
-	}
 	var errs []error
 	for _, name := range names {
 		if err := d.moveOne(from, to, name); err != nil {
