@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/macrat/agentic-andy/internal/cli"
 	"github.com/macrat/agentic-andy/internal/gui"
@@ -54,15 +55,14 @@ func main() {
 			fmt.Fprintln(os.Stderr, "andy: 終了のときのエラーを残せません:", rerr)
 		}
 	}
-	// 画面が終わる前に閉じる(閉じられなければ画面がダイアログで知らせる。macOS で OS から求められて終わるときは、
-	// Run から戻らないので record に渡す)。戻ったら、閉じ終えるまで待って結果を知らせる。
+	// 画面が終わる前に閉じる(閉じられなければ、画面がダイアログで知らせるか record に渡す)。戻ったら、閉じ終えるのを待って結果を知らせる。
 	closeOnce := sync.OnceValue(inst.App.Close)
-	shown, err := gui.Run(inst.App, closeOnce, func(err error) {
+	reported, err := gui.Run(inst.App, closeOnce, func(err error) {
 		record(fmt.Errorf("データフォルダを正しく閉じられません: %w", err))
 	}, lg)
-	cerr := closeOnce()
+	cerr := waitClosed(closeOnce)
 	report := err
-	if cerr != nil && !shown {
+	if cerr != nil && !reported {
 		report = errors.Join(report, fmt.Errorf("データフォルダを正しく閉じられません: %w", cerr))
 	}
 	deliver := func(err error) {
@@ -81,6 +81,21 @@ func main() {
 	}
 	if err != nil || cerr != nil {
 		os.Exit(1)
+	}
+}
+
+// closeWait は、画面が終わったあとにデータフォルダを閉じ終えるのを待つ長さ(閉じ終わらないまま、ロックを持って残り続けないように)。
+const closeWait = 30 * time.Second
+
+// waitClosed は closeApp を closeWait まで待つ。
+func waitClosed(closeApp func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- closeApp() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(closeWait):
+		return fmt.Errorf("%s たっても閉じ終わらないので、閉じ終わる前に終了しました", closeWait)
 	}
 }
 

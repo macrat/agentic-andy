@@ -11,25 +11,21 @@ import (
 )
 
 // quitOnSignals は、OS からシグナルで終了を求められたとき(Linux のログアウトなど)も「終了」と同じく終わらせる
-// (ShouldQuit がデータフォルダを閉じ終えるのを待つ)。2 度目のシグナルでは、待たずに終わる。返す関数で受け取るのをやめる。
-func quitOnSignals(wa *application.App) func() {
+// (ShouldQuit がデータフォルダを閉じ終えるのを待つ)。続けて届いたシグナルでは、閉じている途中で終わらない
+// (閉じ終わるのを待つ長さには限りがある)。シグナルは、プロセスが終わるまで受け取り続ける。
+func quitOnSignals(wa *application.App) {
 	sigs := []os.Signal{os.Interrupt, syscall.SIGTERM}
 	if !signal.Ignored(syscall.SIGHUP) { // nohup で起動したときは、端末を閉じても終わらない
 		sigs = append(sigs, syscall.SIGHUP)
 	}
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, sigs...)
-	done := make(chan struct{})
 	go func() {
-		select {
-		case <-ch:
-			signal.Reset(sigs...)
-			wa.Quit()
-		case <-done:
-		}
+		<-ch
+		go func() {
+			for range ch { // 閉じている途中のシグナルは受け流す
+			}
+		}()
+		wa.Quit()
 	}()
-	return func() {
-		signal.Stop(ch)
-		close(done)
-	}
 }
