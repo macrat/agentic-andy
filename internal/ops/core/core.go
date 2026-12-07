@@ -585,6 +585,10 @@ var chatSend = &engine.Op{
 		Name:    "chat.send",
 		Summary: "アプリのチャット画面にメッセージを送る(結果の報告など)。Markdown で書ける",
 		Args:    []ArgSpec{{Name: "text", Type: TString, Required: true}},
+		Analyze: func(c *OpCheck) *Type {
+			c.Chat()
+			return TNull
+		},
 	},
 	Sends: true, // 再開で同じメッセージを二度出さない
 	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {

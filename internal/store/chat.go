@@ -241,12 +241,3 @@ func (d *DB) PendingApproval(taskID, kind string) (string, error) {
 	}
 	return id, err
 }
-
-func (d *DB) SetChatAttachments(id int64, names []string) error {
-	s, err := toJSON(names)
-	if err != nil {
-		return err
-	}
-	_, err = d.db.Exec(`UPDATE chat SET attachments = ? WHERE id = ?`, s, id)
-	return err
-}

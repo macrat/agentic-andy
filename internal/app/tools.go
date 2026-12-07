@@ -207,12 +207,15 @@ func (a *App) requestOneShot(raw json.RawMessage, purpose string) (string, error
 
 // tryOneShot は、調査セッションが確かめるための単発実行。承認の要るものは断り、終わるまで待って結果を返す。
 func (a *App) tryOneShot(ctx context.Context, raw json.RawMessage, purpose string) (string, error) {
-	_, _, need, err := a.oneShotNeeds(raw)
+	rep, _, need, err := a.oneShotNeeds(raw)
 	if err != nil {
 		return "", err
 	}
 	if len(need) > 0 {
 		return "", fmt.Errorf("%w(承認が要る相手: %s)", errRefused, strings.Join(need, ", "))
+	}
+	if rep.Chat {
+		return "", fmt.Errorf("%w(チャットへの送信)", errRefused)
 	}
 	run, err := a.runAndWait(ctx, raw, RunTrigger{Type: TriggerProbe, Purpose: purpose})
 	if err != nil {

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/macrat/agentic-andy/internal/agent"
 	"github.com/macrat/agentic-andy/internal/engine"
@@ -35,6 +37,9 @@ type turn struct {
 	images []llm.Image
 	// after は、コーディネーターが答え終えたあと(答えられなくても)に呼ぶ。
 	after func()
+	// note は、利用者が求めていない知らせのとき、コーディネーターの LLM を選んでいなければ、答えさせずに
+	// 次に答えるときに添えるもの(選んでいないのは想定どおりの状態なので、エラーを出さない)。
+	note string
 }
 
 func newCoordinator(a *App) *coordinator { return &coordinator{a: a} }
@@ -50,21 +55,22 @@ func (a *App) Chat(msg string, files []Attachment) error {
 	if strings.TrimSpace(msg) == "" && len(files) == 0 {
 		return errors.New("発言が空です")
 	}
-	m := &store.ChatMessage{Role: "user", Text: msg}
-	if err := a.db.AddChat(m); err != nil {
-		return err
-	}
+	// 添付を保存してから発言を残す(保存できなければ、添付のない発言も残さない)。
 	t := turn{text: msg}
 	var names []string
 	used := map[string]bool{} // 貼り付けた画像はどれも同じ名前のことがあるので、番号を付けて分ける
+	dir := "chat/" + time.Now().Format("20060102-150405") + "-" + rand.Text()[:6]
 	for _, f := range files {
 		base := filepath.Base(f.Name)
+		if base == "." || base == ".." || base == string(filepath.Separator) {
+			base = "添付" // 名前のないファイル(フォルダの名前にしない)
+		}
 		file := base
 		for n := 2; used[file]; n++ {
 			file = text.Numbered(base, n)
 		}
 		used[file] = true
-		name := fmt.Sprintf("chat/%d/%s", m.ID, file)
+		name := dir + "/" + file
 		if err := a.db.ArtifactSave(name, f.Data); err != nil {
 			return err
 		}
@@ -73,11 +79,10 @@ func (a *App) Chat(msg string, files []Attachment) error {
 			t.images = append(t.images, llm.Image{MIME: mt, Data: f.Data})
 		}
 	}
+	if err := a.db.AddChat(&store.ChatMessage{Role: "user", Text: msg, Attachments: names}); err != nil {
+		return err
+	}
 	if len(names) > 0 {
-		m.Attachments = names
-		if err := a.db.SetChatAttachments(m.ID, names); err != nil {
-			return err
-		}
 		t.text += "\n\n[添付ファイル(アーティファクトとして保存済み。artifact.read で読める)]\n- " + strings.Join(names, "\n- ")
 	}
 	a.bus.Publish(TopicChat, nil)
@@ -85,11 +90,18 @@ func (a *App) Chat(msg string, files []Attachment) error {
 	return nil
 }
 
+// maxNotes は、次の発言に添えるお知らせの数の上限。超えたら古いものから捨てる(LLM を長く選ばないままでも、
+// 溜まり続けないように)。
+const maxNotes = 50
+
 // note は、次にコーディネーターが動くときに伝えるお知らせを足す。
 func (c *coordinator) note(text string) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.notes = append(c.notes, text)
-	c.mu.Unlock()
+	if over := len(c.notes) - maxNotes; over > 0 {
+		c.notes = slices.Delete(c.notes, 0, over)
+	}
 }
 
 // wake はお知らせを伝えて、コーディネーターに考えさせる。
@@ -125,7 +137,9 @@ func (c *coordinator) loop(ctx context.Context) {
 		if len(notes) > 0 {
 			t.text = "[お知らせ]\n- " + strings.Join(notes, "\n- ") + "\n\n" + t.text
 		}
-		if err := c.run(ctx, t); err != nil && ctx.Err() == nil {
+		if err := c.run(ctx, t); errors.Is(err, errNoCoordinator) && t.note != "" {
+			c.note(t.note)
+		} else if err != nil && ctx.Err() == nil {
 			c.a.log.Error("コーディネーターが答えられません", "err", err)
 			c.a.notify("答えられませんでした: " + err.Error())
 		}
@@ -163,6 +177,9 @@ func (c *coordinator) run(ctx context.Context, t turn) error {
 	}
 	history = append(history, llm.Message{Role: "user", Text: t.text, Images: t.images})
 	history, answer, err := ag.Run(ctx, history)
+	if ctx.Err() != nil {
+		return ctx.Err() // 終わるときに止めたので、答えられなかったことにしない
+	}
 	if err != nil {
 		// 答えられなかったことを会話に残す(利用者の発言が続かないように。次の回で LLM が気づけるように)。
 		history = append(history, llm.Message{Role: "assistant", Text: "(エラーで答えられませんでした: " + err.Error() + ")"})
@@ -213,6 +230,8 @@ func (a *App) postCard(text, kind, ref string) error {
 
 type role int
 
+var errNoCoordinator = errors.New("設定画面で、コーディネーターが使う LLM を選んでください")
+
 const (
 	roleCoordinator role = iota
 	roleInvestigator
@@ -229,7 +248,7 @@ func (a *App) agent(ctx context.Context, r role) (*agent.Agent, error) {
 		ref = s.Investigator
 	}
 	if ref == "" {
-		return nil, errors.New("設定画面で、コーディネーターが使う LLM を選んでください")
+		return nil, errNoCoordinator
 	}
 	conn, model, err := ai.SplitModel(ref)
 	if err != nil {

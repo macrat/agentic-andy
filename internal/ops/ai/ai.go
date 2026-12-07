@@ -94,7 +94,7 @@ var chat = &engine.Op{
 			{Name: "system", Type: TString}, {Name: "prompt", Type: TString, Required: true},
 			{Name: "images", Type: TArray(TString)},
 			{Name: "schema", Type: TMap(TUnknown), Literal: true, Doc: "答えの JSON Schema"},
-			{Name: "tools", Type: TArray(TString), Literal: true, Doc: "LLM のツールが送ってよい送り先"}},
+			{Name: "tools", Type: TArray(TString), Literal: true, Doc: "LLM のツールが送ってよい送り先(アプリのチャットに送らせるなら \"chat\")"}},
 		Analyze: func(c *OpCheck) *Type {
 			ref, _ := c.LitString("model")
 			conn, _, err := SplitModel(ref)
@@ -122,6 +122,10 @@ var chat = &engine.Op{
 				for _, d := range allow {
 					if d == DestLLM(conn) || strings.HasPrefix(d, "llm:") {
 						c.Errorf("LLM はツールとして LLM を呼べません")
+						continue
+					}
+					if d == DestChat {
+						c.Chat()
 						continue
 					}
 					c.Send(d, data)
@@ -277,6 +281,9 @@ func runSub(ctx context.Context, c *engine.Call, ops engine.Catalog, allow []str
 		if !slices.ContainsFunc(allow, func(p string) bool { return MatchDest(p, s.Dest) }) {
 			return "", fmt.Errorf("送り先 %s は許されていません(許された送り先: %s)", s.Dest, strings.Join(allow, ", "))
 		}
+	}
+	if r.Chat && !slices.Contains(allow, DestChat) {
+		return "", fmt.Errorf("チャットへの送信は許されていません(許された送り先: %s)", strings.Join(allow, ", "))
 	}
 	for _, u := range r.Secrets {
 		if !slices.ContainsFunc(allow, func(p string) bool { return MatchDest(p, u.Origin) }) {

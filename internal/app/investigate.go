@@ -79,6 +79,8 @@ func (a *App) investigateWithAI(ctx context.Context, run *store.Run, res *Invest
 func (a *App) reportFailure(run *store.Run, res investigationRecord) {
 	title := a.taskTitle(run.TaskID)
 	a.coord.enqueue(turn{
+		note: fmt.Sprintf("タスク「%s」(%s)の実行 %s がステップ %s で失敗し、失敗カードを出しました。%s",
+			title, run.TaskID, run.ID, run.ErrorStep, findings(res)),
 		text: fmt.Sprintf("[お知らせ] タスク「%s」(%s)の実行 %s がステップ %s で失敗しました。\n%s\n"+
 			"利用者に、何が起きたかと直し方の案を短く伝え、直すかを聞いてください。あなたの答えのすぐあとに、"+
 			"「修正」「スキップ」「タスクを無効化」のボタンがある失敗カードが出ます。",

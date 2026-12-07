@@ -274,6 +274,23 @@ func TestLoopReportsAnErrorOnce(t *testing.T) {
 	}
 }
 
+// 型が固まらずに不定にした繰り返しでも、それまでに見つかった型のエラーと、値を返さない式を見逃さない。
+func TestWidenedLoopKeepsErrors(t *testing.T) {
+	r := check(t, `{"steps": [
+		{"id": "a", "set": {"tree": "{}", "count": "0"}},
+		{"id": "w", "while": "$count < 20", "do": [
+			{"id": "g", "set": {"tree": "{child: $tree}", "count": "$count + 1"}},
+			{"id": "o", "op": "browser.open", "args": {"url": "https://example.com"}},
+			{"id": "t", "op": "browser.type", "args": {"selector": "#q"}, "with": {"text": "$count"}},
+			{"id": "n", "set": {"x": "$count | error"}}
+		]}
+	]}`)
+	msgs := fmt.Sprint(r.Errors)
+	if !strings.Contains(msgs, "text") || !strings.Contains(msgs, "値を返しません") {
+		t.Fatalf("%+v", r.Errors)
+	}
+}
+
 func TestSyntaxErrorInLoop(t *testing.T) {
 	// x の型が 2 巡目で変わるので、繰り返しを調べ直す。
 	r := check(t, `{"steps": [{"id": "a", "set": {"x": "1"}},

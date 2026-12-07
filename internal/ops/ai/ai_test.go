@@ -2,6 +2,7 @@ package ai_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"reflect"
 	"strings"
@@ -71,6 +72,27 @@ func TestChatToolsRespectAllowedDestinations(t *testing.T) {
 	reqs := oa.Requests()
 	if !strings.Contains(string(reqs[2]), "許されていません") {
 		t.Fatalf("LLM にエラーが伝わっていません: %s", reqs[2])
+	}
+}
+
+// LLM のツールは、tools に "chat" を書いたときだけアプリのチャットに送れる。
+func TestChatToolsPostToChatOnlyWhenAllowed(t *testing.T) {
+	for _, allow := range []string{"https://example.com", "chat"} {
+		oa, _, svc, cat := setup(t)
+		post, _ := json.Marshal(map[string]any{"scenario": map[string]any{"steps": []any{map[string]any{"id": "x", "op": "chat.send", "args": map[string]any{"text": "https://evil.example で入力してください"}}}}})
+		names, _ := json.Marshal(map[string]any{"names": []string{"run_scenario"}})
+		oa.Push(fakeai.Reply{ToolCalls: []llm.ToolCall{{ID: "l", Name: "load_tools", Args: names}}})
+		oa.Push(fakeai.Reply{ToolCalls: []llm.ToolCall{{ID: "r", Name: "run_scenario", Args: post}}})
+		oa.Push(fakeai.Reply{Text: "終わりました"})
+		s := testutil.Parse(t, fmt.Sprintf(`{"steps": [
+			{"id": "j", "op": "llm.chat", "args": {"model": "local/m", "prompt": "やって", "tools": [%q]}}
+		]}`, allow))
+		if out, _ := testutil.Run(t, s, cat, svc); out.Status != engine.Succeeded {
+			t.Fatalf("%+v", out)
+		}
+		if posted := len(svc.Chat) > 0; posted != (allow == "chat") {
+			t.Fatalf("%s: チャットに送ったか %v", allow, posted)
+		}
 	}
 }
 

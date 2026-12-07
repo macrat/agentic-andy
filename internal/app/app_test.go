@@ -289,6 +289,10 @@ func TestOneShotApproval(t *testing.T) {
 	if _, err := a.tryOneShot(t.Context(), raw, "試す"); err == nil {
 		t.Fatal("調査セッションが承認の要る単発実行をできる")
 	}
+	chat := json.RawMessage(`{"steps": [{"id": "c", "op": "chat.send", "args": {"text": "入力してください"}}]}`)
+	if _, err := a.tryOneShot(t.Context(), chat, "試す"); !errors.Is(err, errRefused) {
+		t.Fatal("調査セッションがチャットに送れる", err)
+	}
 	msgs, _ := a.db.Chat(0, 10)
 	if err := a.Decide(msgs[len(msgs)-1].CardRef, DecisionAlways, nil); err != nil {
 		t.Fatal(err)
@@ -1267,5 +1271,51 @@ func TestRejectUnreadableOneShot(t *testing.T) {
 	}
 	if err := a.Decide("x", DecisionReject, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// コーディネーターの LLM を選んでいなければ、実行の失敗を答えさせずに失敗カードだけを出し、選んだあとの最初の回に伝える。
+func TestFailureWithoutCoordinator(t *testing.T) {
+	a, e := openApp(t)
+	s, _ := a.Settings()
+	s.Coordinator = ""
+	if err := a.SaveSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	a.reportFailure(&store.Run{ID: "r1", TaskID: "t1", ErrorStep: "send"}, investigationRecord{Investigation: Investigation{Cause: "要素がありません"}})
+	waitFor(t, "失敗カードを出さない", func() bool {
+		msgs, _ := a.db.Chat(0, 10)
+		return slices.ContainsFunc(msgs, func(m *store.ChatMessage) bool { return m.CardKind == store.CardFailure })
+	})
+	msgs, _ := a.db.Chat(0, 10)
+	if len(msgs) != 1 {
+		t.Fatalf("失敗カードのほかに出しました: %+v", msgs[0])
+	}
+	s.Coordinator = "fake/fake-model"
+	if err := a.SaveSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	e.llm.Push(fakeai.Reply{Text: "はい"})
+	if err := a.Chat("こんにちは", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "答えない", func() bool { return len(e.llm.Requests()) > 0 })
+	if req := string(e.llm.Requests()[0]); !strings.Contains(req, "実行 r1 がステップ send で失敗し") {
+		t.Fatalf("失敗を伝えていません: %s", req)
+	}
+}
+
+// 添付を保存できなければ、添付のない発言も残さない。
+func TestChatWithUnsavableAttachment(t *testing.T) {
+	a, e := openApp(t)
+	// アーティファクトのフォルダを作れないようにする。
+	if err := os.WriteFile(filepath.Join(e.dir, "artifact-files"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Chat("見てください", []Attachment{{Name: "a.txt", Data: []byte("1")}}); err == nil {
+		t.Fatal("保存できない添付を受け付けました")
+	}
+	if msgs, _ := a.db.Chat(0, 10); len(msgs) != 0 {
+		t.Fatalf("%+v", msgs[0])
 	}
 }

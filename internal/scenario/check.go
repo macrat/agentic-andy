@@ -39,7 +39,7 @@ const (
 	DestStore    = "store"
 	DestArtifact = "artifact"
 	DestJev      = "jev"
-	DestChat     = "chat" // アプリのチャット(外へは出ないので、承認で示す送り先にはしない)
+	DestChat     = "chat" // アプリのチャット(外へは出ないので、承認で示す送り先にはしない。Report.Chat)
 )
 
 // SrcFolder は監視フォルダから受け取るファイルの出どころ。
@@ -61,6 +61,9 @@ type Report struct {
 	Secrets []SecretUse `json:"secrets"`
 	Limits  []LimitUse  `json:"limits"`
 	Output  *Type       `json:"output"`
+	// Chat は、アプリのチャットにメッセージを送るか。チャットは外へ出ないので Sends に入れず、承認でも示さないが、
+	// 送り先を限ったシナリオ(LLM のツールや調査で試すもの)では、これで断る。
+	Chat bool `json:"chat,omitempty"`
 }
 
 // Problem はエラー。Step はエラーのあるステップの id(シナリオ全体のエラーなら空)。
@@ -226,6 +229,9 @@ type checker struct {
 	// fixing は、型が固まるまで調べ直している繰り返しと関数の数。
 	deferred []Problem
 	fixing   int
+	// widening は、型が決まらずに変数の型を不定にして調べている繰り返しと関数の数(そのあいだは、不定の型から
+	// 値を返したことにしない。不定にしたことで、値を返さない式を見逃さないため)。
+	widening int
 	// nevers は値を返さなかった式(ステップと式)、yields は値を返したことがある式。関数は呼び出しごとの引数の型で
 	// 調べるので、型で分けた分岐の中の式は、ある呼び出しでは値を返さなくてもよい。どの呼び出しでも返さなければエラーにする。
 	nevers []Problem
@@ -541,7 +547,7 @@ func (c *checker) eval(step string, e *Expr, st *state) Value {
 	}
 	t := e.Infer(env)
 	key := Problem{Step: step, Message: e.Src}
-	if t.Unknown || t.Kinds != 0 {
+	if t.Unknown && c.widening == 0 || t.Kinds != 0 {
 		c.yields[key] = true
 	} else if !slices.Contains(c.nevers, key) {
 		c.nevers = append(c.nevers, key)
@@ -634,11 +640,11 @@ func taintAll(st *state, sources []string) *state {
 func (c *checker) loop(s *Step, st *state, fr *frame, enter func(*state) *state) *state {
 	c.fixing++
 	defer c.settled()
-	mark := len(c.deferred)
+	p := c.passes()
+	defer p.end()
 	cur := st
 	for pass := 0; ; pass++ {
-		c.deferred = c.deferred[:mark] // 前の型で出たエラーは捨てる
-		widen := pass >= maxLoopPasses
+		widen := p.next(pass)
 		if widen {
 			cur = withUnknownTypes(cur)
 		}
@@ -647,9 +653,42 @@ func (c *checker) loop(s *Step, st *state, fr *frame, enter func(*state) *state)
 			next = withUnknownTypes(next)
 		}
 		if next.equal(cur) {
+			p.settle()
 			return next
 		}
 		cur = next
+	}
+}
+
+// passes は、繰り返しか再帰の関数を、型が固まるまで調べ直す回を数える。
+type passes struct {
+	c       *checker
+	mark    int       // この繰り返しか関数の前に待っていたエラーの数
+	widened bool      // 型を不定にして調べているか
+	kept    []Problem // 型を不定にする前の最後の回のエラー
+}
+
+func (c *checker) passes() *passes { return &passes{c: c, mark: len(c.deferred)} }
+
+// next は調べ直す回の始めに呼び、前の回のエラーを捨てて、型を不定にして調べる回かを返す。
+// 不定にすると型のエラーが出なくなるので、不定にする前の最後の回のエラーは残す。
+func (p *passes) next(pass int) bool {
+	c := p.c
+	if pass == maxLoopPasses {
+		p.kept, p.widened = slices.Clone(c.deferred[p.mark:]), true
+		c.widening++
+	}
+	c.deferred = c.deferred[:p.mark]
+	return p.widened
+}
+
+// settle は型が固まったときに呼び、残したエラーを戻す。
+func (p *passes) settle() { p.c.deferred = append(p.c.deferred, p.kept...) }
+
+// end は、型を不定にして調べたなら、その数を戻す。
+func (p *passes) end() {
+	if p.widened {
+		p.c.widening--
 	}
 }
 
@@ -689,10 +728,10 @@ func (c *checker) callResult(name string, f *Function, inner *state) (Value, *st
 	c.calls[name] = a
 	c.fixing++
 	defer c.settled()
-	mark := len(c.deferred)
+	p := c.passes()
+	defer p.end()
 	for pass := 0; ; pass++ {
-		c.deferred = c.deferred[:mark] // 前の仮定で出たエラーは捨てる
-		widen := pass >= maxLoopPasses
+		widen := p.next(pass)
 		args := join(inner, a.args)
 		if widen {
 			args = withUnknownTypes(args)
@@ -715,6 +754,7 @@ func (c *checker) callResult(name string, f *Function, inner *state) (Value, *st
 		// 再帰しなければ、仮定を使っていないので 1 回で決まる。
 		if !a.recursed || a.ret.Type.String() == prev.Type.String() && slices.Equal(a.ret.Sources, prev.Sources) && next.equal(args) &&
 			maps.EqualFunc(a.pools, prevPools, slices.Equal) {
+			p.settle()
 			return a.ret, out
 		}
 	}
@@ -874,6 +914,9 @@ func (o *OpCheck) Send(dest string, data ...Value) {
 		o.c.sends[dest] = append(o.c.sends[dest], d)
 	}
 }
+
+// Chat は、アプリのチャットにメッセージを送ることを記録する。
+func (o *OpCheck) Chat() { o.c.report.Chat = true }
 
 // Secret は秘密情報を使うことを記録する。
 func (o *OpCheck) Secret(origin, name string) {
