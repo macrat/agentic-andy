@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -66,72 +67,64 @@ func queryStrings(db *sql.DB, q string, args ...any) ([]string, error) {
 	return out, rows.Err()
 }
 
-// artifactPath はアーティファクトのファイルの場所。name は作業フォルダと同じ規則の相対パス。
+// アーティファクトは、データフォルダの artifactsDir にファイルとして置く。名前・大きさ・保存した時刻は
+// ファイルそのもの(パス・大きさ・更新時刻)で、ほかに記録を持たない。保存は savingDir に書いてから置き換える。
+const (
+	artifactsDir = "artifacts"
+	savingDir    = "artifacts-saving"
+)
+
+// artifactPath はアーティファクトの名前を、データフォルダの中のパスにする。name は作業フォルダと同じ規則の相対パス。
 func (d *DB) artifactPath(name string) (string, error) {
 	clean := path.Clean(filepath.ToSlash(name))
-	if name == "" || path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") || filepath.VolumeName(name) != "" ||
-		clean == savingDir || strings.HasPrefix(clean, savingDir+"/") {
+	if name == "" || path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") || filepath.VolumeName(name) != "" {
 		return "", fmt.Errorf("アーティファクトの名前 %q は使えません", name)
 	}
-	return clean, nil
+	return artifactsDir + "/" + clean, nil
 }
 
-func (d *DB) artifactRoot() (*os.Root, error) {
-	dir := filepath.Join(d.dir, "artifacts")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
+// dataRoot はデータフォルダ。アーティファクトの読み書きはこの中に限る。
+func (d *DB) dataRoot() (*os.Root, error) {
+	for _, dir := range []string{artifactsDir, savingDir} {
+		if err := os.MkdirAll(filepath.Join(d.dir, dir), 0o700); err != nil {
+			return nil, err
+		}
 	}
-	return os.OpenRoot(dir)
+	return os.OpenRoot(d.dir)
 }
 
-// savingDir は、保存している途中のアーティファクトを置くフォルダ(アーティファクトの名前には使えない)。
-const savingDir = ".saving"
-
-// ArtifactSave はアーティファクトをデータフォルダに保存する。別のファイルに書いてから置き換えるので、
+// ArtifactSave はアーティファクトを保存する。同じ名前があれば上書きする。別のファイルに書いてから置き換えるので、
 // 書いている途中に読んでも、失敗しても、前のものか新しいもののどちらかになる。
-func (d *DB) ArtifactSave(name string, data []byte, taskID string) error {
-	name, err := d.artifactPath(name)
+func (d *DB) ArtifactSave(name string, data []byte) error {
+	p, err := d.artifactPath(name)
 	if err != nil {
 		return err
 	}
-	root, err := d.artifactRoot()
+	root, err := d.dataRoot()
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	if err := root.MkdirAll(savingDir, 0o700); err != nil {
+	if err := root.MkdirAll(path.Dir(p), 0o700); err != nil {
 		return err
-	}
-	if dir := path.Dir(name); dir != "." {
-		if err := root.MkdirAll(dir, 0o700); err != nil {
-			return err
-		}
 	}
 	tmp := savingDir + "/" + rand.Text()
 	if err := root.WriteFile(tmp, data, 0o600); err != nil {
 		return errors.Join(err, removeIfExists(root, tmp))
 	}
-	tx, err := d.db.Begin()
-	if err != nil {
+	d.artifactMu.Lock() // 古いものを消すのと重ねない
+	defer d.artifactMu.Unlock()
+	if err := replace(root, tmp, p); err != nil {
 		return errors.Join(err, removeIfExists(root, tmp))
 	}
-	_, err = tx.Exec(`INSERT INTO artifacts (name, size, task_id, saved_at) VALUES (?, ?, ?, ?)
-		ON CONFLICT(name) DO UPDATE SET size = excluded.size, task_id = excluded.task_id, saved_at = excluded.saved_at`,
-		name, len(data), taskID, now())
-	if err == nil {
-		err = replace(root, tmp, name)
-	}
-	if err != nil {
-		return errors.Join(err, tx.Rollback(), removeIfExists(root, tmp))
-	}
-	return tx.Commit()
+	return nil
 }
 
 // replace は tmp で name を置き換える。Windows では、name を読んでいる間は置き換えられないので、少し待ってやり直す。
 func replace(root *os.Root, tmp, name string) error {
 	for i := 0; ; i++ {
 		err := root.Rename(tmp, name)
-		if err == nil || runtime.GOOS != "windows" || i >= 20 {
+		if err == nil || runtime.GOOS != "windows" || !errors.Is(err, fs.ErrPermission) || i >= 20 {
 			return err
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -140,7 +133,7 @@ func replace(root *os.Root, tmp, name string) error {
 
 // clearSaving は、前に落ちたときに残った、保存している途中のアーティファクトを消す。
 func (d *DB) clearSaving() error {
-	return os.RemoveAll(filepath.Join(d.dir, "artifacts", savingDir))
+	return os.RemoveAll(filepath.Join(d.dir, savingDir))
 }
 
 func removeIfExists(root *os.Root, name string) error {
@@ -151,61 +144,74 @@ func removeIfExists(root *os.Root, name string) error {
 }
 
 func (d *DB) ArtifactRead(name string) ([]byte, error) {
-	name, err := d.artifactPath(name)
+	p, err := d.artifactPath(name)
 	if err != nil {
 		return nil, err
 	}
-	root, err := d.artifactRoot()
+	root, err := d.dataRoot()
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
-	b, err := root.ReadFile(name)
+	b, err := root.ReadFile(p)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("アーティファクト %s がありません", name)
 	}
 	return b, err
 }
 
+// ArtifactList は、名前が prefix で始まるアーティファクトを名前の順に返す。
 func (d *DB) ArtifactList(prefix string) ([]engine.ArtifactInfo, error) {
-	rows, err := d.db.Query(`SELECT name, size, saved_at FROM artifacts WHERE substr(name, 1, ?) = ? ORDER BY name`, len(prefix), prefix)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	out := []engine.ArtifactInfo{}
-	for rows.Next() {
-		var a engine.ArtifactInfo
-		var at int64
-		if err := rows.Scan(&a.Name, &a.Size, &at); err != nil {
-			return nil, err
+	err := d.walkArtifacts(func(a engine.ArtifactInfo) error {
+		if strings.HasPrefix(a.Name, prefix) {
+			out = append(out, a)
 		}
-		a.SavedAt = Time(at)
-		out = append(out, a)
+		return nil
+	})
+	return out, err
+}
+
+// walkArtifacts はアーティファクトを名前の順にたどる。
+func (d *DB) walkArtifacts(fn func(engine.ArtifactInfo) error) error {
+	root, err := d.dataRoot()
+	if err != nil {
+		return err
 	}
-	return out, rows.Err()
+	defer root.Close()
+	return fs.WalkDir(root.FS(), artifactsDir, func(p string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return err
+		}
+		info, err := e.Info()
+		if err != nil {
+			return err
+		}
+		return fn(engine.ArtifactInfo{Name: strings.TrimPrefix(p, artifactsDir+"/"), Size: info.Size(), SavedAt: info.ModTime()})
+	})
 }
 
 // DeleteArtifactsBefore は t より前に保存したアーティファクトを消す。
 func (d *DB) DeleteArtifactsBefore(t time.Time) (int, error) {
-	names, err := queryStrings(d.db, `SELECT name FROM artifacts WHERE saved_at < ?`, t.UnixMilli())
-	if err != nil || len(names) == 0 {
-		return 0, err
-	}
-	root, err := d.artifactRoot()
+	d.artifactMu.Lock()
+	defer d.artifactMu.Unlock()
+	root, err := d.dataRoot()
 	if err != nil {
 		return 0, err
 	}
 	defer root.Close()
-	for _, n := range names {
-		if err := root.Remove(n); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return 0, err
+	n := 0
+	err = d.walkArtifacts(func(a engine.ArtifactInfo) error {
+		if !a.SavedAt.Before(t) {
+			return nil
 		}
-		if _, err := d.db.Exec(`DELETE FROM artifacts WHERE name = ?`, n); err != nil {
-			return 0, err
+		if err := removeIfExists(root, artifactsDir+"/"+a.Name); err != nil {
+			return err
 		}
-	}
-	return len(names), nil
+		n++
+		return nil
+	})
+	return n, err
 }
 
 // SecretRef は秘密情報の名前。値はキーチェーンにだけ置く。

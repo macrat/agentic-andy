@@ -458,7 +458,7 @@ var artifactSave = &engine.Op{
 				return nil, err
 			}
 		}
-		if err := c.Env.Services.ArtifactSave(name, data, c.Env.TaskID); err != nil {
+		if err := c.Env.Services.ArtifactSave(name, data); err != nil {
 			return nil, err // 失敗したら前のものが残っている
 		}
 		c.Sent(DestArtifact, name+" を残しました")

@@ -73,7 +73,7 @@ type Services interface {
 	StoreSet(key string, value any) error
 	StoreDelete(key string) error
 	StoreList(prefix string) ([]string, error)
-	ArtifactSave(name string, data []byte, taskID string) error
+	ArtifactSave(name string, data []byte) error
 	ArtifactRead(name string) ([]byte, error)
 	ArtifactList(prefix string) ([]ArtifactInfo, error)
 	// Connection は設定にある接続先(LLM や Jev)。

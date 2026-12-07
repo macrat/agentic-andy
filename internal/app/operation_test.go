@@ -301,7 +301,7 @@ func TestOperationLoginSearchAndApply(t *testing.T) {
 	if err := o.a.SetSecret(site, "password", "s3cret"); err != nil {
 		t.Fatal(err)
 	}
-	o.a.db.ArtifactSave("template.txt", []byte("以下の募集要項に合わせて応募文を書いてください。"), "")
+	o.a.db.ArtifactSave("template.txt", []byte("以下の募集要項に合わせて応募文を書いてください。"))
 
 	run, rep := o.run(t, "案件への応募", applyScenario(site, "#apply", 2), store.RunSucceeded)
 
@@ -426,7 +426,7 @@ func TestOperationFailureFixAndResume(t *testing.T) {
 	o := openOperation(t)
 	site := o.portal.URL
 	o.a.SetSecret(site, "password", "s3cret")
-	o.a.db.ArtifactSave("template.txt", []byte("応募文のテンプレート"), "")
+	o.a.db.ArtifactSave("template.txt", []byte("応募文のテンプレート"))
 	// 1 件目は送れるが、2 件目の前に送るステップのセレクタが壊れているシナリオにするため、
 	// 案件 1 の応募を送ったあとに #apply を探す送り方を、2 件目から #apply-now に変えたものにする。
 	broken := strings.Replace(applyScenario(site, "#apply", 2),

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -20,6 +21,8 @@ import (
 type DB struct {
 	db  *sql.DB
 	dir string
+
+	artifactMu sync.Mutex // アーティファクトの置き換えと、古いものを消すのを重ねない
 }
 
 // ErrNotFound は探したものがないときのエラー。
@@ -53,7 +56,6 @@ CREATE TABLE IF NOT EXISTS chat (
 	card_kind TEXT NOT NULL DEFAULT '', card_ref TEXT NOT NULL DEFAULT '', attachments TEXT);
 CREATE TABLE IF NOT EXISTS coordinator_history (id INTEGER PRIMARY KEY AUTOINCREMENT, message TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS artifacts (name TEXT PRIMARY KEY, size INTEGER NOT NULL, task_id TEXT NOT NULL, saved_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS folder_seen (task_id TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL, PRIMARY KEY (task_id, path));
 CREATE TABLE IF NOT EXISTS secrets (origin TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (origin, name));
 CREATE TABLE IF NOT EXISTS always_approved (dest TEXT PRIMARY KEY);

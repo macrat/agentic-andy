@@ -57,7 +57,7 @@ func (a *App) Chat(text string, files []Attachment) error {
 	var names []string
 	for _, f := range files {
 		name := fmt.Sprintf("chat/%d/%s", m.ID, filepath.Base(f.Name))
-		if err := a.db.ArtifactSave(name, f.Data, ""); err != nil {
+		if err := a.db.ArtifactSave(name, f.Data); err != nil {
 			return err
 		}
 		names = append(names, name)

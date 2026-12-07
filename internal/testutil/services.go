@@ -71,7 +71,7 @@ func (s *Services) StoreList(prefix string) ([]string, error) {
 	return keys, nil
 }
 
-func (s *Services) ArtifactSave(name string, data []byte, taskID string) error {
+func (s *Services) ArtifactSave(name string, data []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Artifacts[name] = data

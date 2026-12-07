@@ -84,25 +84,25 @@ func TestRunsAndEvents(t *testing.T) {
 
 func TestArtifactsStayInDataFolder(t *testing.T) {
 	d := open(t)
-	for _, bad := range []string{"../x", "/etc/passwd", "a/../../x", "", ".saving/x"} {
-		if err := d.ArtifactSave(bad, []byte("x"), ""); err == nil {
+	for _, bad := range []string{"../x", "/etc/passwd", "a/../../x", ""} {
+		if err := d.ArtifactSave(bad, []byte("x")); err == nil {
 			t.Errorf("%q を保存できてしまう", bad)
 		}
 	}
-	if err := d.ArtifactSave("a/b.txt", []byte("hi"), "t"); err != nil {
+	if err := d.ArtifactSave("a/b.txt", []byte("hi")); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := d.ArtifactRead("a/b.txt"); err != nil || string(b) != "hi" {
 		t.Fatal(b, err)
 	}
 	// 上書きは置き換えでするので、書くために使ったファイルは残らない。
-	if err := d.ArtifactSave("a/b.txt", []byte("hey"), "t"); err != nil {
+	if err := d.ArtifactSave("a/b.txt", []byte("hey")); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := d.ArtifactRead("a/b.txt"); string(b) != "hey" {
 		t.Fatal(string(b))
 	}
-	if files, _ := filepath.Glob(filepath.Join(d.dir, "artifacts", "a", "*")); len(files) != 1 {
+	if files, _ := filepath.Glob(filepath.Join(d.dir, artifactsDir, "a", "*")); len(files) != 1 {
 		t.Fatal(files)
 	}
 	if l, _ := d.ArtifactList("a/"); len(l) != 1 || l[0].Size != 3 {
