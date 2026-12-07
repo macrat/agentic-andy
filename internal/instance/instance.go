@@ -116,19 +116,21 @@ func (i *Instance) AlertExitErrors() {
 	if prev := strings.TrimSpace(string(b)); prev != "" {
 		i.App.Alert("前回の終了のときにエラーが起きました", errors.New(prev))
 	}
+	// 知らせを閉じている途中に知らせを足さないよう、閉じたのを受けてから別の goroutine で消す。
 	var once sync.Once
-	i.App.Subscribe(func(topic string, data any) {
+	dismissed := make(chan struct{})
+	unsubscribe := i.App.Subscribe(func(topic string, data any) {
 		if topic == app.TopicAlerts && data == nil { // 利用者が知らせを閉じた
-			// 知らせを閉じている途中に知らせを足さないよう、別の goroutine で消す。
-			once.Do(func() {
-				go func() {
-					if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-						i.App.Alert("前回の終了のときのエラーの記録を消せません(次の起動でもう一度知らせます)", err)
-					}
-				}()
-			})
+			once.Do(func() { close(dismissed) })
 		}
 	})
+	go func() {
+		<-dismissed
+		unsubscribe()
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			i.App.Alert("前回の終了のときのエラーの記録を消せません(次の起動でもう一度知らせます)", err)
+		}
+	}()
 }
 
 func recordExitError(dataDir string, err error) error {

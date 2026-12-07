@@ -446,7 +446,7 @@ func TestFolderTrigger(t *testing.T) {
 	sizes := folderFiles{}
 	scan := func() {
 		next := folderFiles{}
-		a.tick(time.Now(), time.Now(), sizes, next)
+		a.tick(time.Now(), time.Now(), sizes, next, troubles{})
 		sizes = next
 	}
 	scan() // 1 回目は大きさを覚えるだけ
@@ -905,8 +905,9 @@ func TestAlertWhenAndyDBFails(t *testing.T) {
 	})
 	_ = a.db.Close()
 
-	a.tick(time.Now(), time.Now(), nil, nil)
-	a.tick(time.Now(), time.Now(), nil, nil)
+	tr := troubles{}
+	a.tick(time.Now(), time.Now(), nil, nil, tr)
+	a.tick(time.Now(), time.Now(), nil, nil, tr)
 	a.notify("タスク「日報」を起動できませんでした: ブラウザがありません")
 	alerts := a.Alerts()
 	count := func(alerts []string, prefix string) int {
@@ -933,9 +934,14 @@ func TestAlertWhenAndyDBFails(t *testing.T) {
 	if got := a.Alerts(); len(got) != 0 {
 		t.Fatalf("閉じたあとの知らせ: %q", got)
 	}
-	a.tick(time.Now(), time.Now(), nil, nil)
+	a.tick(time.Now(), time.Now(), nil, nil, tr)
+	if got := a.Alerts(); len(got) != 0 {
+		t.Errorf("続いているトラブルを、閉じたあとに毎秒知らせ直しています: %q", got)
+	}
+	tr.check(a, "triggers", "", nil) // 一度直った
+	a.tick(time.Now(), time.Now(), nil, nil, tr)
 	if got := a.Alerts(); count(got, "スケジュールと監視フォルダのタスクを読めません: ") != 1 {
-		t.Errorf("閉じたあとに同じトラブルが起きたら、また知らせる: %q", got)
+		t.Errorf("直ったあとに同じトラブルが起きたら、また知らせる: %q", got)
 	}
 }
 

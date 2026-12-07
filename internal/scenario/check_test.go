@@ -274,6 +274,15 @@ func TestLoopReportsAnErrorOnce(t *testing.T) {
 	}
 }
 
+func TestSyntaxErrorInLoop(t *testing.T) {
+	// x の型が 2 巡目で変わるので、繰り返しを調べ直す。
+	r := check(t, `{"steps": [{"id": "a", "set": {"x": "1"}},
+		{"id": "w", "while": "true", "do": [{"id": "e", "set": {"y": "1 +"}}, {"id": "s", "set": {"x": "\"s\""}}]}]}`)
+	if len(r.Errors) != 1 || r.Errors[0].Step != "e" {
+		t.Fatalf("%+v", r.Errors)
+	}
+}
+
 func TestSignatureIgnoresStepIDsButNotFlows(t *testing.T) {
 	a := check(t, `{"steps": [{"id": "a", "op": "store.set", "args": {"key": "k", "value": 1}}]}`)
 	b := check(t, `{"steps": [{"id": "b", "op": "store.set", "args": {"key": "k2", "value": 2}}]}`)

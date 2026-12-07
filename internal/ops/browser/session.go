@@ -389,7 +389,7 @@ func (s *session) runSettled(ctx context.Context, find, send chromedp.Action[chr
 			}
 		case <-timeout:
 			// 働きかけはページに届いているので、要素が見つからないのではなく、読み込みが終わらない。
-			return fmt.Errorf("働きかけたあと、ページの読み込みが %s たっても終わりませんでした", opTimeout)
+			return s.explain(fmt.Errorf("働きかけたあと、ページの読み込みが %s たっても終わりませんでした", opTimeout))
 		case <-ctx.Done():
 			return ctx.Err()
 		}

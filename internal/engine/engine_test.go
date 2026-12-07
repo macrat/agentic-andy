@@ -918,3 +918,35 @@ func TestRebaseRefusesToSkipStepsInTheCurrentLoopItem(t *testing.T) {
 		t.Fatalf("その回で q を飛ばします: %v", err)
 	}
 }
+
+func TestRebaseRefusesToMoveDoneStepsIntoTheCurrentLoop(t *testing.T) {
+	prev := parse(t, `{"steps": [
+		{"id": "a", "op": "store.set", "args": {"key": "a", "value": 1}},
+		{"id": "l", "for": "x", "in": "[1, 2]", "do": [
+			{"id": "p", "op": "store.set", "args": {"key": "p", "value": 1}},
+			{"id": "bad", "set": {"n": "1"}}
+		]}
+	]}`)
+	m, j := newMachine(t, prev, catalog())
+	m.State.Frames[0].Cursors = []*engine.Cursor{{Block: scenario.MainRef, Next: ""},
+		{Block: "l/do", Next: "bad", Loop: &engine.Loop{Step: "l", Items: []any{1.0, 2.0}, Pos: 0}}}
+	if err := j.Save(m.State); err != nil {
+		t.Fatal(err)
+	}
+	fixed := parse(t, `{"steps": [
+		{"id": "l", "for": "x", "in": "[1, 2]", "do": [
+			{"id": "a", "op": "store.set", "args": {"key": "a", "value": 1}},
+			{"id": "p", "op": "store.set", "args": {"key": "p", "value": 1}},
+			{"id": "bad", "set": {"n": "1"}}
+		]}
+	]}`)
+	if err := j.Restore(t).Rebase(prev, fixed); err == nil || !strings.Contains(err.Error(), "次の回で二重に") {
+		t.Fatalf("次の回で a を二重に実行します: %v", err)
+	}
+	// 最後の回なら、次の回はないので続けられる。
+	st := j.Restore(t)
+	st.Frames[0].Cursors[1].Loop.Pos = 1
+	if err := st.Rebase(prev, fixed); err != nil {
+		t.Fatal(err)
+	}
+}

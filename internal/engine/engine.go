@@ -75,7 +75,7 @@ func (st *State) Position() string {
 //   - 終えたステップがどれも残っていない(どこから続けるかわからない)。
 //   - 送信の途中で止まったステップが、同じ列にない。
 //   - 終えたステップ(送信の途中のものと、終えた分岐や繰り返しの中のものを含む)を、続きから実行するところ
-//     (止まった回の続きの位置より後ろ、その入れ子、これから呼ぶ関数)に移した。
+//     (止まった回の続きの位置より後ろ、その入れ子、これから呼ぶ関数、止まった繰り返しの次の回)に移した。
 //   - まだ実行していなかったステップを、続きから実行するところの外に移した。
 //   - 止まった位置の関数や繰り返しが消えた。
 func (st *State) Rebase(prev, next *scenario.Scenario) error {
@@ -153,6 +153,7 @@ func (st *State) Rebase(prev, next *scenario.Scenario) error {
 	// (これから呼ぶのをやめた関数や、新しく足した呼び出しの中のステップは、移したのではない)。
 	was, will := ahead(prev, st.Frames, st.Pending), ahead(next, frames, st.Pending)
 	wasPassed, nowPassed := passed(prev, st.Frames, st.Pending), passed(next, frames, st.Pending)
+	wasLater, willLater := later(prev, st.Frames), later(next, frames)
 	for _, id := range slices.Sorted(maps.Keys(newRef)) {
 		if newRef[id] == oldRef[id] && wasPassed[id] == nowPassed[id] {
 			continue
@@ -160,6 +161,8 @@ func (st *State) Rebase(prev, next *scenario.Scenario) error {
 		switch {
 		case done[id] && !was[id] && will[id]:
 			return fmt.Errorf("直したシナリオでは、終えたステップ %s が続きから実行するところ(続きの位置より後ろ、これから呼ぶ関数など)にあるので、再開すると二重に実行します。ステップの順番を変えずに直してください", id)
+		case done[id] && !wasLater[id] && willLater[id]:
+			return fmt.Errorf("直したシナリオでは、終えたステップ %s が止まった繰り返しの中にあるので、再開すると次の回で二重に実行します。ステップの順番を変えずに直してください", id)
 		case !done[id] && was[id] && !will[id]:
 			return fmt.Errorf("直したシナリオでは、まだ実行していないステップ %s が続きの位置より前(か、もう実行しないところ)にあるので、再開すると飛ばします。ステップの順番を変えずに直してください", id)
 		}
@@ -198,31 +201,51 @@ func resumeIndex(steps []*scenario.Step, c *Cursor, pending string) int {
 // 送信の途中のステップ pending は送ったものとして除く。
 func ahead(sc *scenario.Scenario, frames []*Frame, pending string) map[string]bool {
 	blocks := sc.Blocks()
-	r, called := map[string]bool{}, map[string]bool{}
-	var add func(steps []*scenario.Step)
-	add = func(steps []*scenario.Step) {
-		for _, s := range steps {
-			r[s.ID] = true
-			for _, b := range s.Blocks() {
-				add(b.Steps)
-			}
-			if f := sc.Functions[s.Call]; f != nil && !called[s.Call] {
-				called[s.Call] = true
-				add(f.Steps)
+	r := reach{sc: sc, ids: map[string]bool{}, called: map[string]bool{}}
+	for _, fr := range frames {
+		for _, c := range fr.Cursors {
+			if b, ok := blocks[c.Block]; ok {
+				r.add(b.Steps[resumeIndex(b.Steps, c, pending):])
 			}
 		}
 	}
+	delete(r.ids, pending)
+	return r.ids
+}
+
+// later は、frames の位置から続けたときに、止まった繰り返しの次の回で実行しうるステップ。
+func later(sc *scenario.Scenario, frames []*Frame) map[string]bool {
+	blocks := sc.Blocks()
+	r := reach{sc: sc, ids: map[string]bool{}, called: map[string]bool{}}
 	for _, fr := range frames {
 		for _, c := range fr.Cursors {
 			b, ok := blocks[c.Block]
-			if !ok {
-				continue
+			if ok && c.Loop != nil && (c.Loop.Items == nil || c.Loop.Pos+1 < len(c.Loop.Items)) {
+				r.add(b.Steps)
 			}
-			add(b.Steps[resumeIndex(b.Steps, c, pending):])
 		}
 	}
-	delete(r, pending)
-	return r
+	return r.ids
+}
+
+// reach は、ステップの列から実行しうるステップ(中の列と、呼ぶ関数を含む)を集める。
+type reach struct {
+	sc     *scenario.Scenario
+	ids    map[string]bool
+	called map[string]bool
+}
+
+func (r reach) add(steps []*scenario.Step) {
+	for _, s := range steps {
+		r.ids[s.ID] = true
+		for _, b := range s.Blocks() {
+			r.add(b.Steps)
+		}
+		if f := r.sc.Functions[s.Call]; f != nil && !r.called[s.Call] {
+			r.called[s.Call] = true
+			r.add(f.Steps)
+		}
+	}
 }
 
 // position は、列 steps で id のステップの位置。id が空なら列の終わり。

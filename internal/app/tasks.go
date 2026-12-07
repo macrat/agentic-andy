@@ -30,7 +30,8 @@ func (t Trigger) source() string {
 	if t.Pattern == "" {
 		return scenario.SrcFolder(filepath.Clean(t.Folder))
 	}
-	return scenario.SrcFolder(filepath.Join(filepath.Clean(t.Folder), t.Pattern))
+	// Join は「.」や「..」のパターンをパスとして解釈してしまうので、名前のまま後ろに付ける。
+	return scenario.SrcFolder(filepath.Clean(t.Folder) + string(filepath.Separator) + t.Pattern)
 }
 
 // matches は、監視フォルダのファイルの名前が pattern に当てはまるか(pattern は validate で確かめてある)。

@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -17,6 +19,7 @@ const scanInterval = 5 * time.Second
 func (a *App) schedule(ctx context.Context) {
 	last := time.Now()
 	sizes := folderFiles{}
+	tr := troubles{}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	nextScan := time.Now()
@@ -26,10 +29,7 @@ func (a *App) schedule(ctx context.Context) {
 			return
 		case now := <-tick.C:
 			paused, err := a.Paused()
-			if err != nil {
-				a.Alert("一時停止しているかを読めないので、スケジュールと監視フォルダによる起動を止めています", err)
-			}
-			if err != nil || paused {
+			if tr.check(a, "paused", "一時停止しているかを読めないので、スケジュールと監視フォルダによる起動を止めています", err) || paused {
 				last = now
 				continue
 			}
@@ -37,7 +37,7 @@ func (a *App) schedule(ctx context.Context) {
 			if !now.Before(nextScan) {
 				nextScan, next = now.Add(scanInterval), folderFiles{}
 			}
-			a.tick(last, now, sizes, next)
+			a.tick(last, now, sizes, next, tr)
 			if next != nil {
 				sizes = next
 			}
@@ -47,17 +47,16 @@ func (a *App) schedule(ctx context.Context) {
 }
 
 // tick は last より後で now までに来たスケジュールのタスクを起動する。next があれば監視フォルダも見て、見たファイルの大きさを next に入れる。
-func (a *App) tick(last, now time.Time, sizes, next folderFiles) {
+func (a *App) tick(last, now time.Time, sizes, next folderFiles, tr troubles) {
 	active, err := a.db.ActiveTriggers()
-	if err != nil {
-		a.Alert("スケジュールと監視フォルダのタスクを読めません", err)
+	if tr.check(a, "triggers", "スケジュールと監視フォルダのタスクを読めません", err) {
 		next.keep(sizes, "") // 見られなかったので、前に見たものを覚えておく
 		return
 	}
+	tr.forget(active)
 	for taskID, raw := range active {
 		triggers, err := parseTriggers(raw)
-		if err != nil {
-			a.Alert(fmt.Sprintf("タスク「%s」を起動できません", a.taskTitle(taskID)), err)
+		if tr.check(a, taskTrouble+taskID, fmt.Sprintf("タスク「%s」を起動できません", a.taskTitle(taskID)), err) {
 			next.keep(sizes, taskID)
 			continue
 		}
@@ -74,6 +73,37 @@ func (a *App) tick(last, now time.Time, sizes, next folderFiles) {
 			}
 		}
 	}
+}
+
+// troubles は、スケジュールの確認で続いているトラブル。毎秒確かめるので、トラブルが起きたときに一度だけ知らせる
+// (知らせを閉じたあとも同じトラブルで知らせ直さない)。
+type troubles map[string]bool
+
+// taskTrouble は、タスクごとのトラブルの key の前に付ける。
+const taskTrouble = "task\x00"
+
+// forget は、もうスケジュールや監視フォルダで起動しないタスクのトラブルを忘れる。
+func (t troubles) forget(active map[string]json.RawMessage) {
+	for k := range t {
+		if id, ok := strings.CutPrefix(k, taskTrouble); ok {
+			if _, ok := active[id]; !ok {
+				delete(t, k)
+			}
+		}
+	}
+}
+
+// check は err があれば key のトラブルとし、起きたばかりなら知らせる。err があったかを返す。
+func (t troubles) check(a *App, key, msg string, err error) bool {
+	if err == nil {
+		delete(t, key)
+		return false
+	}
+	if !t[key] {
+		t[key] = true
+		a.Alert(msg, err)
+	}
+	return true
 }
 
 // start はタスクを起動する。起動できなければ、タスクが動かなかったことを利用者に知らせる。

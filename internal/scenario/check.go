@@ -290,8 +290,13 @@ func (c *checker) errorf(step, format string, args ...any) {
 		c.deferred = append(c.deferred, p)
 		return
 	}
-	if !slices.Contains(c.report.Errors, p) {
-		c.report.Errors = append(c.report.Errors, p)
+	c.report.add(p)
+}
+
+// add はエラーを 1 つ足す。同じエラーは 1 つにまとめる。
+func (r *Report) add(p Problem) {
+	if !slices.Contains(r.Errors, p) {
+		r.Errors = append(r.Errors, p)
 	}
 }
 
@@ -506,7 +511,8 @@ func (c *checker) expr(step, src string, scope []string) *Expr {
 	}
 	e, err := CompileExpr(src, scope)
 	if err != nil {
-		c.errorf(step, "%v", err)
+		// 書き方のエラーは型によらないので、型が固まるのを待たずに出す(結果を覚えるので 2 度目は来ない)。
+		c.report.add(Problem{Step: step, Message: err.Error()})
 	}
 	c.exprs[key] = e
 	return e
