@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -117,6 +116,13 @@ func TestCheckAndRun(t *testing.T) {
 	if r := andy(t, dir, "", "check", untitled); r.code != 1 || !strings.Contains(r.err, "title") {
 		t.Fatal(r)
 	}
+	if r := andy(t, dir, "", "run", untitled); r.code != 2 || !strings.Contains(r.err, "task add") {
+		t.Fatal(r)
+	}
+	other := write(t, "other.json", `{"format": "other-tool", "title": "t", "scenario": {"steps": [{"id": "a", "set": {"x": "1"}}]}}`)
+	if r := andy(t, dir, "", "check", other); r.code != 1 || !strings.Contains(r.err, "other-tool") {
+		t.Fatal(r)
+	}
 	if r := andy(t, dir, "y\n", "task", "add", untitled); r.code != 1 || strings.Contains(r.err, "保存しますか") {
 		t.Fatal(r)
 	}
@@ -148,8 +154,10 @@ func TestPromptIsCanceled(t *testing.T) {
 	go func() {
 		done <- Run(ctx, []string{"-data", dir, "task", "add", f}, IO{In: r, Out: &bytes.Buffer{}, Err: errb})
 	}()
-	for !strings.Contains(errb.String(), "保存しますか") {
-		time.Sleep(10 * time.Millisecond)
+	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(errb.String(), "保存しますか"); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("確認を出しません: ", errb.String())
+		}
 	}
 	cancel()
 	select {
@@ -177,16 +185,6 @@ func (b *syncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.b.String()
-}
-
-// 表示を止めた端末からの入力は、Backspace で文字ごと消し、Ctrl+C で止める。
-func TestReadRaw(t *testing.T) {
-	if v, err := readRaw(strings.NewReader("pass\x7fsé\x7fs\r")); err != nil || v != "passs" {
-		t.Fatalf("%q %v", v, err)
-	}
-	if _, err := readRaw(strings.NewReader("pa\x03ss\r")); !errors.Is(err, errCanceled) {
-		t.Fatal(err)
-	}
 }
 
 func TestSecretCommands(t *testing.T) {

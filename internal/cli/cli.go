@@ -14,7 +14,6 @@ import (
 	"log/slog"
 	"os"
 	"strings"
-	"unicode/utf8"
 
 	"golang.org/x/term"
 
@@ -39,16 +38,15 @@ func StdIO() IO {
 	io := IO{In: os.Stdin, Out: os.Stdout, Err: os.Stderr}
 	if fd := int(os.Stdin.Fd()); term.IsTerminal(fd) {
 		io.ReadSecret = func(ctx context.Context) (string, error) {
-			// 表示を止めたうえで自分で読む(Ctrl+C もシグナルにならず、読んだ 1 文字として受ける)。
-			// 読み始める前に止めておくので、止めた途中で戻しても、あとから止め直されない。
-			st, err := term.MakeRaw(fd)
+			// 読み始める前に表示を止めておく(止めた途中で戻しても、あとから止め直されない)。
+			restore, err := noEcho(fd)
 			if err != nil {
 				return "", err
 			}
-			defer term.Restore(fd, st)
+			defer restore()
 			fmt.Fprint(os.Stderr, "値: ")
-			defer fmt.Fprint(os.Stderr, "\r\n")
-			return readCtx(ctx, func() (string, error) { return readRaw(os.Stdin) })
+			defer fmt.Fprintln(os.Stderr)
+			return readLine(ctx, os.Stdin)
 		}
 	}
 	return io
@@ -56,31 +54,6 @@ func StdIO() IO {
 
 // errCanceled は、入力の途中で止められたこと。
 var errCanceled = errors.New("中止しました")
-
-// readRaw は、表示を止めた端末から 1 行読む。Ctrl+C で止め、Backspace で 1 文字消す。
-func readRaw(r io.Reader) (string, error) {
-	var line []byte
-	buf := make([]byte, 1)
-	for {
-		if _, err := r.Read(buf); err != nil {
-			if errors.Is(err, io.EOF) {
-				return string(line), nil
-			}
-			return "", err
-		}
-		switch c := buf[0]; c {
-		case '\r', '\n':
-			return string(line), nil
-		case 3: // Ctrl+C
-			return "", errCanceled
-		case 8, 127: // Backspace
-			_, n := utf8.DecodeLastRune(line)
-			line = line[:len(line)-n]
-		default:
-			line = append(line, c)
-		}
-	}
-}
 
 // readCtx は read の結果を待つ。ctx が終われば待たずに戻る(端末からの読み込みは止められないので、残して戻る)。
 func readCtx(ctx context.Context, read func() (string, error)) (string, error) {
@@ -130,7 +103,8 @@ const usage = `使い方: andy [-data フォルダ] <コマンド> [引数]
   secret delete <オリジン> <名前>   秘密情報を削除する
   serve                             タスクをスケジュールに沿って実行し、標準入出力で MCP サーバーとして動く
 
-タスクのファイルは {"title", "description", "scenario", "triggers", "browserVisible"} の JSON。
+タスクのファイルは {"title", "description", "scenario", "triggers", "browserVisible"} の JSON
+(画面でエクスポートしたファイルも使える)。
 `
 
 // Run は CLI を実行し、終了コードを返す。
@@ -224,6 +198,8 @@ func need(args []string, n int, what string) error {
 	return nil
 }
 
+var errNoTitle = errors.New("タスクのファイルには title と scenario を書いてください(description・triggers・browserVisible は省けます)")
+
 // readTaskFile はタスクのファイルを読む。シナリオだけのファイルなら起動のきっかけのないタスクとして読む。
 func readTaskFile(path string) (app.TaskSpec, bool, error) {
 	b, err := os.ReadFile(path)
@@ -237,17 +213,14 @@ func readTaskFile(path string) (app.TaskSpec, bool, error) {
 	if _, ok := probe["scenario"]; !ok {
 		return app.TaskSpec{Scenario: b}, false, nil
 	}
-	var f struct {
-		Format string `json:"format"` // エクスポートしたファイルの印
-		app.TaskSpec
-	}
+	var f app.TaskFile
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields() // 書き間違えた項目(起動のきっかけなど)を黙って捨てない
 	if err := d.Decode(&f); err != nil {
 		return f.TaskSpec, true, fmt.Errorf("%s をタスクとして読めません: %w", path, err)
 	}
-	if strings.TrimSpace(f.Title) == "" {
-		return f.TaskSpec, true, errors.New("タスクのファイルには title と scenario を書いてください(description・triggers・browserVisible は省けます)")
+	if f.Format != "" && f.Format != app.TaskFileFormat {
+		return f.TaskSpec, true, fmt.Errorf("%s は Agentic Andy のタスクのファイルではありません(format が %q)", path, f.Format)
 	}
 	return f.TaskSpec, true, nil
 }
@@ -256,9 +229,12 @@ func check(args []string, io IO) error {
 	if err := need(args, 1, "check にはファイルを 1 つ渡してください"); err != nil {
 		return err
 	}
-	spec, _, err := readTaskFile(args[0])
+	spec, isTask, err := readTaskFile(args[0])
 	if err != nil {
 		return err
+	}
+	if isTask && strings.TrimSpace(spec.Title) == "" {
+		return errNoTitle
 	}
 	_, rep := app.Check(app.Catalog(), spec.Scenario, spec.Triggers)
 	if !rep.OK() {
@@ -273,12 +249,12 @@ func (c *cmdCtx) run(args []string) error {
 		return err
 	}
 	spec, isTask, err := readTaskFile(args[0])
-	if err != nil {
-		return err
-	}
 	if isTask {
 		// 起動のきっかけやブラウザの画面の設定は、単発の実行では使えないので、タスクとして登録して実行する。
 		return usageError("run にはシナリオのファイルを渡してください(タスクのファイルは task add で登録します)")
+	}
+	if err != nil {
+		return err
 	}
 	r, err := c.a.RunScenario(c.ctx, spec.Scenario)
 	if err != nil {
@@ -375,8 +351,8 @@ func (c *cmdCtx) save(sub string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if !isTask {
-		return errors.New("タスクのファイルには title と scenario を書いてください(description・triggers・browserVisible は省けます)")
+	if !isTask || strings.TrimSpace(spec.Title) == "" {
+		return errNoTitle
 	}
 	_, rep := c.a.Check(spec.Scenario, spec.Triggers)
 	if !rep.OK() {

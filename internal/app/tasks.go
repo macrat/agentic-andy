@@ -466,11 +466,12 @@ func (a *App) TaskRows() ([]*TaskRow, error) {
 	return out, nil
 }
 
-// exportFormat はエクスポートしたファイルの印。
-const exportFormat = "agentic-andy-task"
+// TaskFileFormat はエクスポートしたタスクのファイルの印。
+const TaskFileFormat = "agentic-andy-task"
 
-type exported struct {
-	Format string `json:"format"`
+// TaskFile はタスクのファイル。エクスポートしたものは Format を持つ。
+type TaskFile struct {
+	Format string `json:"format,omitempty"`
 	TaskSpec
 }
 
@@ -487,7 +488,7 @@ func (a *App) Export(id string) (title string, data []byte, err error) {
 	if err != nil {
 		return "", nil, err
 	}
-	e := exported{Format: exportFormat, TaskSpec: TaskSpec{Title: t.Title, Description: t.Description, Scenario: v.Scenario, BrowserVisible: t.BrowserVisible}}
+	e := TaskFile{Format: TaskFileFormat, TaskSpec: TaskSpec{Title: t.Title, Description: t.Description, Scenario: v.Scenario, BrowserVisible: t.BrowserVisible}}
 	if e.Triggers, err = parseTriggers(v.Triggers); err != nil {
 		return "", nil, err
 	}
@@ -497,11 +498,11 @@ func (a *App) Export(id string) (title string, data []byte, err error) {
 
 // Import はエクスポートしたタスクを新しいタスクとして取り込む。承認されるまで動かない。
 func (a *App) Import(data []byte) (*SaveResult, error) {
-	var e exported
+	var e TaskFile
 	if err := json.Unmarshal(data, &e); err != nil {
 		return nil, fmt.Errorf("タスクのファイルを読めません: %w", err)
 	}
-	if e.Format != exportFormat {
+	if e.Format != TaskFileFormat {
 		return nil, errors.New("Agentic Andy のタスクのファイルではありません")
 	}
 	return a.SaveTask(AuthorImport, "", e.TaskSpec)
