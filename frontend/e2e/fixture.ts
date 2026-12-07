@@ -19,6 +19,8 @@ export type Andy = {
   push: (...replies: Reply[]) => Promise<void>;
   // answer は、モデル model(調査セッションは "investigator")への答えを決める。積んだ答えより優先する。
   answer: (model: string, reply: Reply) => Promise<void>;
+  // requests は LLM のダミーが受け取った要求(OpenAI 互換の本文)。
+  requests: () => Promise<unknown[]>;
 };
 
 const freePort = () => new Promise<number>((resolve, reject) => {
@@ -92,6 +94,7 @@ export const test = base.extend<{ setup: boolean; andy: Andy }>({
       fake: s.fake,
       push: (...replies) => control(s.fake + "/control/push", replies),
       answer: (model, reply) => control(s.fake + "/control/answer/" + model, reply),
+      requests: async () => (await fetch(s.fake + "/control/requests")).json(),
     });
     await stop(s.proc, s.dir);
   },

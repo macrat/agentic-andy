@@ -138,3 +138,22 @@ test("タスクを削除すると一覧から消える", async ({ andy: { page, 
   await page.getByRole("button", { name: "削除", exact: true }).click();
   await expect(page.getByText("メモを残す", { exact: true })).toHaveCount(0);
 });
+
+test("待機中の実行を実行の画面で中止できる", async ({ andy: { page, push } }) => {
+  const slow = { ...storeTask, title: "ゆっくり", scenario: { steps: [{ id: "wait", op: "time.sleep", args: { seconds: 60 } }] } };
+  await approveTask(page, push, slow);
+  await page.getByRole("button", { name: "今すぐ実行" }).click();
+  await page.getByRole("row", { name: /待機中/ }).click(); // time.sleep の間は「待機中」
+  await page.getByRole("button", { name: "中止" }).click();
+  await expect(page.getByRole("heading", { name: /中止/ })).toBeVisible();
+});
+
+test("チャットに添付したファイルは、コーディネーターに届き、チャットに残る", async ({ andy: { page, push, requests } }) => {
+  await push({ Text: "受け取りました。" });
+  await page.locator("input[type=file]").setInputFiles({ name: "memo.txt", mimeType: "text/plain", buffer: Buffer.from("会議は 10 時から") });
+  await page.getByPlaceholder(/依頼を書く/).fill("このメモを読んで");
+  await page.getByPlaceholder(/依頼を書く/).press("Enter");
+  await expect(page.getByText("受け取りました。")).toBeVisible();
+  await expect(page.locator(".msg.user .attachment", { hasText: "memo.txt" })).toBeVisible();
+  expect(JSON.stringify(await requests())).toContain("memo.txt");
+});
