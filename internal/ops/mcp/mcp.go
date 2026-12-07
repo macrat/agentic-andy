@@ -260,11 +260,12 @@ func ListTools(ctx context.Context, c *engine.Call, server string) ([]ToolInfo, 
 
 func resourceKey(server string) string { return "mcp:" + server }
 
-// dropIfBroken は、接続が切れていたら閉じて、次の呼び出しで開き直させる。err に閉じるときのエラーをつないで返す。
+// dropIfBroken は、接続が切れていたら閉じて、次の呼び出しで開き直させる。閉じたときにわかったこと
+// (stdio のサーバーが終わったときの状態など。切れた原因の手がかりになる)を err につないで返す。
 func dropIfBroken(c *engine.Call, server string, err error) error {
 	if errors.Is(err, mcp.ErrConnectionClosed) || errors.Is(err, mcp.ErrSessionMissing) {
-		if cerr := c.Env.DropResource(resourceKey(server)); cerr != nil {
-			return errors.Join(err, fmt.Errorf("切れた接続を閉じられません: %w", cerr))
+		if cerr := c.Env.DropResource(resourceKey(server)); cerr != nil && !errors.Is(cerr, mcp.ErrConnectionClosed) {
+			return errors.Join(err, fmt.Errorf("MCP サーバー %s を閉じたとき: %w", server, cerr))
 		}
 	}
 	return err

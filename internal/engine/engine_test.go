@@ -175,13 +175,17 @@ func TestRebaseOntoFixedVersion(t *testing.T) {
 	m, j := newMachine(t, prev, catalog())
 	m.Run(context.Background())
 	gone := parse(t, `{"steps": [{"id": "y", "set": {"log": "[]"}}], "output": "$log"}`)
-	st := j.Restore(t)
-	if err := st.Rebase(prev, gone); err != nil {
-		t.Fatal(err)
+	if err := j.Restore(t).Rebase(prev, gone); err == nil || !strings.Contains(err.Error(), "どこから続けるか") {
+		t.Fatalf("再開を断らない: %v", err)
 	}
-	m2 := &engine.Machine{Scenario: gone, Ops: catalog(), State: st, Journal: j, Env: m.Env}
-	if out := m2.Run(context.Background()); out.Status != engine.Failed || !strings.Contains(out.Error, "止まった位置") {
-		t.Fatalf("%+v", out)
+	// まだ実行していないステップを、終えたステップより前に移したら、飛ばさないよう再開を断る。
+	moved := parse(t, `{"steps": [
+		{"id": "z", "set": {"log": "$log + [\"z\"]"}},
+		{"id": "a", "set": {"log": "[\"a\"]"}},
+		{"id": "l", "for": "x", "in": "[1, 2]", "do": [{"id": "p", "set": {"log": "$log"}}]}
+	], "output": "$log"}`)
+	if err := j.Restore(t).Rebase(prev, moved); err == nil || !strings.Contains(err.Error(), "飛ばします") {
+		t.Fatalf("飛ばすステップがあるのに再開を断らない: %v", err)
 	}
 }
 
@@ -272,7 +276,12 @@ func TestRebaseKeepsTheUncertainSend(t *testing.T) {
 			}
 			fixed := parse(t, c.fixed)
 			st := j.Restore(t)
-			if err := st.Rebase(prev, fixed); err != nil {
+			if err := st.Rebase(prev, fixed); !c.ok {
+				if err == nil || !strings.Contains(err.Error(), "二重に送らない") {
+					t.Fatalf("再開を断らない: %v", err)
+				}
+				return
+			} else if err != nil {
 				t.Fatal(err)
 			}
 			m2 := &engine.Machine{Scenario: fixed, Ops: catalog(), State: st, Journal: j, Env: m.Env}
@@ -368,6 +377,22 @@ func TestRunFailsWhenTheRecordCannotBeSaved(t *testing.T) {
 	m2 := &engine.Machine{Scenario: s, Ops: catalog(send), State: j.Restore(t), Journal: j, Env: m.Env}
 	if out := m2.Run(context.Background()); out.Status != engine.Succeeded || calls != 1 {
 		t.Fatalf("再開で二重に送りました: calls=%d %+v", calls, out)
+	}
+}
+
+// 待つことを記録できなければ失敗にし、再開したときは待ち直す(待たずに次のステップへ進まない)。
+func TestWaitIsKeptWhenItCannotBeRecorded(t *testing.T) {
+	s := parse(t, `{"steps": [
+		{"id": "w", "op": "time.sleep", "args": {"seconds": 3600}},
+		{"id": "b", "set": {"n": "1"}}
+	]}`)
+	m, j := newMachine(t, s, catalog())
+	m.Journal = brokenLog{j}
+	if out := m.Run(context.Background()); out.Status != engine.Failed || out.Step != "w" {
+		t.Fatalf("%+v", out)
+	}
+	if pos := j.Restore(t).Position(); pos != "w" {
+		t.Fatalf("待たずに %q から続けます", pos)
 	}
 }
 

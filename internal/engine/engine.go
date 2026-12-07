@@ -65,85 +65,104 @@ func (st *State) Position() string {
 	return fr.Cursors[len(fr.Cursors)-1].Next
 }
 
-// Rebase は止まった位置を、直したシナリオ next の同じ所に移す。止まったステップが消えたり置き換わったりしていても、
-// その列で最後に終えたステップのすぐ後から続ける。列ごと消えた所は、終えたものとして抜ける。
-// 終えたステップがどれも残っていない列と、関数ごと消えた所は、移さない(Run が再開を断る)。
-// 送信の途中で止まったステップは、同じ列に残っていればそのステップに置いたままにし(Run が送信済みとみなして先へ進む)、
-// 残っていなければ移さない(置き換えたステップでもう一度送らないよう、Run が再開を断る)。
-// 終えたステップ(送信の途中のものを含む)が、続ける位置より後ろに来るなら、二重に実行しないようエラーにする。
+// Rebase は止まった位置を、直したシナリオ next の同じ所に移す。移せなければエラーを返し、状態を変えない。
+//
+// ステップの列ごとに、直した列で最後に終えたステップのすぐ後から続ける(止まったステップが消えたり置き換わったりしていてもよい)。
+// 列ごと消えた所は、終えたものとして抜ける。送信の途中で止まったステップは、同じ列に残っていればそのステップに置いたままにする
+// (Run が送信済みとみなして先へ進む)。次のときは、二重に実行するか、実行するはずのステップを飛ばすので断る。
+//   - 終えたステップがどれも残っていない(どこから続けるかわからない)。
+//   - 送信の途中で止まったステップが、同じ列にない。
+//   - 終えたステップ(送信の途中のものを含む)が、続きの位置より後ろにある。
+//   - まだ実行していなかったステップが、続きの位置より前にある。
+//   - 止まった位置の関数や繰り返しが消えた。
 func (st *State) Rebase(prev, next *scenario.Scenario) error {
 	before, after := prev.Blocks(), next.Blocks()
-	for _, fr := range st.Frames {
+	loops := map[string]bool{}
+	next.Walk(func(s *scenario.Step, _ scenario.Block) {
+		loops[s.ID] = s.Kind() == scenario.KindFor || s.Kind() == scenario.KindWhile
+	})
+	frames := make([]*Frame, len(st.Frames))
+	for i, fr := range st.Frames {
 		if fr.Func != "" && next.Functions[fr.Func] == nil {
-			continue
+			return fmt.Errorf("止まった位置の関数 %s が、直したシナリオにありません", fr.Func)
 		}
-		done := map[string]bool{}
-		if st.Pending != "" {
-			done[st.Pending] = true
-		}
+		done, waiting := map[string]bool{}, map[string]bool{}
 		for _, c := range fr.Cursors {
 			steps := before[c.Block].Steps
-			end := len(steps)
-			if c.Next != "" {
-				end = max(indexOf(steps, c.Next), 0)
-			}
+			end := position(steps, c.Next)
 			for _, s := range steps[:end] {
 				done[s.ID] = true
 			}
+			for _, s := range steps[end:] {
+				waiting[s.ID] = true
+			}
 		}
-		for i, c := range fr.Cursors {
+		if st.Pending != "" {
+			done[st.Pending], waiting[st.Pending] = true, false
+		}
+		n := &Frame{Func: fr.Func, Vars: fr.Vars, As: fr.As}
+		for _, c := range fr.Cursors {
 			b, ok := after[c.Block]
 			if !ok {
-				fr.Cursors = fr.Cursors[:i]
-				break
+				break // 列ごと消えたので、終えたものとして抜ける
 			}
-			if c.Next != "" && c.Next == st.Pending {
-				continue
+			nc := *c
+			if c.Next == "" || c.Next != st.Pending {
+				var err error
+				if nc.Next, err = resumeAt(before[c.Block].Steps, b.Steps, c.Next); err != nil {
+					return err
+				}
+			} else if indexOf(b.Steps, c.Next) < 0 {
+				return fmt.Errorf("送信の途中で止まったステップ %s が、直したシナリオの同じ場所にありません。二重に送らないよう再開しません(送ったかを確かめ、id を変えずに直してください)", c.Next)
 			}
-			c.Next = resumeAt(before[c.Block].Steps, b.Steps, c.Next, done)
-		}
-		for _, c := range fr.Cursors {
-			steps := after[c.Block].Steps
-			from := indexOf(steps, c.Next)
-			if c.Next == "" || from < 0 {
-				continue
-			}
-			if c.Next == st.Pending {
-				from++
-			}
-			for _, s := range steps[from:] {
-				if done[s.ID] {
-					return fmt.Errorf("直したシナリオでは、終えたステップ %s が続きの位置(%s)より後ろにあるので、再開すると二重に実行します。ステップの順番を変えずに直してください", s.ID, c.Next)
+			at := position(b.Steps, nc.Next)
+			for _, s := range b.Steps[:at] {
+				if waiting[s.ID] {
+					return fmt.Errorf("直したシナリオでは、まだ実行していないステップ %s が続きの位置より前にあるので、再開すると飛ばします。ステップの順番を変えずに直してください", s.ID)
 				}
 			}
+			if nc.Next == st.Pending && nc.Next != "" {
+				at++
+			}
+			for _, s := range b.Steps[at:] {
+				if done[s.ID] {
+					return fmt.Errorf("直したシナリオでは、終えたステップ %s が続きの位置より後ろにあるので、再開すると二重に実行します。ステップの順番を変えずに直してください", s.ID)
+				}
+			}
+			if c.Loop != nil && !loops[c.Loop.Step] {
+				return fmt.Errorf("止まった位置の繰り返し %s が、直したシナリオにありません", c.Loop.Step)
+			}
+			n.Cursors = append(n.Cursors, &nc)
 		}
+		frames[i] = n
 	}
+	st.Frames = frames
 	return nil
 }
 
-// resumeAt は、列 prev で next の前まで終えたとき、直した列 steps で次に実行するステップの id。done は終えたステップ。
-func resumeAt(prev, steps []*scenario.Step, next string, done map[string]bool) string {
-	end := len(prev)
-	if next != "" {
-		if end = indexOf(prev, next); end < 0 {
-			return next
-		}
+// position は、列 steps で id のステップの位置。id が空なら列の終わり。
+func position(steps []*scenario.Step, id string) int {
+	if id == "" {
+		return len(steps)
 	}
-	for i := end - 1; i >= 0; i-- {
-		if j := indexOf(steps, prev[i].ID); j >= 0 {
-			for _, s := range steps[j+1:] {
-				if !done[s.ID] {
-					return s.ID
-				}
-			}
-			return ""
-		}
+	return max(indexOf(steps, id), 0)
+}
+
+// resumeAt は、列 prev で next の前まで終えたとき、直した列 steps で次に実行するステップの id。
+// 直した列で、終えたステップのうちいちばん後ろにあるもののすぐ後から続ける。
+func resumeAt(prev, steps []*scenario.Step, next string) (string, error) {
+	end := position(prev, next)
+	last := -1
+	for _, s := range prev[:end] {
+		last = max(last, indexOf(steps, s.ID))
+	}
+	if last >= 0 {
+		return firstID(steps[last+1:]), nil
 	}
 	if end > 0 {
-		// 終えたステップがどれも残っていなければ、どこまで終えたかがわからない。そのまま返して再開を断る。
-		return next
+		return "", errors.New("直したシナリオに、止まった位置の前で終えたステップがどれも残っていないので、どこから続けるかわかりません。終えたステップの id を変えずに直してください")
 	}
-	return firstID(steps)
+	return firstID(steps), nil
 }
 
 func indexOf(steps []*scenario.Step, id string) int {
@@ -428,6 +447,12 @@ func (m *Machine) caller() *Machine {
 	return m.parent.machine
 }
 
+func (m *Machine) hasLogErr() bool {
+	m.logMu.Lock()
+	defer m.logMu.Unlock()
+	return m.logErr != nil
+}
+
 func (m *Machine) takeLogErr() *StepError {
 	m.logMu.Lock()
 	defer m.logMu.Unlock()
@@ -564,9 +589,12 @@ func (m *Machine) step(ctx context.Context) (bool, any, error) {
 		v, err := m.op(ctx, fr, s)
 		var wait *ErrWait
 		if errors.As(err, &wait) {
-			// 待ち終わったら次のステップから続ける。
-			cur.Next = next
 			m.log(Event{Step: s.ID, Kind: EventWait, Message: "再開の予定: " + wait.Until.Format(time.RFC3339)})
+			// 待ち終わったら次のステップから続ける。待つことを記録できなければ(Run が失敗にする)、
+			// 再開したときに待ち直すよう、このステップに留まる。
+			if !m.hasLogErr() {
+				cur.Next = next
+			}
 			return false, nil, err
 		}
 		if err != nil {
