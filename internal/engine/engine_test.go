@@ -484,8 +484,8 @@ func TestToolScenarioSendMarksTheCallerPending(t *testing.T) {
 	}
 
 	// ツールのシナリオの送る操作を終えてから止まったとき、その操作が送ったなら(Sent を呼ばない store.set のように、
-	// 成功したことで送ったと分かるものも)、二重に送らないよう送信の途中のままにする。途中で止められたときも、
-	// 送ったかわからないので同じ。送る前に失敗したなら、何も送っていないので再開でやり直す。
+	// 成功したことで送ったと分かるものも)、二重に送らないよう送信の途中のままにする。送る前に失敗したか
+	// 止められたなら(Sent を呼んでいない)、何も送っていないので再開でやり直す。
 	for _, c := range []struct {
 		name    string
 		run     func(ctx context.Context, stop func()) error
@@ -494,7 +494,7 @@ func TestToolScenarioSendMarksTheCallerPending(t *testing.T) {
 		{"成功した", func(context.Context, func()) error { return nil }, "ask"},
 		{"送ってから失敗した", func(context.Context, func()) error { return errSentThenFailed }, "ask"},
 		{"送る前に失敗した", func(context.Context, func()) error { return errors.New("要素が見つかりません") }, ""},
-		{"途中で止められた", func(ctx context.Context, stop func()) error { stop(); return ctx.Err() }, "ask"},
+		{"送る前に止められた", func(ctx context.Context, stop func()) error { stop(); return ctx.Err() }, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx, stop := context.WithCancel(context.Background())

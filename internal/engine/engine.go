@@ -721,8 +721,8 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 	v, err := op.Run(ctx, x, args)
 	m.State.Pending = ""
 	if op.Sends && m.parent != nil {
-		// 成功したか、送ってから失敗したか、途中で止められた(送ったかわからない)なら、呼んだステップも送ったものとする。
-		if err == nil || x.sent || ctx.Err() != nil {
+		// 成功したか、送り始めてから失敗したなら、呼んだステップも送ったものとする(Op.Sends の決まり)。
+		if err == nil || x.sent {
 			m.parent.markSent()
 		}
 		if serr := m.parent.sending(false); serr != nil {
