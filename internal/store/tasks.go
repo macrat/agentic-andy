@@ -112,9 +112,18 @@ func (d *DB) AddVersion(v *Version) error {
 	})
 }
 
-// Activate は承認待ちのバージョンを有効にする。
+// Activate は承認待ちのバージョンを有効にする。もう承認待ちでなければ(新しいバージョンに置き換わったなど) ErrNotFound。
 func (d *DB) Activate(taskID string, version int) error {
-	return d.tx(func(tx *sql.Tx) error { return activate(tx, taskID, version) })
+	return d.tx(func(tx *sql.Tx) error {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM task_versions WHERE task_id = ? AND version = ? AND status = ?`, taskID, version, VersionPending).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		return activate(tx, taskID, version)
+	})
 }
 
 // Reject は承認待ちのバージョンを取り下げる。承認待ちのそのバージョンがなければ ErrNotFound。

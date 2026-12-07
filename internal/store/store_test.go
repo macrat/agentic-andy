@@ -37,6 +37,9 @@ func TestVersions(t *testing.T) {
 	if v1, _ := d.Version("t1", 1); v1.Status != VersionRejected {
 		t.Fatalf("前の承認待ちが残っている: %s", v1.Status)
 	}
+	if err := d.Activate("t1", 1); err != ErrNotFound {
+		t.Fatalf("取り下げたバージョンを有効にできる: %v", err)
+	}
 	if err := d.Activate("t1", 2); err != nil {
 		t.Fatal(err)
 	}

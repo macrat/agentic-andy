@@ -218,6 +218,16 @@ var typeText = &engine.Op{
 					return fmt.Errorf("%s は入力欄ではありません", sel)
 				}
 			}
+			if strings.ContainsAny(value, "\r\n") {
+				// 1 行の入力欄では改行が Enter になり、フォームを送ってしまう(送ったことを記録しないまま)。
+				multiline, err := chromedp.Evaluate[bool](fmt.Sprintf(`(e => e.tagName === "TEXTAREA" || e.isContentEditable)(%s)`, sel.one()))(ctx, t)
+				if err != nil {
+					return err
+				}
+				if !multiline {
+					return fmt.Errorf("%s は 1 行の入力欄なので、改行を含む文字は入れられません(送るときは browser.press で Enter を押してください)", sel)
+				}
+			}
 			_, err := chromedp.KeyEvent(value)(ctx, t)
 			return err
 		}))
@@ -513,6 +523,7 @@ var download = &engine.Op{
 			return TString
 		},
 	},
+	Sends: true, // クリックでフォームを送ることもあるので、再開で二度クリックしない
 	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
 		sel, err := selector(args)
 		if err != nil {
@@ -528,7 +539,16 @@ var download = &engine.Op{
 		defer stop()
 		begins := chromedp.BrowserEvents(dctx, browser.DownloadWillBegin)
 		progress := chromedp.BrowserEvents(dctx, browser.DownloadProgress)
-		if err := s.run(ctx, chromedp.Click(sel.one())); err != nil {
+		origin, err := s.origin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		sent := chromedp.Func(func(context.Context, *chromedp.Target) error {
+			c.Sent(origin, "ダウンロードのために "+sel.String()+" をクリックしました")
+			return nil
+		})
+		find, click := clickOn(sel)
+		if err := s.run(ctx, find, sent, click); err != nil {
 			return nil, err
 		}
 		var begin browser.EventDownloadWillBegin

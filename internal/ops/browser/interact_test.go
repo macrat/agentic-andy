@@ -325,3 +325,18 @@ func TestAuxClickAndBeforeUnload(t *testing.T) {
 		t.Fatalf("右クリックか中ボタンのクリックでフォームを %d 回送りました", n)
 	}
 }
+
+// 改行を含む文字は textarea には入れられ、1 行の入力欄では(Enter でフォームを送らないよう)断る。
+func TestTypeNewline(t *testing.T) {
+	needBrowser(t)
+	srv := uiSite(t)
+	s := testutil.Parse(t, fmt.Sprintf(`{"steps": [
+		{"id": "open", "op": "browser.open", "args": {"url": "%s/"}},
+		{"id": "memo", "op": "browser.type", "args": {"selector": "#memo", "text": "1 行目\n2 行目"}},
+		{"id": "name", "op": "browser.type", "args": {"selector": "#name", "text": "a\nb"}}
+	]}`, srv.URL))
+	out, _ := testutil.Run(t, s, catalog(), testutil.NewServices())
+	if out.Status != engine.Failed || out.Step != "name" || !strings.Contains(out.Error, "1 行の入力欄") {
+		t.Fatalf("%+v", out)
+	}
+}

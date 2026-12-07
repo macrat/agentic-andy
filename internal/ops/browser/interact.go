@@ -469,7 +469,8 @@ var wait = &engine.Op{
 		if err != nil {
 			return nil, err
 		}
-		js := fmt.Sprintf(`%s.some(e => e.checkVisibility())`, sel.all())
+		// xpath= で文字のノードを指したときは、それを含む要素の見え方で決める。
+		js := fmt.Sprintf(`%s.some(n => { const e = n.nodeType === 1 ? n : n.parentElement; return !!e && (!e.checkVisibility || e.checkVisibility()); })`, sel.all())
 		deadline := time.Now().Add(limit)
 		for {
 			if err := s.explain(nil); err != nil {
@@ -477,7 +478,9 @@ var wait = &engine.Op{
 			}
 			// ページの移動中は調べられないことがあるので、ページの中で起きたエラーでなければ、まだとみなして待ち続ける。
 			tctx, cancel := s.opContext(ctx)
+			tctx, cancelWait := context.WithDeadline(tctx, deadline.Add(time.Second)) // 1 回の確かめで、待つ時間を大きく越えない
 			shown, err := chromedp.Run(tctx, chromedp.Evaluate[bool](js))
+			cancelWait()
 			cancel()
 			if err == nil && shown != hidden {
 				return nil, nil

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -181,6 +182,9 @@ func (s *session) init() error {
 			// Listen の中ではコマンドを送れないので、別の goroutine で答える。
 			go func() {
 				_, err := chromedp.Call(s.ctx, page.HandleJavaScriptDialog, page.HandleJavaScriptDialogParams{Accept: ans.accept, PromptText: ans.text})
+				if err != nil && strings.Contains(err.Error(), "No dialog is showing") {
+					return // 答える前に、ページの移動などでダイアログが閉じた
+				}
 				s.fail("ページのダイアログに答えられません", err)
 			}()
 		}
@@ -318,7 +322,7 @@ func (s *session) runSettled(ctx context.Context, find, send chromedp.Action[chr
 	defer cancel()
 	var mu sync.Mutex
 	loading := map[string]bool{}
-	started, requested := false, false
+	started, requested, loaded := false, false, false
 	changed := make(chan struct{}, 1)
 	if err := chromedp.Listen(lctx, func(ev any) {
 		mu.Lock()
@@ -330,9 +334,13 @@ func (s *session) runSettled(ctx context.Context, find, send chromedp.Action[chr
 			}
 			started, requested = true, true
 		case *page.EventFrameStartedLoading:
-			started, requested, loading[string(ev.FrameID)] = true, false, true
+			started, requested, loaded, loading[string(ev.FrameID)] = true, false, true, true
 		case *page.EventFrameStoppedLoading:
 			delete(loading, string(ev.FrameID))
+		case *page.EventFrameDetached: // 読み込みの途中で外された iframe は、読み込みを終えない
+			delete(loading, string(ev.FrameID))
+		case *page.EventNavigatedWithinDocument: // ページの中の移動(#...)は読み込まない
+			requested = false
 		default:
 			return
 		}
@@ -354,15 +362,16 @@ func (s *session) runSettled(ctx context.Context, find, send chromedp.Action[chr
 	if err := s.do(ctx, steps...); err != nil {
 		return s.explain(err)
 	}
-	settled := func() (bool, bool) {
+	settled := func() (start, done, nothingLoaded bool) {
 		mu.Lock()
 		defer mu.Unlock()
-		return started, started && !requested && len(loading) == 0
+		return started, started && !requested && len(loading) == 0, !loaded
 	}
 	grace := time.After(navigationGrace)
+	var noLoad <-chan time.Time
 	timeout := time.After(opTimeout)
 	for {
-		start, done := settled()
+		start, done, _ := settled()
 		if done {
 			return s.explain(nil)
 		}
@@ -372,8 +381,15 @@ func (s *session) runSettled(ctx context.Context, find, send chromedp.Action[chr
 			if !start {
 				return s.explain(nil)
 			}
+			// 移動を頼んでも読み込みが始まらないもの(mailto: など、ブラウザの外で開くもの)は、少し待って終える。
+			noLoad = time.After(2 * time.Second)
+		case <-noLoad:
+			if _, _, nothing := settled(); nothing {
+				return s.explain(nil)
+			}
 		case <-timeout:
-			return s.explain(context.DeadlineExceeded)
+			// 働きかけはページに届いているので、要素が見つからないのではなく、読み込みが終わらない。
+			return fmt.Errorf("働きかけたあと、ページの読み込みが %s たっても終わりませんでした", opTimeout)
 		case <-ctx.Done():
 			return ctx.Err()
 		}

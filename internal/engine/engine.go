@@ -75,7 +75,7 @@ func (st *State) Position() string {
 //   - 終えたステップがどれも残っていない(どこから続けるかわからない)。
 //   - 送信の途中で止まったステップが、同じ列にない。
 //   - 終えたステップ(送信の途中のものと、終えた分岐や繰り返しの中のものを含む)を、続きから実行するところ
-//     (続きの位置より後ろ、その入れ子、これから呼ぶ関数、続いている繰り返し)に移した。
+//     (止まった回の続きの位置より後ろ、その入れ子、これから呼ぶ関数)に移した。
 //   - まだ実行していなかったステップを、続きから実行するところの外に移した。
 //   - 止まった位置の関数や繰り返しが消えた。
 func (st *State) Rebase(prev, next *scenario.Scenario) error {
@@ -159,7 +159,7 @@ func (st *State) Rebase(prev, next *scenario.Scenario) error {
 		}
 		switch {
 		case done[id] && !was[id] && will[id]:
-			return fmt.Errorf("直したシナリオでは、終えたステップ %s が続きから実行するところ(続きの位置より後ろ、これから呼ぶ関数、続いている繰り返しなど)にあるので、再開すると二重に実行します。ステップの順番を変えずに直してください", id)
+			return fmt.Errorf("直したシナリオでは、終えたステップ %s が続きから実行するところ(続きの位置より後ろ、これから呼ぶ関数など)にあるので、再開すると二重に実行します。ステップの順番を変えずに直してください", id)
 		case !done[id] && was[id] && !will[id]:
 			return fmt.Errorf("直したシナリオでは、まだ実行していないステップ %s が続きの位置より前(か、もう実行しないところ)にあるので、再開すると飛ばします。ステップの順番を変えずに直してください", id)
 		}
@@ -193,8 +193,9 @@ func resumeIndex(steps []*scenario.Step, c *Cursor, pending string) int {
 	return at
 }
 
-// ahead は、frames の位置から続けたときに実行しうるステップ。続きの位置から後ろのステップと、その中の列、
-// そこから呼ぶ関数、続いている繰り返しの中のすべて。送信の途中のステップ pending は送ったものとして除く。
+// ahead は、frames の位置から続けたときに、止まった回のうちに実行しうるステップ。続きの位置から後ろのステップと、
+// その中の列、そこから呼ぶ関数。繰り返しの次の回は数えない(止まった回で飛ばしたり二重に実行したりしないかを見るため)。
+// 送信の途中のステップ pending は送ったものとして除く。
 func ahead(sc *scenario.Scenario, frames []*Frame, pending string) map[string]bool {
 	blocks := sc.Blocks()
 	r, called := map[string]bool{}, map[string]bool{}
@@ -216,9 +217,6 @@ func ahead(sc *scenario.Scenario, frames []*Frame, pending string) map[string]bo
 			b, ok := blocks[c.Block]
 			if !ok {
 				continue
-			}
-			if c.Loop != nil { // 次の回で、列のはじめからまた実行する
-				add(b.Steps)
 			}
 			add(b.Steps[resumeIndex(b.Steps, c, pending):])
 		}
