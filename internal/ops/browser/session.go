@@ -261,8 +261,12 @@ func (s *session) guard(paused iter.Seq2[fetch.EventRequestPaused, error]) {
 				s.blockedFrames = map[cdp.FrameID]string{}
 			}
 			s.blockedFrames[ev.FrameID] = ev.Request.URL
-		} else if ok && s.noResend != "" && ev.Request.Method == "POST" && ev.Request.URL == s.noResend && s.isTop(ev.FrameID) {
-			ok, s.blocked = false, "フォームの送信をやり直すことになるので、ページの読み込みを止めました: "+ev.Request.URL
+		} else if ok && s.noResend != "" && ev.Request.URL == s.noResend && s.isTop(ev.FrameID) {
+			// 移る先のページの最初の読み込みだけを見る(そのページが自分で送るフォームは止めない)。
+			s.noResend = ""
+			if ev.Request.Method == "POST" {
+				ok, s.blocked = false, "フォームの送信をやり直すことになるので、ページの読み込みを止めました: "+ev.Request.URL
+			}
 		}
 		s.mu.Unlock()
 		// 答えられないのは、読み込みが取り消されたか、ブラウザとの接続が切れたとき。前者は誰も待たず、後者は次の操作がエラーになる。
@@ -319,7 +323,7 @@ func (s *session) withoutResend(ctx context.Context, offset int64, f func() erro
 	}
 	target := ""
 	if i := h.CurrentIndex + offset; i >= 0 && i < int64(len(h.Entries)) {
-		target = h.Entries[i].URL
+		target, _, _ = strings.Cut(h.Entries[i].URL, "#") // 読み込みの URL は # から後ろを持たない
 	}
 	s.mu.Lock()
 	s.noResend = target

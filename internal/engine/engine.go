@@ -547,10 +547,11 @@ func (m *Machine) blockSteps(ref string) []*scenario.Step {
 // log は記録を残す。残せなければ、実行をそのステップの失敗にする(Run が takeLogErr で見る)。
 // 送ったものの記録が欠けたまま続けないため。LLM のツールとして実行しているシナリオなら、
 // それを呼んだステップも失敗にする(ツールの失敗として LLM に返しただけでは、呼んだ側が続けてしまう)。
-func (m *Machine) log(e Event) {
+// 残せたかを返す。
+func (m *Machine) log(e Event) bool {
 	err := m.Journal.Log(e)
 	if err == nil {
-		return
+		return true
 	}
 	err = fmt.Errorf("実行の記録を保存できません: %w", err)
 	step := e.Step
@@ -564,6 +565,7 @@ func (m *Machine) log(e Event) {
 			step = m.parent.Step
 		}
 	}
+	return false
 }
 
 // caller は、このシナリオを LLM のツールとして実行している Machine。
@@ -839,8 +841,8 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 		sent := x.sent.Load()
 		if sent || x.wasShared() {
 			// 送ってから(問い合わせで外へ渡してから)失敗したものも、上限の回数に数える。
-			m.log(Event{Step: s.ID, Kind: EventOp, Message: s.Op})
-			if op.Sends || sent {
+			// 記録を残せなければ、保存してある送信の途中のまま再開で数える。
+			if m.log(Event{Step: s.ID, Kind: EventOp, Message: s.Op}) && (op.Sends || sent) {
 				m.counted(s.ID)
 			}
 		}
@@ -852,9 +854,15 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 		}
 		return nil, err
 	}
-	m.log(Event{Step: s.ID, Kind: EventOp, Message: s.Op, Data: summarize(v)})
+	logged := m.log(Event{Step: s.ID, Kind: EventOp, Message: s.Op, Data: summarize(v)})
 	if op.Sends || x.sent.Load() {
-		m.counted(s.ID)
+		if logged {
+			m.counted(s.ID)
+		} else if m.parent == nil {
+			// 上限の回数に数えられなかったので、送信の途中として残し、再開で数える(記録を残せないので、
+			// この実行はこのあと失敗にする。Run)。
+			m.State.Pending = s.ID
+		}
 	}
 	return v, nil
 }
@@ -862,12 +870,8 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 // counted は、送信の途中として保存してあるステップ id を、上限の回数に数えたことを保存する(次の保存までに止まって
 // 再開しても、二度数えないため)。保存できなければ再開で数え直すだけで、上限を超えて送ることはないので、
 // この操作の失敗にはしない(保存できないことは、次の保存がエラーにする)。
-// 記録を残せなかったとき(上限の回数に数えられていない)は、再開で数え直すよう、数えたことにしない。
 func (m *Machine) counted(id string) {
-	m.logMu.Lock()
-	failed := m.logErr != nil
-	m.logMu.Unlock()
-	if m.parent != nil || failed {
+	if m.parent != nil {
 		return // ツールのシナリオの状態は保存しない
 	}
 	m.State.Pending, m.State.Counted = id, true

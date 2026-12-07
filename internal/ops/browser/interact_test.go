@@ -390,7 +390,7 @@ func TestReloadDoesNotResendForms(t *testing.T) {
 			fmt.Fprint(w, `<h1>注文しました</h1>`)
 			return
 		}
-		fmt.Fprint(w, `<form method="post" action="/order"><button id="go">注文する</button></form>`)
+		fmt.Fprint(w, `<form method="post" action="/order#done"><button id="go">注文する</button></form>`)
 	}))
 	t.Cleanup(srv.Close)
 	s := testutil.Parse(t, fmt.Sprintf(`{"steps": [
