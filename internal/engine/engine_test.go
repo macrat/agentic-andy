@@ -1356,3 +1356,34 @@ func TestUncountedAreCountedEvenIfResumeStops(t *testing.T) {
 		}
 	}
 }
+
+// 送ってから待つステップは、待ちに入れば送信の途中ではなく、記録を残せずに留まっても再開で二度送らない。
+func TestSendThenWait(t *testing.T) {
+	for _, failLog := range []bool{false, true} {
+		calls := 0
+		op := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.sendwait"}, Sends: true,
+			Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+				calls++
+				c.Sent("https://example.com", "送信")
+				return nil, &engine.ErrWait{Until: time.Now()}
+			}}
+		s := parse(t, `{"steps": [{"id": "s", "op": "test.sendwait"}, {"id": "t", "set": {"n": "1"}}]}`)
+		m, j := newMachine(t, s, catalog(op))
+		want := engine.Waiting
+		if failLog {
+			m.Journal = &logFailsFor{Journal: j, step: "s"}
+			want = engine.Failed
+		}
+		if out := m.Run(context.Background()); out.Status != want {
+			t.Fatalf("%v: %+v", failLog, out)
+		}
+		st := j.Restore(t)
+		if !failLog && (st.Pending != "" || st.Position() != "t") {
+			t.Fatalf("待ちに入ったのに送信の途中のままです: %+v", st)
+		}
+		m2 := &engine.Machine{Scenario: s, Ops: catalog(op), State: st, Journal: j, Env: m.Env}
+		if out := m2.Run(context.Background()); out.Status != engine.Succeeded || calls != 1 {
+			t.Fatalf("%v: calls=%d %+v", failLog, calls, out)
+		}
+	}
+}

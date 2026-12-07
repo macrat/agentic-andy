@@ -763,6 +763,7 @@ func (m *Machine) step(ctx context.Context) (bool, any, error) {
 			// 再開したときに待ち直すよう、このステップに留まる。
 			if !m.hasLogErr() {
 				cur.Next = next
+				m.State.Pending, m.State.Counted = "", false // 送ってから待つステップも、終えたので送信の途中ではない
 			}
 			return false, nil, err
 		}
@@ -894,7 +895,7 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 			// 送ったなら送信の途中のまま残し、再開で送信済みとみなす(もう数えたので、再開では数えない)。
 			// 何も送らなかったなら、再開でこのステップをやり直す。
 			wait := errors.As(err, new(*ErrWait))
-			if sent && !wait { // 待つなら、送り終えて次へ進む
+			if sent { // 待つなら、次へ進めたときに外す(step)
 				m.State.Pending, m.State.Counted = s.ID, true
 			}
 			if serr := m.Journal.Save(m.State); serr != nil {
