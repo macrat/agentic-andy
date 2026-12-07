@@ -272,10 +272,10 @@ var text = &engine.Op{
 const textJS = `(e => e.tagName === "INPUT" || e.tagName === "TEXTAREA" ? e.value :
 	e.tagName === "SELECT" ? (e.selectedOptions[0]?.text ?? "") : e.innerText)`
 
-// evalAll はセレクタに当てはまるすべての要素について、式 expr(要素は e)の値を集める。
 // noWaitDoc は、当てはまるすべての要素を読む操作(evalAll)の説明。
 const noWaitDoc = "要素が現れるのを待たずに、今あるものを読む(なければ空の配列)。後から読み込まれる要素は、browser.wait で現れるのを待ってから読む。"
 
+// evalAll はセレクタに当てはまるすべての要素について、式 expr(要素は e)の値を集める。
 func evalAll(ctx context.Context, c *engine.Call, args map[string]any, expr string) (any, error) {
 	sel, err := selector(args)
 	if err != nil {

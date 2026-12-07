@@ -7,11 +7,13 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"os/signal"
 	"slices"
+	"sync"
 	"syscall"
 
 	"github.com/macrat/agentic-andy/internal/cli"
@@ -44,13 +46,14 @@ func main() {
 		gui.ShowError(errors.Join(err, closeApp()).Error())
 		os.Exit(1)
 	}
-	err = gui.Run(a, lg)
-	if cerr := closeApp(); cerr != nil {
-		gui.ShowError("データフォルダを正しく閉じられません: " + cerr.Error())
-		os.Exit(1)
+	// 画面の「終了」で閉じる。OS のログアウトなどで終わったときは、ここで閉じる(画面はもうないので標準エラー出力に出す)。
+	closeOnce := sync.OnceValue(closeApp)
+	err = gui.Run(a, closeOnce, lg)
+	if cerr := closeOnce(); cerr != nil {
+		err = errors.Join(err, fmt.Errorf("データフォルダを正しく閉じられません: %w", cerr))
 	}
 	if err != nil {
-		gui.ShowError(err.Error())
+		fmt.Fprintln(os.Stderr, "andy:", err)
 		os.Exit(1)
 	}
 }

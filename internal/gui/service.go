@@ -51,6 +51,8 @@ func (s *Service) State() (*State, error) {
 type SettingsView struct {
 	*app.Settings
 	Keys map[string]bool `json:"keys"`
+	// KeyErrors は、API キーが保存されているかを OS のキーチェーンで確かめられなかった接続と、そのエラー。
+	KeyErrors map[string]string `json:"keyErrors,omitempty"`
 	// Providers は接続先に選べるもの、LLMProviders はそのうち LLM のもの。
 	Providers    []string `json:"providers"`
 	LLMProviders []string `json:"llmProviders"`
@@ -63,9 +65,14 @@ func (s *Service) Settings() (*SettingsView, error) {
 	}
 	v := &SettingsView{Settings: st, Keys: map[string]bool{}, Providers: app.Providers, LLMProviders: llm.Providers}
 	for _, c := range st.Connections {
-		if v.Keys[c.Name], err = s.a.HasConnectionKey(c.Name); err != nil {
-			return nil, err
+		has, err := s.a.HasConnectionKey(c.Name)
+		if err != nil {
+			if v.KeyErrors == nil {
+				v.KeyErrors = map[string]string{}
+			}
+			v.KeyErrors[c.Name] = err.Error()
 		}
+		v.Keys[c.Name] = has
 	}
 	return v, nil
 }
@@ -86,7 +93,7 @@ func (s *Service) SaveSettings(st app.Settings, keys map[string]string) error {
 	for _, c := range st.Connections {
 		if key := keys[c.Name]; key != "" {
 			if err := s.a.SetConnectionKey(c.Name, key); err != nil {
-				return err
+				return errors.Join(saveErr, err)
 			}
 			changed = append(changed, c.Name)
 		} else if !slices.Contains(old.Connections, c) {

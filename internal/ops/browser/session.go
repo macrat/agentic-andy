@@ -262,12 +262,19 @@ func (s *session) takeBlocked() string {
 
 // run は操作の呼び出しの文脈で、時間の上限を付けてブラウザの操作をする。
 func (s *session) run(ctx context.Context, steps ...chromedp.Action[chromedp.Void]) error {
+	if err := s.takeTrouble(); err != nil {
+		return err
+	}
+	return s.explain(s.do(ctx, steps...))
+}
+
+// do は、時間の上限を付けてブラウザの操作をする。エラーの説明はしない(explain)。
+func (s *session) do(ctx context.Context, steps ...chromedp.Action[chromedp.Void]) error {
 	tctx, cancel := context.WithTimeout(s.ctx, opTimeout)
 	defer cancel()
 	stop := context.AfterFunc(ctx, cancel)
 	defer stop()
-	err := chromedp.Do(tctx, steps...)
-	return s.explain(err)
+	return chromedp.Do(tctx, steps...)
 }
 
 // answerDialogs は、ダイアログへの答えを決め、それまでに出たダイアログを忘れる。
@@ -321,8 +328,12 @@ func (s *session) runSettled(ctx context.Context, step chromedp.Action[chromedp.
 	}); err != nil {
 		return err
 	}
-	if err := s.run(ctx, step); err != nil {
+	if err := s.takeTrouble(); err != nil {
 		return err
+	}
+	// 操作が成功したら、そのあとで見つけたトラブルより先に done で送ったことを残す(再開で二重に送らない)。
+	if err := s.do(ctx, step); err != nil {
+		return s.explain(err)
 	}
 	done()
 	settled := func() (bool, bool) {
@@ -352,6 +363,10 @@ func (s *session) runSettled(ctx context.Context, step chromedp.Action[chromedp.
 }
 
 func runValue[T any](ctx context.Context, s *session, a chromedp.Action[T]) (T, error) {
+	if err := s.takeTrouble(); err != nil {
+		var zero T
+		return zero, err
+	}
 	tctx, cancel := context.WithTimeout(s.ctx, opTimeout)
 	defer cancel()
 	stop := context.AfterFunc(ctx, cancel)
@@ -373,12 +388,17 @@ func (s *session) fail(msg string, err error) {
 	s.mu.Unlock()
 }
 
-func (s *session) explain(err error) error {
+// takeTrouble は fail で残したエラーを返して忘れる。
+func (s *session) takeTrouble() error {
 	s.mu.Lock()
-	trouble := s.trouble
+	defer s.mu.Unlock()
+	err := s.trouble
 	s.trouble = nil
-	s.mu.Unlock()
-	if trouble != nil {
+	return err
+}
+
+func (s *session) explain(err error) error {
+	if trouble := s.takeTrouble(); trouble != nil {
 		return trouble
 	}
 	if b := s.takeBlocked(); b != "" {

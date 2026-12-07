@@ -51,7 +51,7 @@ export type SecretRequest = SecretRef & { id: string; reason: string; done: bool
 export type Connection = { name: string; provider: string; baseUrl?: string };
 export type Settings = {
   connections: Connection[]; coordinator: string; investigator: string; artifactDays: number;
-  runDays: number; keys: Record<string, boolean>;
+  runDays: number; keys: Record<string, boolean>; keyErrors?: Record<string, string>;
   // providers は接続先に選べるもの、llmProviders はそのうち LLM のもの(コーディネーターなどに選べる)。
   providers: string[]; llmProviders: string[];
 };

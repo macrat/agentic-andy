@@ -694,8 +694,13 @@ func TestOperationChatOperations(t *testing.T) {
 	}
 	o.say(t, "会員サイトの確認はもう要らないので消して", load("18", "delete_task"),
 		call("19", "delete_task", map[string]any{"id": task}), fakeai.Reply{Text: "承認をお願いします。"})
-	if err := o.a.Decide(o.cardRef(t, store.CardApproval), DecisionApprove, nil); err != nil {
+	deleteCard := o.cardRef(t, store.CardApproval)
+	if err := o.a.Decide(deleteCard, DecisionApprove, nil); err != nil {
 		t.Fatal(err)
+	}
+	// タスクが消えても、チャットに残る削除の承認カードは読める。
+	if v, err := o.a.ApprovalView(deleteCard); err != nil || v.Status != store.ApprovalApproved || v.Task != nil {
+		t.Fatalf("消したタスクの承認カード: %+v %v", v, err)
 	}
 	rows, _ := o.a.TaskRows()
 	if len(rows) != 1 || rows[0].ID != res2.Task.ID || rows[0].Enabled {

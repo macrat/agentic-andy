@@ -84,7 +84,11 @@ func (a *App) ApprovalView(id string) (*ApprovalView, error) {
 	}
 	v := &ApprovalView{Approval: ap}
 	if ap.TaskID != "" {
-		if v.Task, err = a.db.Task(ap.TaskID); err != nil {
+		v.Task, err = a.db.Task(ap.TaskID)
+		if errors.Is(err, store.ErrNotFound) {
+			return v, nil // タスクは消えた(削除の承認のあとなど)。承認そのものは見せる
+		}
+		if err != nil {
 			return nil, err
 		}
 		if ap.Version > 0 {

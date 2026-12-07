@@ -24,8 +24,9 @@ import (
 //go:embed icon.png
 var icon []byte
 
-// Run は画面を出し、「終了」を選ぶまで戻らない。
-func Run(a *app.App, lg *slog.Logger) error {
+// Run は画面を出し、「終了」を選ぶまで戻らない。「終了」では、ウィンドウを閉じる前に closeApp でデータフォルダを閉じ、
+// 閉じられなければダイアログで知らせてから終わる。
+func Run(a *app.App, closeApp func() error, lg *slog.Logger) error {
 	assets, err := fs.Sub(frontend.Dist, "dist")
 	if err != nil {
 		return err
@@ -79,7 +80,18 @@ func Run(a *app.App, lg *slog.Logger) error {
 			go wa.Dialog.Error().SetTitle("Agentic Andy").SetMessage("一時停止を切り替えられません: " + err.Error()).Show()
 		}
 	}
-	appMenu, menuPause := applicationMenu(setPaused, wa.Quit)
+	quit := func() {
+		err := closeApp()
+		if err == nil {
+			wa.Quit()
+			return
+		}
+		lg.Error("データフォルダを正しく閉じられません", "err", err)
+		d := wa.Dialog.Error().SetTitle("Agentic Andy").SetMessage("データフォルダを正しく閉じられません: " + err.Error())
+		d.SetDefaultButton(d.AddButton("終了").OnClick(wa.Quit))
+		d.Show()
+	}
+	appMenu, menuPause := applicationMenu(setPaused, quit)
 	wa.Menu.Set(appMenu)
 
 	trayMenu := wa.NewMenu()
@@ -87,7 +99,7 @@ func Run(a *app.App, lg *slog.Logger) error {
 	trayPause := trayMenu.AddCheckbox("一時停止", paused(a))
 	trayPause.OnClick(func(*application.Context) { setPaused(trayPause.Checked()) })
 	trayMenu.AddSeparator()
-	trayMenu.Add("終了").OnClick(func(*application.Context) { wa.Quit() })
+	trayMenu.Add("終了").OnClick(func(*application.Context) { quit() })
 	st := wa.SystemTray.New()
 	st.SetIcon(icon)
 	if runtime.GOOS == "darwin" {
@@ -110,6 +122,8 @@ func Run(a *app.App, lg *slog.Logger) error {
 		case app.TopicAlerts:
 			if text, ok := data.(string); ok {
 				go alerts.alert(text)
+			} else {
+				alerts.dismissed()
 			}
 		}
 		wa.Event.Emit("andy", map[string]any{"topic": topic, "data": data})

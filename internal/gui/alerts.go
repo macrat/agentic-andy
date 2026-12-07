@@ -19,8 +19,9 @@ type alerter struct {
 	lg   *slog.Logger
 
 	mu      sync.Mutex
-	started bool // アプリが起動したか(起動する前の知らせは、起動したときに ready でまとめて出す)
-	usable  bool // OS の通知を使えるか
+	started bool            // アプリが起動したか(起動する前の知らせは、起動したときに ready でまとめて出す)
+	shown   map[string]bool // 出した知らせ(利用者が閉じるまで、同じ知らせを二度出さない)
+	usable  bool            // OS の通知を使えるか
 }
 
 // ServiceStartup は OS の通知を使えるようにする。使えなくてもアプリは起動する。
@@ -52,9 +53,15 @@ func (n *alerter) ServiceShutdown() error {
 // alert は知らせを 1 つ出す。アプリが起動する前なら何もしない(起動したときに ready で出す)。
 func (n *alerter) alert(text string) {
 	n.mu.Lock()
-	started, usable := n.started, n.usable
+	started, usable, dup := n.started, n.usable, n.shown[text]
+	if started && !dup {
+		if n.shown == nil {
+			n.shown = map[string]bool{}
+		}
+		n.shown[text] = true
+	}
 	n.mu.Unlock()
-	if !started {
+	if !started || dup {
 		return
 	}
 	if usable {
@@ -65,6 +72,13 @@ func (n *alerter) alert(text string) {
 		n.lg.Warn("OS の通知を出せません", "err", err)
 	}
 	n.show()
+}
+
+// dismissed は、利用者が知らせを閉じたときに呼ぶ。閉じたあとに同じトラブルが起きたら、また出す。
+func (n *alerter) dismissed() {
+	n.mu.Lock()
+	n.shown = nil
+	n.mu.Unlock()
 }
 
 // ready は、アプリが起動したときに呼び、起動する前から残っている知らせ(alerts が返すもの)を出す。

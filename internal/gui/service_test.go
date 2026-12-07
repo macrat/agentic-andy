@@ -2,6 +2,7 @@ package gui
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -75,5 +76,41 @@ func TestService(t *testing.T) {
 	}
 	if v, _ := s.Settings(); len(v.Settings.Connections) != 2 {
 		t.Fatal("つながらない接続先が保存されない", v.Settings.Connections)
+	}
+}
+
+// lockedKeychain は、読めない OS のキーチェーン(鍵のかかった macOS のキーチェーンなど)。
+type lockedKeychain struct{ secret.Memory }
+
+func (*lockedKeychain) Get(string) (string, error) {
+	return "", errors.New("キーチェーンに鍵がかかっています")
+}
+func (*lockedKeychain) Delete(string) error {
+	return errors.New("キーチェーンに鍵がかかっています")
+}
+
+// キーチェーンを読めなくても設定の画面は開け、確かめられなかった接続にエラーを添える。
+// 消した接続の API キーを消せなければ、設定は保存したうえでそのことを返す。
+func TestSettingsWithLockedKeychain(t *testing.T) {
+	a, err := app.Open(app.Options{DataDir: t.TempDir(), Secrets: &lockedKeychain{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	s := &Service{a: a}
+	conns := []engine.Connection{{Name: "jev", Provider: "typesafe"}}
+	if err := s.SaveSettings(app.Settings{ArtifactDays: 1, RunDays: 1, Connections: conns}, nil); err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.Settings()
+	if err != nil || !strings.Contains(v.KeyErrors["jev"], "鍵がかかっています") || v.Keys["jev"] {
+		t.Fatalf("設定の画面: %+v %v", v, err)
+	}
+	err = s.SaveSettings(app.Settings{ArtifactDays: 2, RunDays: 1}, nil)
+	if err == nil || !strings.Contains(err.Error(), "設定は保存しましたが、消した接続 jev の API キーを消せません") {
+		t.Fatalf("消せない API キー: %v", err)
+	}
+	if st, _ := a.Settings(); st.ArtifactDays != 2 {
+		t.Fatalf("設定を保存していない: %+v", st)
 	}
 }

@@ -1,4 +1,5 @@
 // 設定と初回セットアップ。API キーと秘密情報の値は入力できるが、表示はしない。
+import { Fragment } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { api, errorText, useAction, useLive, type Connection, type Settings as S } from "./api";
 
@@ -60,8 +61,8 @@ function Connections({ s, keys, onChange, onKey }: { s: S; keys: Record<string, 
   const set = (i: number, c: Connection) => onChange({ ...s, connections: s.connections.map((x, j) => (j === i ? c : x)) });
   return (
     <div class="connections">
-      {s.connections.map((c, i) => (
-        <div class="connection" key={i}>
+      {s.connections.map((c, i) => (<Fragment key={i}>
+        <div class="connection">
           <input value={c.name} placeholder="名前" onInput={(e) => set(i, { ...c, name: (e.target as HTMLInputElement).value })} />
           <select value={c.provider} onChange={(e) => set(i, { ...c, provider: (e.target as HTMLSelectElement).value })}>
             {s.providers.map((p) => <option key={p} value={p}>{providerLabel[p] ?? p}</option>)}
@@ -72,7 +73,8 @@ function Connections({ s, keys, onChange, onKey }: { s: S; keys: Record<string, 
             onInput={(e) => onKey(c.name, (e.target as HTMLInputElement).value)} />
           <button title="削除" onClick={() => onChange({ ...s, connections: s.connections.filter((_, j) => j !== i) })}><i class="codicon codicon-trash" /></button>
         </div>
-      ))}
+        {s.keyErrors?.[c.name] && <div class="error-text">API キーを確かめられません: {s.keyErrors[c.name]}</div>}
+      </Fragment>))}
       <button class="link" onClick={() => onChange({ ...s, connections: [...s.connections, { name: "", provider: "openai" }] })}><i class="codicon codicon-add" /> 接続先を足す</button>
     </div>
   );
