@@ -21,10 +21,14 @@ export function App() {
   const chatVisible = area === "chat" || sideChat;
   useEffect(() => { if (chatVisible && chats?.length) setSeen(chats[chats.length - 1].id); }, [chatVisible, chats]);
   useEffect(() => { if (state?.setupNeeded) setInSetup(true); }, [state?.setupNeeded]);
-  const banner = !!alerts?.length && (
-    <div class="alerts notice error" role="alert">
+  // チャットに出せなかった知らせ。上端に重ねる。状態を読めないページでは、エラーと読み直すボタンを隠さないよう中身の前に置く。
+  const banner = (inline: boolean) => !!alerts?.length && (
+    <div class={`alerts notice error${inline ? " inline" : ""}`} role="alert">
       <i class="codicon codicon-error" />
-      <div class="alerts-body">{alerts.map((t) => <p key={t}>{t}</p>)}</div>
+      <div class="alerts-body">
+        {alerts.map((t) => <p key={t}>{t}</p>)}
+        {actError && <p>{actError}</p>}
+      </div>
       <button title="閉じる" onClick={() => act(() => api.dismissAlerts())}><i class="codicon codicon-close" /></button>
     </div>
   );
@@ -32,18 +36,18 @@ export function App() {
     // 状態を読めなければ、そのエラーとチャットに出せなかった知らせを出す(読み直せたら画面に進む)。
     return stateError ? (
       <div class="page">
-        {banner}
+        {banner(true)}
         <div class="error-text">{stateError}</div>
         <button onClick={reload}>読み直す</button>
       </div>
     ) : null;
   }
-  if (state.setupNeeded || inSetup) return <>{banner}<Setup saved={!state.setupNeeded} onDone={() => { setInSetup(false); reload(); }} /></>;
+  if (state.setupNeeded || inSetup) return <>{banner(false)}<Setup saved={!state.setupNeeded} onDone={() => { setInSetup(false); reload(); }} /></>;
   const unread = (chats ?? []).filter((m) => m.id > seen && m.role === "coordinator").length;
   const showTasks = area === "tasks" || area === "runs";
   return (
     <div class="app">
-      {banner}
+      {banner(false)}
       <nav class="activity">
         <button class={area === "chat" ? "active" : ""} title="チャット" onClick={() => navigate("/chat")}>
           <i class="codicon codicon-comment-discussion" />{unread > 0 && area !== "chat" && <span class="dot" />}

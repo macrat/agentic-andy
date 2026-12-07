@@ -27,30 +27,35 @@ import (
 var icon []byte
 
 // Run は画面を出し、「終了」を選ぶまで戻らない。「終了」では、ウィンドウを閉じる前に closeApp でデータフォルダを閉じ、
-// 閉じられなければダイアログで知らせてから終わる。closeShown は、閉じられなかったことを利用者がダイアログで見たか。
-func Run(a *app.App, closeApp func() error, lg *slog.Logger) (closeShown bool, err error) {
+// 閉じられなければダイアログで知らせてから終わる。OS から終了を求められたとき(ログアウトや macOS の Dock の「終了」)は、
+// 応える前に閉じ、閉じられなければ record に渡す(ダイアログを出す間がなく、macOS では Run から戻らずに終わるため)。
+// closeApp は何度呼んでもよく、閉じ終えるまで待って同じ結果を返すこと。
+// closeReported は、閉じられなかったことを利用者に見せたか record に渡したか。
+func Run(a *app.App, closeApp func() error, record func(error), lg *slog.Logger) (closeReported bool, err error) {
 	assets, err := fs.Sub(frontend.Dist, "dist")
 	if err != nil {
 		return false, err
 	}
 	svc := &Service{a: a}
 	// quitting は「終了」でデータフォルダを閉じ始めたか。閉じたあとは画面を出さず、二度閉じない。
-	var quitting atomic.Bool
-	var quit func()
+	// reported は、閉じられなかったことを利用者に見せたか record に渡したか。
+	var quitting, reported atomic.Bool
 	wa := application.New(application.Options{
 		Name:     "Agentic Andy",
 		Logger:   lg,
 		Services: []application.Service{application.NewService(svc)},
 		Assets:   application.AssetOptions{Handler: application.AssetFileServerFS(assets)},
 		Windows:  application.WindowsOptions{WebviewUserDataPath: webviewDataDir(lg)},
-		// 画面のウィンドウを閉じても止めない。OS から終了を求められたとき(macOS の Dock の「終了」など)も、
-		// メニューやトレイの「終了」と同じく、データフォルダを閉じてから終わる(閉じたら quit が終了させる)。
+		// 画面のウィンドウを閉じても止めない。終わる直前には(「終了」が閉じたあとでも、OS から求められたときでも)、
+		// データフォルダを閉じ終えるまで待つ。
 		ShouldQuit: func() bool {
-			if quitting.Load() {
-				return true
+			// closing は取らない(一時停止の切り替えが、ロックを持ったままメインスレッドでメニューを直すのを待ち合わせないため)。
+			quitting.Store(true)
+			if err := closeApp(); err != nil && reported.CompareAndSwap(false, true) {
+				lg.Error("データフォルダを正しく閉じられません", "err", err)
+				record(err)
 			}
-			go quit()
-			return false
+			return true
 		},
 	})
 	svc.files = dialogs{wa}
@@ -103,14 +108,12 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) (closeShown bool, e
 			go wa.Dialog.Error().SetTitle("Agentic Andy").SetMessage("一時停止を切り替えられません: " + err.Error()).Show()
 		}
 	}
-	var shown atomic.Bool
-	quit = func() {
+	quit := func() {
 		closing.Lock()
 		first := quitting.CompareAndSwap(false, true)
 		closing.Unlock()
 		if !first {
-			// もう閉じ始めたので、終わるだけ。閉じられなかったことをまだ見せていなければ、Run を呼んだ側が知らせる。
-			wa.Quit()
+			wa.Quit() // もう閉じ始めたので、終わるだけ(閉じ終えるまで ShouldQuit が待つ)
 			return
 		}
 		win.Hide() // 閉じている間とその後に、画面からデータフォルダを使わせない
@@ -121,7 +124,7 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) (closeShown bool, e
 		}
 		lg.Error("データフォルダを正しく閉じられません", "err", err)
 		d := wa.Dialog.Error().SetTitle("Agentic Andy").SetMessage("データフォルダを正しく閉じられません: " + err.Error())
-		end := d.AddButton("終了").OnClick(func() { shown.Store(true); wa.Quit() })
+		end := d.AddButton("終了").OnClick(func() { reported.Store(true); wa.Quit() })
 		d.SetDefaultButton(end).SetCancelButton(end) // どう閉じても終わる
 		d.Show()
 	}
@@ -167,7 +170,7 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) (closeShown bool, e
 	})
 	defer unsub()
 	err = wa.Run()
-	return shown.Load(), err
+	return reported.Load(), err
 }
 
 // applicationMenu はウィンドウのメニュー(macOS では画面上端のメニュー)。どの OS でも、そのOSのアプリでふつうの場所に「終了」を置く。

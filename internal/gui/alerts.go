@@ -33,7 +33,11 @@ func (n *alerter) ServiceStartup(ctx context.Context, opts application.ServiceOp
 		n.lg.Warn("OS の通知を使えません", "err", err)
 	}
 	// 通知を押したら、知らせの全文を見られるようウィンドウを出す。
-	n.ns.OnNotificationResponse(func(notifications.NotificationResult) { n.show() })
+	n.ns.OnNotificationResponse(func(r notifications.NotificationResult) {
+		if r.Error == nil && r.Response.ActionIdentifier == notifications.DefaultActionIdentifier {
+			n.show()
+		}
+	})
 	n.mu.Lock()
 	n.prepared = err == nil
 	n.mu.Unlock()

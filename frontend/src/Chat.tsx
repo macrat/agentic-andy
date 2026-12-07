@@ -71,17 +71,19 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
   const [live, setLive] = useState(true);
   // 決まった承認はもう変わらないので、読み直さない。
   const [ap, loadError, reload] = useLive(() => api.approval(id), live ? ["chat", "tasks"] : [], [id]);
-  // 決まったら、直しかけのシナリオも捨てる(新しいバージョンを古いものから直した内容で上書きしない)。
-  useEffect(() => { if (ap && ap.status !== "pending") { setLive(false); setDraft(undefined); } }, [ap?.status]);
+  useEffect(() => { if (ap) setLive(ap.status === "pending"); }, [ap?.status]);
   const [error, busy, act] = useAction();
   const [showFlow, setShowFlow] = useState(false);
-  const [draft, setDraft] = useState<Scenario>();
+  // 直しかけのシナリオは、承認待ちの間だけ使う(決まったら、新しいバージョンを古いものから直した内容で上書きしない)。
+  // 承認できずに承認待ちに戻ったら、直しかけのものをまた使う。
+  const [edited, setDraft] = useState<Scenario>();
+  const draft = ap?.status === "pending" ? edited : undefined;
   const [draftReport, setDraftReport] = useCheck(draft, ap?.version?.triggers);
   if (!ap) return <div class="card">{text}{loadError && <div class="error-text">{loadError}</div>}</div>;
   const pending = ap.status === "pending";
   // できなかったときは承認待ちに戻っていることがあるので、読み直して押し直せるようにする。
   const decide = (d: string) => act(() => api.decide(id, d, ap.kind === "oneshot" ? draft : undefined))
-    .then((ok) => { if (!ok) { setLive(true); reload(); } });
+    .then((ok) => { if (ok) setDraft(undefined); else reload(); });
   const original = ap.oneShot?.scenario ?? ap.version?.scenario;
   const scenario = draft ?? original;
   // 直しているときは、直したシナリオを確かめ終えるまで、データの流れを出さない(元のシナリオのものと取り違えない)。

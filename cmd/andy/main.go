@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -32,7 +33,7 @@ func main() {
 	fs := flag.NewFlagSet("andy", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	dataDir := fs.String("data", "", "")
-	if err := fs.Parse(os.Args[1:]); err != nil {
+	if err := fs.Parse(withoutActivation(os.Args[1:])); err != nil {
 		gui.ShowError("引数を読めません: " + err.Error())
 		os.Exit(2)
 	}
@@ -47,20 +48,25 @@ func main() {
 		os.Exit(1)
 	}
 	inst.AlertExitErrors()
-	// 画面の「終了」で閉じる(閉じられなければ画面がダイアログで知らせる)。OS のログアウトなどで終わったときは、ここで閉じる。
+	// 次に起動したときに知らせるよう、エラーを残す。
+	record := func(err error) {
+		if rerr := inst.RecordExitError(err); rerr != nil {
+			fmt.Fprintln(os.Stderr, "andy: 終了のときのエラーを残せません:", rerr)
+		}
+	}
+	// 画面が終わる前に閉じる(閉じられなければ、画面がダイアログで知らせるか record に渡す)。画面が閉じずに戻ったときは、ここで閉じる。
 	closeOnce := sync.OnceValue(inst.App.Close)
-	shown, err := gui.Run(inst.App, closeOnce, lg)
+	reported, err := gui.Run(inst.App, closeOnce, func(err error) {
+		record(fmt.Errorf("データフォルダを正しく閉じられません: %w", err))
+	}, lg)
 	cerr := closeOnce()
 	report := err
-	if cerr != nil && !shown { // 画面がダイアログで見せたものは、もう知らせなくてよい
+	if cerr != nil && !reported {
 		report = errors.Join(report, fmt.Errorf("データフォルダを正しく閉じられません: %w", cerr))
 	}
 	deliver := func(err error) {
 		if !gui.ShowError(err.Error()) {
-			// 画面がもうないので、次に起動したときに知らせる。
-			if rerr := inst.RecordExitError(err); rerr != nil {
-				fmt.Fprintln(os.Stderr, "andy: 終了のときのエラーを残せません:", rerr)
-			}
+			record(err) // 画面がもうないので、次に起動したときに知らせる
 		}
 	}
 	if report != nil {
@@ -78,6 +84,13 @@ func main() {
 }
 
 // isCLI は、引数に CLI のコマンドがあるか(-data の値は飛ばす)。
+// withoutActivation は、Windows が OS の通知を押されて起動するときに付ける引数(-Embedding)を除く。
+func withoutActivation(args []string) []string {
+	return slices.DeleteFunc(slices.Clone(args), func(a string) bool {
+		return strings.EqualFold(a, "-Embedding") || strings.EqualFold(a, "/Embedding")
+	})
+}
+
 func isCLI(args []string) bool {
 	for i := 0; i < len(args); i++ {
 		a := args[i]

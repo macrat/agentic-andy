@@ -20,3 +20,13 @@ func TestIsCLI(t *testing.T) {
 		}
 	}
 }
+
+func TestWithoutActivation(t *testing.T) {
+	got := withoutActivation([]string{"-data", "d", "-Embedding", "/embedding"})
+	if len(got) != 2 || got[0] != "-data" || got[1] != "d" {
+		t.Fatalf("%q", got)
+	}
+	if isCLI([]string{"-Embedding"}) {
+		t.Fatal("OS の通知からの起動を CLI とみなしています")
+	}
+}

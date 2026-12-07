@@ -101,6 +101,9 @@ func run(dataDir string, setup bool) error {
 		return err
 	}
 	closeApp := sync.OnceValue(a.Close)
-	_, err = gui.Run(a, closeApp, lg)
-	return errors.Join(err, closeApp())
+	reported, err := gui.Run(a, closeApp, func(err error) { lg.Error("データフォルダを正しく閉じられません", "err", err) }, lg)
+	if cerr := closeApp(); !reported {
+		err = errors.Join(err, cerr)
+	}
+	return err
 }
