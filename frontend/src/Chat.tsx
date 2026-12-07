@@ -85,15 +85,19 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
     else cardDrafts.delete(id);
     setEdited(d);
   };
+  // decidedHere は、このカードで決め終えたこと。決めたあとに読み直した結果が届くまでも、押し直させない。
+  const [decidedHere, setDecidedHere] = useState(false);
+  const settling = decidedHere && ap?.status === "pending";
   const draft = ap?.status === "pending" ? edited : undefined;
   const [draftReport, setDraftReport] = useCheck(draft, ap?.version?.triggers);
-  useEffect(() => { if (ap && ap.status !== "pending" && !busy) setDraft(undefined); }, [ap?.status, busy]);
+  // 決め終えて、決まったと読めたら、直しかけのものを捨てる。
+  useEffect(() => { if (decidedHere && ap && ap.status !== "pending") setDraft(undefined); }, [decidedHere, ap?.status]);
   if (!ap) return <div class="card">{text}{loadError && <div class="error-text">{loadError}</div>}</div>;
-  const pending = ap.status === "pending";
-  // できなかったときは承認待ちに戻っていることがあるので、読み直して押し直せるようにする。
+  const pending = ap.status === "pending" && !decidedHere;
   // 決めたあとは読み直す(決める途中で読んだものには、直して実行したシナリオがまだ入っていないことがある)。
-  // 直しかけのものは、決まったと読めたときに捨てる(下の useEffect)。
-  const decide = (d: string) => act(() => api.decide(id, d, ap.kind === "oneshot" ? draft : undefined)).then(reload);
+  // できなかったときは承認待ちに戻っていることがあるので、読み直して押し直せるようにする(直しかけのものは残す)。
+  const decide = (d: string) => act(() => api.decide(id, d, ap.kind === "oneshot" ? draft : undefined))
+    .then((ok) => { setDecidedHere(ok); reload(); });
   const original = ap.oneShot?.scenario ?? ap.version?.scenario;
   const scenario = draft ?? original;
   // 直しているときは、直したシナリオを確かめ終えるまで、データの流れを出さない(元のシナリオのものと取り違えない)。
@@ -161,7 +165,7 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
           <span class="muted">直してほしいことは、下の欄に書いて送れます。</span>
         </div>
       ) : (
-        <div class="card-status">{decided[ap.status]}</div>
+        <div class="card-status">{settling ? "決めました" : decided[ap.status]}</div>
       )}
       {error && <div class="error-text">{error}</div>}
     </div>
