@@ -48,8 +48,12 @@ func (a *App) investigate(ctx context.Context, runID string) {
 		rec = investigationRecord{Investigation: unknown, Unavailable: err.Error()}
 	}
 	rec.At = time.Now()
-	if err := a.db.SetInvestigation(runID, rec); err != nil {
+	saved, err := a.db.SetInvestigation(run, rec)
+	if err != nil {
 		a.Alert(fmt.Sprintf("タスク「%s」の実行 %s が失敗しましたが、調べた結果を保存できません", a.taskTitle(run.TaskID), runID), err)
+		return
+	}
+	if !saved { // 調べている間に再開したので、この失敗はもう知らせない
 		return
 	}
 	run.Investigation = mustJSON(rec)

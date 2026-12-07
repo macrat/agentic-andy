@@ -66,16 +66,30 @@ func (st *State) Position() string {
 }
 
 // Rebase は止まった位置を、直したシナリオ next の同じ所に移す。止まったステップが消えたり置き換わったりしていても、
-// その列で最後に終えたステップのすぐ後から続ける(終えたステップを並べ替えて後ろに置いていても、やり直さない)。
-// 列ごと消えた所は、終えたものとして抜ける。
+// その列で最後に終えたステップのすぐ後から続ける。列ごと消えた所は、終えたものとして抜ける。
 // 終えたステップがどれも残っていない列と、関数ごと消えた所は、移さない(Run が再開を断る)。
 // 送信の途中で止まったステップは、同じ列に残っていればそのステップに置いたままにし(Run が送信済みとみなして先へ進む)、
 // 残っていなければ移さない(置き換えたステップでもう一度送らないよう、Run が再開を断る)。
-func (st *State) Rebase(prev, next *scenario.Scenario) {
+// 終えたステップ(送信の途中のものを含む)が、続ける位置より後ろに来るなら、二重に実行しないようエラーにする。
+func (st *State) Rebase(prev, next *scenario.Scenario) error {
 	before, after := prev.Blocks(), next.Blocks()
 	for _, fr := range st.Frames {
 		if fr.Func != "" && next.Functions[fr.Func] == nil {
 			continue
+		}
+		done := map[string]bool{}
+		if st.Pending != "" {
+			done[st.Pending] = true
+		}
+		for _, c := range fr.Cursors {
+			steps := before[c.Block].Steps
+			end := len(steps)
+			if c.Next != "" {
+				end = max(indexOf(steps, c.Next), 0)
+			}
+			for _, s := range steps[:end] {
+				done[s.ID] = true
+			}
 		}
 		for i, c := range fr.Cursors {
 			b, ok := after[c.Block]
@@ -86,27 +100,39 @@ func (st *State) Rebase(prev, next *scenario.Scenario) {
 			if c.Next != "" && c.Next == st.Pending {
 				continue
 			}
-			c.Next = resumeAt(before[c.Block].Steps, b.Steps, c.Next)
+			c.Next = resumeAt(before[c.Block].Steps, b.Steps, c.Next, done)
+		}
+		for _, c := range fr.Cursors {
+			steps := after[c.Block].Steps
+			from := indexOf(steps, c.Next)
+			if c.Next == "" || from < 0 {
+				continue
+			}
+			if c.Next == st.Pending {
+				from++
+			}
+			for _, s := range steps[from:] {
+				if done[s.ID] {
+					return fmt.Errorf("直したシナリオでは、終えたステップ %s が続きの位置(%s)より後ろにあるので、再開すると二重に実行します。ステップの順番を変えずに直してください", s.ID, c.Next)
+				}
+			}
 		}
 	}
+	return nil
 }
 
-// resumeAt は、列 prev で next の前まで終えたとき、直した列 steps で次に実行するステップの id。
-func resumeAt(prev, steps []*scenario.Step, next string) string {
+// resumeAt は、列 prev で next の前まで終えたとき、直した列 steps で次に実行するステップの id。done は終えたステップ。
+func resumeAt(prev, steps []*scenario.Step, next string, done map[string]bool) string {
 	end := len(prev)
 	if next != "" {
 		if end = indexOf(prev, next); end < 0 {
 			return next
 		}
 	}
-	finished := map[string]bool{}
-	for _, s := range prev[:end] {
-		finished[s.ID] = true
-	}
 	for i := end - 1; i >= 0; i-- {
 		if j := indexOf(steps, prev[i].ID); j >= 0 {
 			for _, s := range steps[j+1:] {
-				if !finished[s.ID] {
+				if !done[s.ID] {
 					return s.ID
 				}
 			}

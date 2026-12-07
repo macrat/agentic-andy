@@ -638,8 +638,8 @@ func withUnknownTypes(st *state) *state {
 }
 
 // callResult は関数の戻り値と、呼んだあとの状態を求める。再帰する関数は、
-// 再帰呼び出しに渡す引数と戻り値が収束するまで調べ直す。再帰呼び出しの中では、
-// 仮定している戻り値を返し、状態は nil にする。
+// 再帰呼び出しに渡す引数と戻り値と集まり(pools)が収束するまで調べ直す。再帰呼び出しの中では、
+// 仮定している戻り値と、関数を終えたときの集まりを返す。
 func (c *checker) callResult(name string, f *Function, inner *state) (Value, *state) {
 	if a, ok := c.calls[name]; ok {
 		a.args = join(a.args, inner)

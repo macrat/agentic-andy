@@ -108,7 +108,7 @@ func (a *App) tools(r role) []*agent.Tool {
 			}),
 		agent.NewTool("set_task_enabled", "タスクを有効(enabled: true)か無効にする。無効にするときは利用者の承認を待つ。",
 			func(ctx context.Context, in EnabledArgs) (string, error) {
-				if !in.Enabled && investigating {
+				if investigating {
 					return "", errRefused
 				}
 				ap, err := a.SetEnabled(AuthorAI, in.ID, in.Enabled)

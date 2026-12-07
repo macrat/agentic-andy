@@ -312,9 +312,10 @@ var check = &engine.Op{
 			return nil, err
 		}
 		// 選んでいるラジオボタンは、押しても外れない。ページの処理で戻されることもある。
+		// 押してページが移ったとき(要素がもうないとき)は、確かめられないので押せたとみなす。
 		if after, err := runValue(ctx, s, chromedp.Evaluate[any](fmt.Sprintf("(%s)?.checked", box))); err != nil {
 			return nil, err
-		} else if after != want {
+		} else if after != nil && after != want {
 			return nil, fmt.Errorf("%s を押しましたが、チェックが%s", sel, map[bool]string{true: "入りませんでした", false: "外れませんでした(ラジオボタンは、ほかの選択肢を選んで外します)"}[want])
 		}
 		return nil, nil
@@ -474,12 +475,15 @@ var wait = &engine.Op{
 			if err := s.explain(nil); err != nil {
 				return nil, err
 			}
-			// ページの移動中は調べられないことがあるので、エラーでもまだとみなして待ち続ける。
+			// ページの移動中は調べられないことがあるので、ページの中で起きたエラーでなければ、まだとみなして待ち続ける。
 			tctx, cancel := s.opContext(ctx)
 			shown, err := chromedp.Run(tctx, chromedp.Evaluate[bool](js))
 			cancel()
 			if err == nil && shown != hidden {
 				return nil, nil
+			}
+			if exc := (*chromedp.ExceptionError)(nil); errors.As(err, &exc) { // セレクタのまちがいなど、待っても変わらないエラー
+				return nil, s.explain(err)
 			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()

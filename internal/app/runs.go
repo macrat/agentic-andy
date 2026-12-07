@@ -372,7 +372,9 @@ func (a *App) Resume(runID string) error {
 		if err != nil {
 			return err
 		}
-		state.Rebase(prev, s)
+		if err := state.Rebase(prev, s); err != nil {
+			return err
+		}
 	}
 	if err := os.MkdirAll(run.WorkDir, 0o700); err != nil {
 		return err

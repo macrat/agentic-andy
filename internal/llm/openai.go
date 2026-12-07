@@ -156,9 +156,25 @@ func (c *openAIClient) Models(ctx context.Context) ([]string, error) {
 	for it.Next() {
 		names = append(names, it.Current().ID)
 	}
-	// OpenAI 互換のサーバーには、一覧の API がないものがある。
-	if apierr := (*openai.Error)(nil); errors.As(it.Err(), &apierr) && (apierr.StatusCode == http.StatusNotFound || apierr.StatusCode == http.StatusMethodNotAllowed) {
+	// OpenAI 互換のサーバーには、一覧の API がないものがある。URL のまちがいと見分けるため、答えを作る API があるかを確かめる。
+	if c.compatible && notFound(it.Err()) {
+		_, err := c.client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{}) // 空の要求なので、API があれば要求のエラーが返る
+		if notFound(err) {
+			return nil, explainOpenAI(it.Err())
+		}
+		if apierr := (*openai.Error)(nil); errors.As(err, &apierr) && (apierr.StatusCode == http.StatusUnauthorized || apierr.StatusCode == http.StatusForbidden) {
+			return nil, explainOpenAI(err)
+		}
+		if apierr := (*openai.Error)(nil); err != nil && !errors.As(err, &apierr) { // 返事がない
+			return nil, err
+		}
 		return nil, ErrNoModelList
 	}
 	return names, explainOpenAI(it.Err())
+}
+
+// notFound は、API がない(404・405)という返事か。
+func notFound(err error) bool {
+	apierr := (*openai.Error)(nil)
+	return errors.As(err, &apierr) && (apierr.StatusCode == http.StatusNotFound || apierr.StatusCode == http.StatusMethodNotAllowed)
 }

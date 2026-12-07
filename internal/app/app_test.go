@@ -555,20 +555,14 @@ func TestInvestigatorRefusesApprovalsAndTaskChanges(t *testing.T) {
 	refused("add_task", sp)
 	refused("delete_task", map[string]any{"id": id})
 	refused("set_task_enabled", map[string]any{"id": id, "enabled": false})
+	refused("set_task_enabled", map[string]any{"id": id, "enabled": true})
 	same := spec(`[{"id": "a", "op": "store.set", "args": {"key": "a"}, "with": {"value": "2"}}]`)
 	refused("update_task", UpdateTaskArgs{ID: id, TaskSpec: same})
 	refused("cancel_run", map[string]any{"run_id": "r"})
 	refused("resume_run", map[string]any{"run_id": "r"})
 	refused("request_secret", map[string]any{"origin": "https://example.com", "name": "pw", "reason": "ログイン"})
-	if v, _ := a.TaskView(id); v.Pending != nil || v.ActiveVersion != 1 {
+	if v, _ := a.TaskView(id); v.Pending != nil || v.ActiveVersion != 1 || !v.Enabled {
 		t.Fatalf("断った変更が残っている: %+v", v)
-	}
-
-	if _, err := callTool(t, inv, "set_task_enabled", map[string]any{"id": id, "enabled": true}); err != nil {
-		t.Fatal(err)
-	}
-	if v, _ := a.TaskView(id); !v.Enabled {
-		t.Fatalf("有効にできない: %+v", v)
 	}
 }
 
@@ -646,8 +640,8 @@ func TestInvestigatedFailureIsReportedAfterRestart(t *testing.T) {
 	if err := db.UpdateRun(run); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetInvestigation("r1", Investigation{Cause: "式のエラー", Confidence: "高", Fix: "fail を消す"}); err != nil {
-		t.Fatal(err)
+	if ok, err := db.SetInvestigation(run, Investigation{Cause: "式のエラー", Confidence: "高", Fix: "fail を消す"}); err != nil || !ok {
+		t.Fatal(ok, err)
 	}
 	db.Close()
 	e.llm.Push(fakeai.Reply{Text: "直しますか?"})
@@ -694,12 +688,22 @@ func TestModels(t *testing.T) {
 	e.llm.Answer("summary-large", func(fakeai.Request) fakeai.Reply { return fakeai.Reply{} })
 	down := httptest.NewServer(http.NotFoundHandler())
 	down.Close()
-	nolist := httptest.NewServer(http.NotFoundHandler())
+	// 一覧の API はないが、答えを作る API はある(空の要求には 400 を返す)接続先と、URL をまちがえた接続先。
+	nolist := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/chat/completions" {
+			http.Error(w, `{"error": {"message": "messages is required"}}`, http.StatusBadRequest)
+			return
+		}
+		http.NotFound(w, r)
+	}))
 	t.Cleanup(nolist.Close)
+	wrong := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(wrong.Close)
 	s, _ := a.Settings()
 	s.Connections = append(s.Connections,
 		engine.Connection{Name: "local", Provider: "openai-compatible", BaseURL: down.URL + "/v1"},
 		engine.Connection{Name: "nolist", Provider: "openai-compatible", BaseURL: nolist.URL + "/v1"},
+		engine.Connection{Name: "wrong", Provider: "openai-compatible", BaseURL: wrong.URL + "/v1"},
 		engine.Connection{Name: "typesafe", Provider: "typesafe"})
 	if err := a.SaveSettings(s); err != nil {
 		t.Fatal(err)
@@ -719,8 +723,10 @@ func TestModels(t *testing.T) {
 	if err := a.CheckConnections(context.Background(), []string{"nolist"}); err != nil {
 		t.Fatalf("一覧の API がないだけの接続先をつながらないとする: %v", err)
 	}
-	if err := a.CheckConnections(context.Background(), []string{"local"}); err == nil {
-		t.Fatal("つながらない接続先をエラーにしない")
+	for _, name := range []string{"local", "wrong"} {
+		if err := a.CheckConnections(context.Background(), []string{name}); err == nil {
+			t.Fatalf("つながらない接続先 %s をエラーにしない", name)
+		}
 	}
 }
 

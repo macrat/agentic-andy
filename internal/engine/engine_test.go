@@ -160,7 +160,9 @@ func TestRebaseOntoFixedVersion(t *testing.T) {
 			}
 			fixed := parse(t, c.fixed)
 			st := j.Restore(t)
-			st.Rebase(prev, fixed)
+			if err := st.Rebase(prev, fixed); err != nil {
+				t.Fatal(err)
+			}
 			m2 := &engine.Machine{Scenario: fixed, Ops: catalog(), State: st, Journal: j, Env: m.Env}
 			out := m2.Run(context.Background())
 			if out.Status != engine.Succeeded || !reflect.DeepEqual(out.Output, c.want) {
@@ -174,7 +176,9 @@ func TestRebaseOntoFixedVersion(t *testing.T) {
 	m.Run(context.Background())
 	gone := parse(t, `{"steps": [{"id": "y", "set": {"log": "[]"}}], "output": "$log"}`)
 	st := j.Restore(t)
-	st.Rebase(prev, gone)
+	if err := st.Rebase(prev, gone); err != nil {
+		t.Fatal(err)
+	}
 	m2 := &engine.Machine{Scenario: gone, Ops: catalog(), State: st, Journal: j, Env: m.Env}
 	if out := m2.Run(context.Background()); out.Status != engine.Failed || !strings.Contains(out.Error, "止まった位置") {
 		t.Fatalf("%+v", out)
@@ -197,10 +201,41 @@ func TestRebaseDoesNotRepeatFinishedSteps(t *testing.T) {
 		{"id": "z", "set": {"log": "$log + [\"z\"]"}}
 	], "output": "$log"}`)
 	st := j.Restore(t)
-	st.Rebase(prev, fixed)
+	if err := st.Rebase(prev, fixed); err != nil {
+		t.Fatal(err)
+	}
 	m2 := &engine.Machine{Scenario: fixed, Ops: catalog(), State: st, Journal: j, Env: m.Env}
 	if out := m2.Run(context.Background()); out.Status != engine.Succeeded || !reflect.DeepEqual(out.Output, []any{"a", "b", "z"}) {
 		t.Fatalf("%+v", out)
+	}
+}
+
+// 終えたステップや送信の途中のステップを、直したシナリオで続きの位置より後ろに移したら、二重に実行しないよう再開を断る。
+func TestRebaseRefusesToRepeatMovedSteps(t *testing.T) {
+	prev := parse(t, `{"steps": [
+		{"id": "a", "set": {"n": "1"}},
+		{"id": "c", "if": "true", "then": [
+			{"id": "s1", "op": "store.set", "args": {"key": "k1", "value": 1}},
+			{"id": "s2", "op": "store.set", "args": {"key": "k2", "value": 2}}
+		]},
+		{"id": "t", "set": {"n": "2"}}
+	]}`)
+	m, j := newMachine(t, prev, catalog())
+	// s1 を送り終え、s2 の送信中に止まった状態を作る。
+	m.State.Frames[0].Cursors = []*engine.Cursor{{Block: scenario.MainRef, Next: "t"}, {Block: "c/then", Next: "s2"}}
+	m.State.Pending = "s2"
+	if err := j.Save(m.State); err != nil {
+		t.Fatal(err)
+	}
+	flat := parse(t, `{"steps": [
+		{"id": "a", "set": {"n": "1"}},
+		{"id": "x", "set": {"n": "3"}},
+		{"id": "s1", "op": "store.set", "args": {"key": "k1", "value": 1}},
+		{"id": "s2", "op": "store.set", "args": {"key": "k2", "value": 2}},
+		{"id": "t", "set": {"n": "2"}}
+	]}`)
+	if err := j.Restore(t).Rebase(prev, flat); err == nil || !strings.Contains(err.Error(), "二重に実行します") {
+		t.Fatalf("移した終えたステップをもう一度実行します: %v", err)
 	}
 }
 
@@ -237,7 +272,9 @@ func TestRebaseKeepsTheUncertainSend(t *testing.T) {
 			}
 			fixed := parse(t, c.fixed)
 			st := j.Restore(t)
-			st.Rebase(prev, fixed)
+			if err := st.Rebase(prev, fixed); err != nil {
+				t.Fatal(err)
+			}
 			m2 := &engine.Machine{Scenario: fixed, Ops: catalog(), State: st, Journal: j, Env: m.Env}
 			out := m2.Run(context.Background())
 			svc := m.Env.Services.(*testutil.Services)

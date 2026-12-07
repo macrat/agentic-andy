@@ -191,13 +191,16 @@ func (d *DB) UpdateRun(r *Run) error {
 	return err
 }
 
-func (d *DB) SetInvestigation(id string, v any) error {
+// SetInvestigation は、失敗した実行 r の調べた結果を残す。調べている間に実行が再開した(またはもう調べた結果がある)なら、
+// 残さずに偽を返す(前の失敗の結果で、今の状態を上書きしない)。
+func (d *DB) SetInvestigation(r *Run, v any) (bool, error) {
 	s, err := toJSON(v)
 	if err != nil {
-		return err
+		return false, err
 	}
-	_, err = d.db.Exec(`UPDATE runs SET investigation = ? WHERE id = ?`, s, id)
-	return err
+	n, err := affected(d.db.Exec(`UPDATE runs SET investigation = ? WHERE id = ? AND status = ? AND error_step = ? AND error = ? AND investigation IS NULL`,
+		s, r.ID, RunFailed, r.ErrorStep, r.Error))
+	return n > 0, err
 }
 
 // AddEvent は実行の記録を足す。
