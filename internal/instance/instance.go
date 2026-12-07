@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -138,6 +139,9 @@ func (i *Instance) AlertExitErrors() {
 		}
 	})
 	i.App.Alert(msg, errors.New(prev))
+	if slices.Contains(i.App.Alerts(), text) { // すでに出ていた同じ知らせは出し直さないので、ここで確かめる
+		shown.Store(true)
+	}
 	go func() {
 		defer unsubscribe()
 		select {

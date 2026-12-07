@@ -25,7 +25,6 @@ func (a *App) schedule(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-tick.C:
-			tr.round()
 			paused, err := a.Paused()
 			if tr.alert(a, troubleKey{at: "paused"}, "一時停止しているかを読めないので、スケジュールと監視フォルダによる起動を止めています", err) || paused {
 				last = now
@@ -37,6 +36,10 @@ func (a *App) schedule(ctx context.Context) {
 				sc.round()
 			}
 			a.tick(last, now, sc, tr)
+			tr.sweep()
+			if sc != nil {
+				sc.troubles.sweep()
+			}
 			last = now
 		}
 	}
@@ -46,7 +49,9 @@ func (a *App) schedule(ctx context.Context) {
 func (a *App) tick(last, now time.Time, scan *folderScan, tr *troubles) {
 	active, err := a.db.ActiveTriggers()
 	if tr.alert(a, troubleKey{at: "triggers"}, "スケジュールと監視フォルダのタスクを読めません", err) {
-		scan.keep("") // 見られなかったので、前に見たものを覚えておく
+		// 見られなかったので、前に見たものを覚えておく
+		tr.keep("")
+		scan.keep("")
 		return
 	}
 	for taskID, raw := range active {
@@ -71,38 +76,49 @@ func (a *App) tick(last, now time.Time, scan *folderScan, tr *troubles) {
 }
 
 // troubles は、何度も確かめているトラブル(エラーの文)。確かめるたびに知らせ直さないよう、起きたときと変わったときにだけ
-// 知らせる(知らせを閉じたあとも、同じトラブルが続く間は知らせ直さない)。確かめる回(round)ごとに覚え直すので、
-// 確かめなくなったトラブルは忘れる。
-type troubles struct{ prev, cur map[troubleKey]string }
+// 知らせる(知らせを閉じたあとも、同じトラブルが続く間は知らせ直さない)。ひととおり確かめたら sweep で、
+// 確かめなくなったトラブル(監視しなくなったフォルダなど)を忘れる。
+type troubles struct {
+	known   map[troubleKey]string
+	touched map[troubleKey]bool
+}
 
 // troubleKey はトラブルの場所。task はタスクの id(タスクによらなければ空)、at はその中の場所。
 type troubleKey struct{ task, at string }
 
 func newTroubles() *troubles {
-	return &troubles{prev: map[troubleKey]string{}, cur: map[troubleKey]string{}}
+	return &troubles{known: map[troubleKey]string{}, touched: map[troubleKey]bool{}}
 }
 
-// round は次の回を始める。
-func (t *troubles) round() { t.prev, t.cur = t.cur, map[troubleKey]string{} }
+// sweep は、前の sweep のあとに確かめなかったトラブルを忘れる。
+func (t *troubles) sweep() {
+	for k := range t.known {
+		if !t.touched[k] {
+			delete(t.known, k)
+		}
+	}
+	clear(t.touched)
+}
 
-// keep は、今回確かめられなかったタスク taskID(空ならすべて)のトラブルを前の回から引き継ぐ。
+// keep は、今回確かめられなかったタスク taskID(空ならすべて)のトラブルを覚えておく。
 func (t *troubles) keep(taskID string) {
-	for k, v := range t.prev {
+	for k := range t.known {
 		if taskID == "" || k.task == taskID {
-			t.cur[k] = v
+			t.touched[k] = true
 		}
 	}
 }
 
-// fresh は err を key のトラブルとして覚え、起きたばかりか変わったかを返す(同じ回に同じトラブルを 2 度確かめても 1 度だけ)。
+// fresh は key を確かめた結果 err を覚え、起きたばかりか変わったトラブルかを返す。
 func (t *troubles) fresh(key troubleKey, err error) bool {
+	t.touched[key] = true
 	if err == nil {
+		delete(t.known, key)
 		return false
 	}
-	text := err.Error()
-	known := t.prev[key] == text || t.cur[key] == text
-	t.cur[key] = text
-	return !known
+	prev, ok := t.known[key]
+	t.known[key] = err.Error()
+	return !ok || prev != err.Error()
 }
 
 // alert は err があれば、起きたばかりか変わったトラブルなら知らせる。err があったかを返す。
@@ -140,7 +156,6 @@ func newFolderScan() *folderScan {
 // round は次に見る回を始める。前の回で見たものだけを覚え直す。
 func (s *folderScan) round() {
 	s.sizes, s.next = s.next, folderFiles{}
-	s.troubles.round()
 }
 
 // keep は、今回見られなかったタスク taskID(空ならすべて)について、前の回で見たものを引き継ぐ。
@@ -149,7 +164,7 @@ func (s *folderScan) keep(taskID string) {
 		return
 	}
 	for k, v := range s.sizes {
-		if taskID == "" || k.task == taskID {
+		if _, seen := s.next[k]; !seen && (taskID == "" || k.task == taskID) {
 			s.next[k] = v
 		}
 	}
@@ -177,6 +192,7 @@ func (a *App) scanFolder(taskID string, trig Trigger, scan *folderScan) {
 		a.notify(fmt.Sprintf("タスク「%s」の監視フォルダ %s を読めないので、監視できません: %v", a.taskTitle(taskID), folder, err))
 	}
 	if err != nil {
+		scan.keep(taskID) // 見られなかったので、前に見たものを覚えておく
 		return
 	}
 	for _, e := range entries {
@@ -184,6 +200,10 @@ func (a *App) scanFolder(taskID string, trig Trigger, scan *folderScan) {
 			continue
 		}
 		path := filepath.Join(folder, e.Name())
+		key := fileKey{taskID, path}
+		if _, seen := next[key]; seen {
+			continue // 同じフォルダを見るほかのトリガーで見た
+		}
 		info, err := e.Info()
 		if errors.Is(err, fs.ErrNotExist) { // 見ている間に消えたファイルは渡さない
 			continue
@@ -191,7 +211,6 @@ func (a *App) scanFolder(taskID string, trig Trigger, scan *folderScan) {
 		if tr.alert(a, troubleKey{taskID, "file\x00" + path}, fmt.Sprintf("タスク「%s」の監視フォルダのファイル %s を読めません", a.taskTitle(taskID), e.Name()), err) {
 			continue
 		}
-		key := fileKey{taskID, path}
 		cur := folderFile{size: info.Size(), mtime: info.ModTime().UnixMilli()}
 		prev, ok := sizes[key]
 		if ok && prev.size == cur.size && prev.mtime == cur.mtime {

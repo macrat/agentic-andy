@@ -81,10 +81,11 @@ func waitRun(t *testing.T, a *App, id string, statuses ...string) *store.Run {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, s := range statuses {
-			if r.Status == s && !(a.activeFor(id, false) != nil && a.activeFor(id, false).running()) {
-				return r
-			}
+		// 終わった実行は手放す(後片付けを終える)まで、そのほかは動いていなくなるまで待つ。
+		ar := a.activeFor(id, false)
+		settled := ar == nil || (!r.Ended() && !ar.running())
+		if settled && slices.Contains(statuses, r.Status) {
+			return r
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -445,9 +446,10 @@ func TestFolderTrigger(t *testing.T) {
 	os.Chtimes(other, old, old)
 	fs, tr := newFolderScan(), newTroubles()
 	scan := func() {
-		tr.round()
 		fs.round()
 		a.tick(time.Now(), time.Now(), fs, tr)
+		tr.sweep()
+		fs.troubles.sweep()
 	}
 	scan() // 1 回目は大きさを覚えるだけ
 	scan()
@@ -907,8 +909,8 @@ func TestAlertWhenAndyDBFails(t *testing.T) {
 
 	tr := newTroubles()
 	tick := func() {
-		tr.round()
 		a.tick(time.Now(), time.Now(), nil, tr)
+		tr.sweep()
 	}
 	tick()
 	tick()
@@ -942,7 +944,7 @@ func TestAlertWhenAndyDBFails(t *testing.T) {
 	if got := a.Alerts(); len(got) != 0 {
 		t.Errorf("続いているトラブルを、閉じたあとに毎秒知らせ直しています: %q", got)
 	}
-	tr.round() // 一度直った(確かめた回にトラブルがなかった)
+	tr.fresh(troubleKey{at: "triggers"}, nil) // 一度直った
 	tick()
 	if got := a.Alerts(); count(got, "スケジュールと監視フォルダのタスクを読めません: ") != 1 {
 		t.Errorf("直ったあとに同じトラブルが起きたら、また知らせる: %q", got)
@@ -1163,26 +1165,28 @@ func TestTroublesAlertWhenTheErrorChanges(t *testing.T) {
 	tr := newTroubles()
 	key := troubleKey{"t", "x"}
 	if !tr.fresh(key, errors.New("locked")) || tr.fresh(key, errors.New("locked")) {
-		t.Fatal("同じ回に同じトラブルを 2 度確かめても、知らせるのは 1 度だけ")
+		t.Fatal("同じトラブルは起きたときに一度だけ知らせる")
 	}
-	tr.round()
+	tr.sweep()
 	if tr.fresh(key, errors.New("locked")) {
 		t.Fatal("続いているトラブルを知らせ直しています")
 	}
-	tr.round()
 	if !tr.fresh(key, errors.New("disk I/O error")) {
 		t.Fatal("トラブルが変わったら知らせる")
 	}
-	tr.round()
-	tr.round() // 確かめなかった回のあとは、新しく起きたトラブル
+	tr.sweep()
+	tr.keep("t") // 確かめられなかった回は覚えておく
+	tr.sweep()
+	if tr.fresh(key, errors.New("disk I/O error")) {
+		t.Fatal("確かめられなかった回のあとに知らせ直しています")
+	}
+	tr.sweep()
+	tr.sweep() // 確かめなくなったトラブルは忘れる
 	if !tr.fresh(key, errors.New("disk I/O error")) {
 		t.Fatal("確かめなくなったトラブルを覚えています")
 	}
-	tr.round()
-	tr.keep("t") // 確かめられなかった回は引き継ぐ
-	tr.round()
-	if tr.fresh(key, errors.New("disk I/O error")) {
-		t.Fatal("確かめられなかった回のあとに知らせ直しています")
+	if !tr.fresh(troubleKey{"t", "y"}, errors.New("")) {
+		t.Fatal("文のないエラーも知らせる")
 	}
 }
 
