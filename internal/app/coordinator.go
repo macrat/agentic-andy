@@ -56,11 +56,15 @@ func (a *App) Chat(msg string, files []Attachment) error {
 	}
 	t := turn{text: msg}
 	var names []string
-	seen := map[string]int{} // 貼り付けた画像はどれも同じ名前のことがあるので、番号を付けて分ける
+	used := map[string]bool{} // 貼り付けた画像はどれも同じ名前のことがあるので、番号を付けて分ける
 	for _, f := range files {
 		base := filepath.Base(f.Name)
-		seen[base]++
-		name := fmt.Sprintf("chat/%d/%s", m.ID, text.Numbered(base, seen[base]))
+		file := base
+		for n := 2; used[file]; n++ {
+			file = text.Numbered(base, n)
+		}
+		used[file] = true
+		name := fmt.Sprintf("chat/%d/%s", m.ID, file)
 		if err := a.db.ArtifactSave(name, f.Data); err != nil {
 			return err
 		}

@@ -668,13 +668,23 @@ func (a *App) recoverRuns() error {
 }
 
 // continueFix は、前回「修正」を選んだまま終了した実行を続ける。タスクがもう直っていれば再開し、
-// まだなら直す依頼をコーディネーターに伝え直す(依頼は終了で消えるため)。
+// 直したバージョンが承認を待っていれば待ち、どちらでもなければ直す依頼をコーディネーターに伝え直す(依頼は終了で消えるため)。
 func (a *App) continueFix(r *store.Run) {
 	t, err := a.db.Task(r.TaskID)
-	if err == nil && t.ActiveVersion != r.Version {
-		if err := a.resumeIf(r.ID, awaitingFix); err == nil || errors.Is(err, errStateChanged) {
+	if err != nil {
+		a.coord.wake(fixRequest(r))
+		return
+	}
+	if t.ActiveVersion != r.Version {
+		err := a.resumeIf(r.ID, awaitingFix)
+		if err == nil || errors.Is(err, errStateChanged) {
 			return
 		}
+		a.coord.wake(fixRequest(r) + fmt.Sprintf("\nいま有効なバージョン %d では続けられません: %s", t.ActiveVersion, err))
+		return
+	}
+	if pending, err := a.db.PendingVersion(r.TaskID); err == nil && pending != nil {
+		return // 承認されたら versionActivated で続く
 	}
 	a.coord.wake(fixRequest(r))
 }

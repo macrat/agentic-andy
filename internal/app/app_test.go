@@ -1051,12 +1051,13 @@ func TestDeleteSecretCanBeRetried(t *testing.T) {
 // 同じ名前のファイルを 2 つ添えても、どちらも残す(貼り付けた画像はどれも image.png になる)。
 func TestChatKeepsAttachmentsWithTheSameName(t *testing.T) {
 	a, _ := openApp(t)
-	if err := a.Chat("見てください", []Attachment{{Name: "image.png", Data: []byte("1")}, {Name: "image.png", Data: []byte("2")}}); err != nil {
+	if err := a.Chat("見てください", []Attachment{{Name: "image.png", Data: []byte("1")}, {Name: "image.png", Data: []byte("2")},
+		{Name: "image (2).png", Data: []byte("3")}}); err != nil {
 		t.Fatal(err)
 	}
 	msgs, _ := a.db.Chat(0, 10)
 	got := msgs[0].Attachments
-	if len(got) != 2 || got[0] == got[1] || !strings.HasSuffix(got[1], "/image (2).png") {
+	if len(got) != 3 || got[0] == got[1] || got[1] == got[2] || !strings.HasSuffix(got[1], "/image (2).png") {
 		t.Fatalf("添付 %v", got)
 	}
 	for i, name := range got {

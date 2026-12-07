@@ -190,10 +190,14 @@ func (c *openAIClient) Models(ctx context.Context) ([]string, error) {
 	return names, explainOpenAI(it.Err())
 }
 
-// aboutModel は、モデルについてのエラーか(モデルがない、など)。
+// aboutModel は、モデルがないというエラーか(OpenAI の形の error.message で、model と not found を含む)。
 func aboutModel(err error) bool {
 	apierr := (*openai.Error)(nil)
-	return errors.As(err, &apierr) && strings.Contains(strings.ToLower(apierr.RawJSON()+apierr.Message), "model")
+	if !errors.As(err, &apierr) {
+		return false
+	}
+	msg := strings.ToLower(apierr.Message)
+	return strings.Contains(msg, "model") && strings.Contains(msg, "not found") || apierr.Code == "model_not_found"
 }
 
 // notFound は、API がない(404・405)という返事か。

@@ -222,7 +222,6 @@ type jevArgs struct {
 	State      any            `json:"state" jsonschema:"判定の対象(文字列か JSON)"`
 	Questions  map[string]any `json:"questions" jsonschema:"問いの名前と問い"`
 	Images     []string       `json:"images,omitempty" jsonschema:"作業フォルダの PNG/JPEG のパス。state の中で $image0 のように順番で参照する"`
-	Connection string         `json:"connection,omitempty" jsonschema:"設定の接続先の名前(既定 typesafe)"`
 	Model      string         `json:"model,omitempty" jsonschema:"既定 jev-latest"`
 }
 
@@ -253,7 +252,7 @@ func tools(c *engine.Call, allow []string) []*agent.Tool {
 					images[i] = p
 				}
 				v, err := runJev(ctx, c, map[string]any{"state": in.State, "questions": in.Questions, "images": images,
-					"connection": in.Connection, "model": in.Model})
+					"model": in.Model}) // 接続先は既定のもの(LLM に、承認で示していない接続先を選ばせない)
 				return agent.JSON(v), err
 			}))
 	}

@@ -112,7 +112,7 @@ func migrate(db *sql.DB) error {
 		return err
 	}
 	if !cols["done_at"] {
-		// 前のバージョンは、秘密情報があれば入力済みとしていた。
+		// 秘密情報がすでにある依頼は、入力済みにする。
 		for _, q := range []string{`ALTER TABLE secret_requests ADD COLUMN done_at INTEGER`,
 			`UPDATE secret_requests SET done_at = created_at WHERE EXISTS (SELECT 1 FROM secrets s WHERE s.origin = secret_requests.origin AND s.name = secret_requests.name)`} {
 			if _, err := db.Exec(q); err != nil {
