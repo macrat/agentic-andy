@@ -42,6 +42,17 @@ func TestExitErrors(t *testing.T) {
 			t.Error(err)
 		}
 	})
+	records, shown := filepath.Join(inst.Dir, exitErrorFile), filepath.Join(inst.Dir, exitErrorShownFile)
+	gone := func(path, why string) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+				return
+			} else if time.Now().After(deadline) {
+				t.Fatal(why, err)
+			}
+		}
+	}
 	inst.AlertExitErrors()
 	if got := inst.App.Alerts(); len(got) != 0 {
 		t.Fatalf("残していないのに知らせた: %q", got)
@@ -57,46 +68,54 @@ func TestExitErrors(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 	// 利用者が閉じるまでは残す(見る前に終わったら、次の起動でもう一度知らせる)。
-	path := filepath.Join(inst.Dir, exitErrorFile)
-	if _, err := os.Stat(path); err != nil {
+	if _, err := os.Stat(shown); err != nil {
 		t.Fatal("閉じる前に記録を消した", err)
 	}
-	inst.App.DismissAlerts()
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-			break
-		} else if time.Now().After(deadline) {
-			t.Fatal("閉じたのに記録が残っている", err)
-		}
+	// 知らせている間に残したエラーは、閉じても消さずに次の起動で知らせる。
+	if err := inst.RecordExitError(errors.New("三つめ")); err != nil {
+		t.Fatal(err)
 	}
+	inst.App.DismissAlerts()
+	gone(shown, "閉じたのに記録が残っている")
+	if b, err := os.ReadFile(records); err != nil || !strings.Contains(string(b), "三つめ") || strings.Contains(string(b), "一つめ") {
+		t.Fatalf("知らせている間に残したエラー: %q %v", b, err)
+	}
+
+	// 同じ知らせがすでに出ていても、閉じたら記録を消す。
+	inst.AlertExitErrors()
+	inst.AlertExitErrors()
+	if got := inst.App.Alerts(); len(got) != 1 || !strings.Contains(got[0], "三つめ") {
+		t.Fatalf("%q", got)
+	}
+	inst.App.DismissAlerts()
+	gone(shown, "同じ知らせが出ていたときに、閉じても記録が残っている")
 	inst.AlertExitErrors()
 	if got := inst.App.Alerts(); len(got) != 0 {
 		t.Fatalf("二度知らせた: %q", got)
 	}
+}
 
-	// 同じ知らせがすでに出ていても、閉じたら記録を消す。
-	if err := inst.RecordExitError(errors.New("三つめ")); err != nil {
+// 知らせを閉じる前に終わったら、次の起動でもう一度、そのあとに残したエラーと一緒に知らせる。
+func TestExitErrorsShownAgainUntilDismissed(t *testing.T) {
+	dir := t.TempDir()
+	inst, err := Open(dir, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := inst.RecordExitError(errors.New("一つめ")); err != nil {
 		t.Fatal(err)
 	}
 	inst.AlertExitErrors()
-	inst.AlertExitErrors()
-	// 知らせたあとに残したエラーは、閉じても消さずに次の起動で知らせる。
-	if err := inst.RecordExitError(errors.New("四つめ")); err != nil {
+	if err := errors.Join(inst.App.Close(), inst.RecordExitError(errors.New("二つめ")), inst.Unlock()); err != nil {
 		t.Fatal(err)
 	}
-	inst.App.DismissAlerts()
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		b, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal("知らせたあとに残したエラーまで消した", err)
-		}
-		if !strings.Contains(string(b), "三つめ") {
-			if !strings.Contains(string(b), "四つめ") {
-				t.Fatalf("%q", b)
-			}
-			break
-		} else if time.Now().After(deadline) {
-			t.Fatal("同じ知らせが出ていたときに、閉じても記録が残っている")
-		}
+	inst, err = Open(dir, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { inst.Close() })
+	inst.AlertExitErrors()
+	if got := inst.App.Alerts(); len(got) != 1 || !strings.Contains(got[0], "一つめ") || !strings.Contains(got[0], "二つめ") {
+		t.Fatalf("%q", got)
 	}
 }

@@ -3,7 +3,6 @@
 package instance
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -68,6 +67,7 @@ type Instance struct {
 	App    *app.App
 	Dir    string // データフォルダ
 	unlock func() error
+	wg     sync.WaitGroup // データフォルダに書く goroutine。ロックを外す前に待つ
 }
 
 // Open はデータフォルダ(空なら OS ごとの既定の場所)をロックして App を開く。
@@ -91,14 +91,24 @@ func Open(dataDir string, lg *slog.Logger) (*Instance, error) {
 }
 
 // Close は App を閉じてロックを外す。
-func (i *Instance) Close() error { return errors.Join(i.App.Close(), i.unlock()) }
+func (i *Instance) Close() error {
+	err := i.App.Close()
+	return errors.Join(err, i.Unlock())
+}
 
 // Unlock はロックを外す。App.Close で閉じたあと、データフォルダに書き終えてから呼ぶ。
-func (i *Instance) Unlock() error { return i.unlock() }
+func (i *Instance) Unlock() error {
+	i.wg.Wait()
+	return i.unlock()
+}
 
 // exitErrorFile は、画面を出したあとで知らせられなかった終了のときのエラーを、次に起動したときに知らせるために残すファイル。
-// andy.db を閉じられなかったときのものなので、andy.db には書かない。
-const exitErrorFile = "exit-errors.txt"
+// andy.db を閉じられなかったときのものなので、andy.db には書かない。知らせるときに exitErrorShownFile へ移し、
+// 利用者が知らせを閉じたら消す(知らせている間に残したエラーは、exitErrorFile に残って次の起動で知らせる)。
+const (
+	exitErrorFile      = "exit-errors.txt"
+	exitErrorShownFile = "exit-errors-shown.txt"
+)
 
 // RecordExitError は、終了のときに知らせられなかったエラーを、次に起動したときに AlertExitErrors で知らせるために残す。
 func (i *Instance) RecordExitError(err error) error { return recordExitError(i.Dir, err) }
@@ -106,18 +116,15 @@ func (i *Instance) RecordExitError(err error) error { return recordExitError(i.D
 // AlertExitErrors は、前に終了したときに残したエラーを App.Alert で知らせ、利用者が知らせを閉じたら消す
 // (閉じる前に終わったら、次に起動したときにもう一度知らせる)。起動できたあとに呼ぶ。
 func (i *Instance) AlertExitErrors() {
-	path := filepath.Join(i.Dir, exitErrorFile)
-	b, err := os.ReadFile(path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return
-	case err != nil:
+	shown := filepath.Join(i.Dir, exitErrorShownFile)
+	b, err := takeExitErrors(filepath.Join(i.Dir, exitErrorFile), shown)
+	if err != nil {
 		i.App.Alert("前回の終了のときのエラーを読めません", err)
 		return
 	}
 	prev := strings.TrimSpace(string(b))
 	if prev == "" {
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := os.Remove(shown); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			i.App.Alert("前回の終了のときのエラーの記録を消せません", err)
 		}
 		return
@@ -136,7 +143,7 @@ func (i *Instance) AlertExitErrors() {
 		}
 	})
 	i.App.Alert(msg, errors.New(prev))
-	go func() {
+	i.wg.Go(func() {
 		defer unsubscribe()
 		for slices.Contains(i.App.Alerts(), text) {
 			select {
@@ -147,38 +154,41 @@ func (i *Instance) AlertExitErrors() {
 				}
 			}
 		}
-		if err := forgetExitErrors(path, b); err != nil {
+		if err := os.Remove(shown); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			i.App.Alert("前回の終了のときのエラーの記録を消せません(次の起動でもう一度知らせます)", err)
 		}
-	}()
+	})
 }
 
-// exitErrorMu は、終了のときのエラーを残すことと、知らせたエラーを消すことを順に行う。
-var exitErrorMu sync.Mutex
-
-// forgetExitErrors は、知らせた記録 shown を消す。知らせたあとに残したエラーは、次の起動で知らせるために残す。
-func forgetExitErrors(path string, shown []byte) error {
-	exitErrorMu.Lock()
-	defer exitErrorMu.Unlock()
-	b, err := os.ReadFile(path)
+// takeExitErrors は、残したエラー records を知らせるもの shown の後ろに移し、知らせるものを返す。
+// 移す途中で止まっても失わないよう、足してから消す。
+func takeExitErrors(records, shown string) ([]byte, error) {
+	b, err := os.ReadFile(records)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return nil, err
+	default:
+		f, err := os.OpenFile(shown, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		_, werr := f.Write(b)
+		if err := errors.Join(werr, f.Close()); err != nil {
+			return nil, err
+		}
+		if err := os.Remove(records); err != nil {
+			return nil, err
+		}
+	}
+	b, err = os.ReadFile(shown)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
+		return nil, nil
 	}
-	rest, ok := bytes.CutPrefix(b, shown)
-	if !ok {
-		return nil // 知らせたものとは別の記録になっている
-	}
-	if len(rest) == 0 {
-		return os.Remove(path)
-	}
-	return os.WriteFile(path, rest, 0o600)
+	return b, err
 }
 
 func recordExitError(dataDir string, err error) error {
-	exitErrorMu.Lock()
-	defer exitErrorMu.Unlock()
 	f, ferr := os.OpenFile(filepath.Join(dataDir, exitErrorFile), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if ferr != nil {
 		return ferr
