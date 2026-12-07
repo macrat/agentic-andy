@@ -2,9 +2,11 @@ package scenario_test
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/macrat/agentic-andy/internal/engine"
 	"github.com/macrat/agentic-andy/internal/ops/ai"
@@ -176,6 +178,55 @@ func TestRecursionCarriesFiles(t *testing.T) {
 	}
 }
 
+// 繰り返しの中で型が広がる変数は、広がったあとの型で確かめる(最初の型では値を返さない式でもエラーにしない)。
+func TestLoopWidensBeforeNeverErrors(t *testing.T) {
+	r := check(t, `{"steps": [
+		{"id": "a", "set": {"last": "false"}},
+		{"id": "l", "for": "item", "in": "[{\"title\": \"a\"}, {\"title\": \"b\"}]", "do": [
+			{"id": "c", "if": "$last != false", "then": [{"id": "s", "set": {"n": "$last.title"}}]},
+			{"id": "u", "set": {"last": "$item"}}
+		]}
+	]}`)
+	if !r.OK() {
+		t.Fatal(r.Err())
+	}
+}
+
+// 再帰しない関数の呼び出しが深くても、静的チェックはすぐ終わる。
+func TestNestedCallsAreCheckedOnce(t *testing.T) {
+	const depth = 30
+	fns := []string{}
+	for i := range depth {
+		body := fmt.Sprintf(`{"id": "r%d", "return": "$n + 1"}`, i)
+		if i < depth-1 {
+			body = fmt.Sprintf(`{"id": "c%d", "call": "f%d", "with": {"n": "$n"}, "as": "m"}, {"id": "r%d", "return": "$m"}`, i, i+1, i)
+		}
+		fns = append(fns, fmt.Sprintf(`"f%d": {"params": ["n"], "steps": [%s]}`, i, body))
+	}
+	start := time.Now()
+	r := check(t, `{"functions": {`+strings.Join(fns, ",")+`}, "steps": [{"id": "go", "call": "f0", "with": {"n": "1"}}]}`)
+	if !r.OK() {
+		t.Fatal(r.Err())
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("%v かかりました", d)
+	}
+}
+
+// 変数をキーにしたオブジェクト({$k: v})も、その変数のデータを送るものとして数える。
+func TestVariableKeyCarriesSources(t *testing.T) {
+	r := check(t, `{"steps": [
+		{"id": "ar", "op": "artifact.read", "args": {"name": "secret"}, "as": "k"},
+		{"id": "send", "op": "store.set", "args": {"key": "x"}, "with": {"value": "{$k: 1}"}}
+	]}`)
+	if !r.OK() {
+		t.Fatal(r.Err())
+	}
+	if !contains(sendsFor(r, "store"), "artifact") {
+		t.Fatalf("%+v", r.Sends)
+	}
+}
+
 func TestStructuralErrors(t *testing.T) {
 	cases := map[string]string{
 		`{"steps": [{"id": "a", "set": {"x": "1"}}, {"id": "a", "set": {"y": "1"}}]}`:                                                             "重複",
@@ -257,6 +308,8 @@ func TestInferTypes(t *testing.T) {
 		`$o | {"$k"}`:                               `{"$k": null}`,
 		`$xs | INDEX(.name)`:                        `{[string]: {n: number, name: string}}`,
 		`[[1, [2]], ["a"]] | flatten`:               `(number | string)[]`,
+		`$xs | flatten`:                             `{n: number, name: string}[]`,
+		`$s as $k | {$k: 1}`:                        `{[string]: number}`,
 		`$s | capture("(?<y>a)(?<z>b)?")`:           `{y: null | string, z: null | string}`,
 		`$s | [scan("a")]`:                          `string[]`,
 		`[$s, 1, null] | .[] | values`:              `number | string`,
@@ -295,6 +348,7 @@ func TestInferredTypeContainsValue(t *testing.T) {
 		`$o | .b as [$x, $y] | {$x, $y}`, `$o | . as {b: [$x]} ?// [$x] | $x`, `$xs | [.[] | to_entries[]]`,
 		`[$o | paths(type == "boolean")]`, `$o | getpath(["b", 1])`, `$o | delpaths([["a"]])`,
 		`[$xs[] | {(.name): .n}] | add`, `$o | .b |= map(length)`, `[$o | .b[], .c[]]`,
+		`$o | flatten`, `$xs | flatten`, `$s as $k | {$k: [1]}`,
 	} {
 		e, err := scenario.CompileExpr(src, []string{"o", "xs", "s"})
 		if err != nil {

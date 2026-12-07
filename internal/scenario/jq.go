@@ -55,7 +55,8 @@ func CompileExpr(src string, vars []string) (*Expr, error) {
 		}
 		if t.Object != nil {
 			for _, kv := range t.Object.KeyVals {
-				if kv.Val == nil && strings.HasPrefix(kv.Key, "$") && slices.Contains(vars, kv.Key[1:]) {
+				// {$x} と {$x: v} は、どちらも変数 $x を使う。{"$x": v} は KeyString なので Key は空。
+				if strings.HasPrefix(kv.Key, "$") && slices.Contains(vars, kv.Key[1:]) {
 					refs[kv.Key[1:]] = true
 				}
 			}

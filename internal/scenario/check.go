@@ -220,8 +220,10 @@ type checker struct {
 	// calls は調べている途中の関数についての仮定。
 	calls  map[string]*assumption
 	limits map[string]LimitUse
-	// deferred は、関数の仮定が固まるまで出すのを待つエラー(仮定の型から出たエラーかもしれないため)。
+	// deferred は、繰り返しと関数の型が固まるまで出すのを待つエラー(途中の型から出たエラーかもしれないため)。
+	// fixing は、型が固まるまで調べ直している繰り返しと関数の数。
 	deferred []Problem
+	fixing   int
 }
 
 type state struct {
@@ -518,7 +520,7 @@ func (c *checker) eval(step string, e *Expr, st *state) Value {
 	t := e.Infer(env)
 	if !t.Unknown && t.Kinds == 0 {
 		p := Problem{Step: step, Message: fmt.Sprintf("式 %s は値を返しません(実行するといつも失敗します)", e.Src)}
-		if len(c.calls) > 0 {
+		if c.fixing > 0 {
 			c.deferred = append(c.deferred, p)
 		} else {
 			c.errorf(p.Step, "%s", p.Message)
@@ -610,8 +612,12 @@ func taintAll(st *state, sources []string) *state {
 }
 
 func (c *checker) loop(s *Step, st *state, fr *frame, enter func(*state) *state) *state {
+	c.fixing++
+	defer c.settled()
+	mark := len(c.deferred)
 	cur := st
 	for pass := 0; ; pass++ {
+		c.deferred = c.deferred[:mark] // 前の型で出たエラーは捨てる
 		widen := pass >= maxLoopPasses
 		if widen {
 			cur = withUnknownTypes(cur)
@@ -624,6 +630,17 @@ func (c *checker) loop(s *Step, st *state, fr *frame, enter func(*state) *state)
 			return next
 		}
 		cur = next
+	}
+}
+
+// settled は、繰り返しか関数の型が固まったときに呼ぶ。すべて固まったら、待っていたエラーを出す。
+func (c *checker) settled() {
+	c.fixing--
+	if c.fixing == 0 {
+		for _, p := range c.deferred {
+			c.errorf(p.Step, "%s", p.Message)
+		}
+		c.deferred = nil
 	}
 }
 
@@ -642,12 +659,15 @@ func withUnknownTypes(st *state) *state {
 // 仮定している戻り値と、関数を終えたときの集まりを返す。
 func (c *checker) callResult(name string, f *Function, inner *state) (Value, *state) {
 	if a, ok := c.calls[name]; ok {
+		a.recursed = true
 		a.args = join(a.args, inner)
 		return a.ret, join(inner, &state{pools: a.pools})
 	}
 	defer delete(c.calls, name)
 	a := &assumption{ret: Value{Type: never}}
 	c.calls[name] = a
+	c.fixing++
+	defer c.settled()
 	mark := len(c.deferred)
 	for pass := 0; ; pass++ {
 		c.deferred = c.deferred[:mark] // 前の仮定で出たエラーは捨てる
@@ -671,14 +691,9 @@ func (c *checker) callResult(name string, f *Function, inner *state) (Value, *st
 		if widen {
 			next = withUnknownTypes(next)
 		}
-		if a.ret.Type.String() == prev.Type.String() && slices.Equal(a.ret.Sources, prev.Sources) && next.equal(args) &&
+		// 再帰しなければ、仮定を使っていないので 1 回で決まる。
+		if !a.recursed || a.ret.Type.String() == prev.Type.String() && slices.Equal(a.ret.Sources, prev.Sources) && next.equal(args) &&
 			maps.EqualFunc(a.pools, prevPools, slices.Equal) {
-			if len(c.calls) == 1 { // 仮定がすべて固まった
-				for _, p := range c.deferred {
-					c.errorf(p.Step, "%s", p.Message)
-				}
-				c.deferred = nil
-			}
 			return a.ret, out
 		}
 	}
@@ -688,6 +703,8 @@ func (c *checker) callResult(name string, f *Function, inner *state) (Value, *st
 type assumption struct {
 	ret  Value
 	args *state
+	// recursed は、調べている間に再帰して仮定を使ったか。
+	recursed bool
 	// pools は関数を終えたときの集まり(作業フォルダのファイルなど)。再帰した呼び出しの結果に使う。
 	pools map[string][]string
 }

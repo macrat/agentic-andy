@@ -415,11 +415,20 @@ func flatten(t *Type, leaves bool) *Type {
 	if t.Unknown {
 		return TArray(TUnknown)
 	}
-	c := t.elems()
+	if t.Kinds&(KArray|KObject) == 0 {
+		return never // 配列とオブジェクトのほかは平らにできない
+	}
+	// 平らにするのは配列とオブジェクトの値の中の配列だけで、中のオブジェクトはそのまま残す。
+	c := t.children()
 	if c == nil {
 		return TArray(nil)
 	}
-	all := deep(c)
+	all := fixpoint(c, func(x *Type) *Type {
+		if e := x.elems(); e != nil {
+			return e
+		}
+		return never
+	})
 	if leaves {
 		return arrayOf(without(all, KArray))
 	}

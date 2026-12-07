@@ -84,14 +84,16 @@ func Open(dir string) (*DB, error) {
 }
 
 // private はファイルを本人だけが読み書きできるようにする。権限を変えられないファイルシステムでも、
-// もう本人だけになっていればよい。
+// ファイルかそれを入れたフォルダが、もう本人だけのものになっていればよい。
 func private(path string) error {
 	err := os.Chmod(path, 0o600)
 	if err == nil {
 		return nil
 	}
-	if info, serr := os.Stat(path); serr == nil && info.Mode().Perm()&0o077 == 0 {
-		return nil
+	for _, p := range []string{path, filepath.Dir(path)} {
+		if info, serr := os.Stat(p); serr == nil && info.Mode().Perm()&0o077 == 0 {
+			return nil
+		}
 	}
 	return err
 }

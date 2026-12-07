@@ -426,6 +426,9 @@ func (in *inferer) object(o *gojq.Object, input *Type) *Type {
 		case kv.KeyQuery != nil:
 			in.query(kv.KeyQuery, input)
 			known = false
+		case kv.Val != nil && strings.HasPrefix(kv.Key, "$"): // {$k: v} のキーは変数 $k の値
+			in.fn(&gojq.Func{Name: kv.Key}, input)
+			known = false
 		}
 		var vt *Type
 		switch {
