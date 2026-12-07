@@ -4,10 +4,14 @@ package instance
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"time"
 
 	"github.com/gofrs/flock"
 
@@ -74,4 +78,31 @@ func Open(dataDir string, lg *slog.Logger) (*app.App, func() error, error) {
 		return nil, nil, errors.Join(err, unlock())
 	}
 	return a, func() error { return errors.Join(a.Close(), unlock()) }, nil
+}
+
+// exitErrorFile は、画面を出したあとで知らせられなかった終了のときのエラーを、次に起動したときに知らせるために残すファイル。
+// andy.db を閉じられなかったときのものなので、andy.db には書かない。
+const exitErrorFile = "exit-errors.txt"
+
+// RecordExitError は、終了のときに知らせられなかったエラーを残す。
+func RecordExitError(dataDir string, err error) error {
+	f, ferr := os.OpenFile(filepath.Join(dataDir, exitErrorFile), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if ferr != nil {
+		return ferr
+	}
+	_, werr := fmt.Fprintf(f, "%s %s\n", time.Now().Format(time.DateTime), err)
+	return errors.Join(werr, f.Close())
+}
+
+// TakeExitErrors は、前に終了したときに残したエラーを読んで消す。なければ空。
+func TakeExitErrors(dataDir string) (string, error) {
+	path := filepath.Join(dataDir, exitErrorFile)
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(b)), os.Remove(path)
 }

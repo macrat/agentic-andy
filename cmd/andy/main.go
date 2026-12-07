@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/macrat/agentic-andy/internal/cli"
@@ -37,23 +38,45 @@ func main() {
 		os.Exit(2)
 	}
 	lg := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	a, closeApp, err := instance.Open(*dataDir, lg)
+	dir := *dataDir
+	if dir == "" {
+		d, err := instance.DefaultDataDir()
+		if err != nil {
+			gui.ShowError(err.Error())
+			os.Exit(1)
+		}
+		dir = d
+	}
+	a, closeApp, err := instance.Open(dir, lg)
 	if err != nil {
 		gui.ShowError(err.Error())
 		os.Exit(1)
+	}
+	if prev, err := instance.TakeExitErrors(dir); err != nil {
+		a.Alert("前回の終了のときのエラーを読めません", err)
+	} else if prev != "" {
+		a.Alert("前回の終了のときにエラーが起きました", errors.New(prev))
 	}
 	if err := a.Start(); err != nil {
 		gui.ShowError(errors.Join(err, closeApp()).Error())
 		os.Exit(1)
 	}
-	// 画面の「終了」で閉じる。OS のログアウトなどで終わったときは、ここで閉じる。
+	// 画面の「終了」で閉じる(閉じられなければ画面がダイアログで知らせる)。OS のログアウトなどで終わったときは、ここで閉じる。
 	closeOnce := sync.OnceValue(closeApp)
-	err = gui.Run(a, closeOnce, lg)
-	if cerr := closeOnce(); cerr != nil {
-		err = errors.Join(err, fmt.Errorf("データフォルダを正しく閉じられません: %w", cerr))
+	var closedByGUI atomic.Bool
+	err = gui.Run(a, func() error { closedByGUI.Store(true); return closeOnce() }, lg)
+	if !closedByGUI.Load() {
+		if cerr := closeOnce(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("データフォルダを正しく閉じられません: %w", cerr))
+		}
+	}
+	if err != nil && !gui.ShowError(err.Error()) {
+		// 画面がもうないので、次に起動したときに知らせる。
+		if rerr := instance.RecordExitError(dir, err); rerr != nil {
+			fmt.Fprintln(os.Stderr, "andy: 終了のときのエラーを残せません:", rerr)
+		}
 	}
 	if err != nil {
-		gui.ShowError(err.Error())
 		os.Exit(1)
 	}
 }

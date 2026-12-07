@@ -7,6 +7,9 @@ const TopicAlerts = "alerts"
 
 // alert は、andy.db を通さずに利用者に知らせる。andy.db に書けない・読めないときのように、
 // チャットに出せないトラブルに使う。利用者が閉じるまで、同じ知らせは重ねない。
+// Alert は、andy.db の外で見つかったトラブル(前の終了のときのエラーなど)を知らせる。
+func (a *App) Alert(msg string, err error) { a.alert(msg, err) }
+
 func (a *App) alert(msg string, err error) {
 	a.log.Error(msg, "err", err)
 	text := msg + ": " + err.Error()

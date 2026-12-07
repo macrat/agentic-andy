@@ -225,10 +225,11 @@ func (d dialogs) Open(title string) (string, error) {
 }
 
 // ShowError は起動できないことを、標準エラー出力とダイアログで知らせる(GUI で起動したときは標準エラー出力が見えないため)。
-func ShowError(msg string) {
+// 画面を出したあと(Wails のアプリは 1 つの実行で 1 度しか動かせない)などで、ダイアログを出せなければ false を返す。
+func ShowError(msg string) bool {
 	fmt.Fprintln(os.Stderr, "andy:", msg)
 	if application.Get() != nil {
-		return // Wails のアプリは 1 つの実行で 1 度しか動かせないので、画面を出した後はダイアログを出せない
+		return false
 	}
 	wa := application.New(application.Options{Name: "Agentic Andy"})
 	wa.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
@@ -237,5 +238,7 @@ func ShowError(msg string) {
 	})
 	if err := wa.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "andy: ダイアログを出せません:", err)
+		return false
 	}
+	return true
 }
