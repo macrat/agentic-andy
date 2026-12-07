@@ -12,8 +12,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -124,33 +122,27 @@ func (i *Instance) AlertExitErrors() {
 	}
 	const msg = "前回の終了のときにエラーが起きました"
 	text := msg + ": " + prev
-	// 知らせる前に購読して、出したこの知らせが閉じられたのを取りこぼさない。知らせを閉じている途中に知らせを
-	// 足さないよう、記録は別の goroutine で消す。
-	var shown atomic.Bool
-	var once sync.Once
-	dismissed := make(chan struct{})
+	// 知らせが変わるたびに、この知らせが閉じられたかを確かめる。知らせを閉じている途中に知らせを足さないよう、
+	// 記録は別の goroutine で消す。
+	changed := make(chan struct{}, 1)
 	unsubscribe := i.App.Subscribe(func(topic string, data any) {
-		switch {
-		case topic != app.TopicAlerts:
-		case data == text:
-			shown.Store(true)
-		case data == nil && shown.Load(): // 利用者がこの知らせを閉じた
-			once.Do(func() { close(dismissed) })
+		if topic == app.TopicAlerts {
+			select {
+			case changed <- struct{}{}:
+			default:
+			}
 		}
 	})
 	i.App.Alert(msg, errors.New(prev))
-	if slices.Contains(i.App.Alerts(), text) { // すでに出ていた同じ知らせは出し直さないので、ここで確かめる
-		shown.Store(true)
-	}
 	go func() {
 		defer unsubscribe()
-		select {
-		case <-dismissed:
-		case <-i.App.Done():
+		for slices.Contains(i.App.Alerts(), text) {
 			select {
-			case <-dismissed:
-			default:
-				return // 閉じる前に終わったので、次の起動でもう一度知らせる
+			case <-changed:
+			case <-i.App.Done():
+				if slices.Contains(i.App.Alerts(), text) {
+					return // 閉じる前に終わったので、次の起動でもう一度知らせる
+				}
 			}
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {

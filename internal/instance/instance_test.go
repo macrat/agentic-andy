@@ -73,4 +73,19 @@ func TestExitErrors(t *testing.T) {
 	if got := inst.App.Alerts(); len(got) != 0 {
 		t.Fatalf("二度知らせた: %q", got)
 	}
+
+	// 同じ知らせがすでに出ていても、閉じたら記録を消す。
+	if err := inst.RecordExitError(errors.New("三つめ")); err != nil {
+		t.Fatal(err)
+	}
+	inst.AlertExitErrors()
+	inst.AlertExitErrors()
+	inst.App.DismissAlerts()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatal("同じ知らせが出ていたときに、閉じても記録が残っている", err)
+		}
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -50,14 +51,14 @@ func (a *App) tick(last, now time.Time, scan *folderScan, tr *troubles) {
 	active, err := a.db.ActiveTriggers()
 	if tr.alert(a, troubleKey{at: "triggers"}, "スケジュールと監視フォルダのタスクを読めません", err) {
 		// 見られなかったので、前に見たものを覚えておく
-		tr.keep("")
-		scan.keep("")
+		tr.keep(scope{})
+		scan.keep(scope{})
 		return
 	}
 	for taskID, raw := range active {
 		triggers, err := parseTriggers(raw)
 		if tr.alert(a, troubleKey{taskID, "triggers"}, fmt.Sprintf("タスク「%s」を起動できません", a.taskTitle(taskID)), err) {
-			scan.keep(taskID)
+			scan.keep(scope{task: taskID})
 			continue
 		}
 		for _, trig := range triggers {
@@ -100,13 +101,22 @@ func (t *troubles) sweep() {
 	clear(t.touched)
 }
 
-// keep は、今回確かめられなかったタスク taskID(空ならすべて)のトラブルを覚えておく。
-func (t *troubles) keep(taskID string) {
+// keep は、今回確かめられなかった範囲 sc のトラブルを覚えておく。
+func (t *troubles) keep(sc scope) {
 	for k := range t.known {
-		if taskID == "" || k.task == taskID {
+		_, path, _ := strings.Cut(k.at, "\x00") // 監視フォルダのトラブルの場所は「種類\x00パス」
+		if sc.has(k.task, path) {
 			t.touched[k] = true
 		}
 	}
+}
+
+// scope は確かめる範囲。task が空ならすべてのタスク、folder が空ならタスクのすべての監視フォルダ。
+type scope struct{ task, folder string }
+
+// has は、タスク task のパス path(監視フォルダかその中のファイル)が範囲に入るか。
+func (s scope) has(task, path string) bool {
+	return (s.task == "" || task == s.task) && (s.folder == "" || path == s.folder || filepath.Dir(path) == s.folder)
 }
 
 // fresh は key を確かめた結果 err を覚え、起きたばかりか変わったトラブルかを返す。
@@ -158,17 +168,17 @@ func (s *folderScan) round() {
 	s.sizes, s.next = s.next, folderFiles{}
 }
 
-// keep は、今回見られなかったタスク taskID(空ならすべて)について、前の回で見たものを引き継ぐ。
-func (s *folderScan) keep(taskID string) {
+// keep は、今回見られなかった範囲 sc について、前の回で見たものを引き継ぐ。
+func (s *folderScan) keep(sc scope) {
 	if s == nil {
 		return
 	}
 	for k, v := range s.sizes {
-		if _, seen := s.next[k]; !seen && (taskID == "" || k.task == taskID) {
+		if _, seen := s.next[k]; !seen && sc.has(k.task, k.path) {
 			s.next[k] = v
 		}
 	}
-	s.troubles.keep(taskID)
+	s.troubles.keep(sc)
 }
 
 // folderFiles は監視フォルダで見たファイル(タスクとパスごと)。
@@ -185,14 +195,14 @@ type folderFile struct {
 // scanFolder は監視フォルダの、まだ渡していないファイルを 1 つずつ渡して起動する。
 func (a *App) scanFolder(taskID string, trig Trigger, scan *folderScan) {
 	sizes, next, tr := scan.sizes, scan.next, scan.troubles
-	folder := trig.Folder
+	folder := filepath.Clean(trig.Folder)
 	entries, err := os.ReadDir(folder)
 	// 読めない間は監視できないので、読めなくなったときに知らせる(同じフォルダを見るトリガーが複数あっても一度だけ)。
 	if tr.fresh(troubleKey{taskID, "folder\x00" + folder}, err) {
 		a.notify(fmt.Sprintf("タスク「%s」の監視フォルダ %s を読めないので、監視できません: %v", a.taskTitle(taskID), folder, err))
 	}
 	if err != nil {
-		scan.keep(taskID) // 見られなかったので、前に見たものを覚えておく
+		scan.keep(scope{taskID, folder}) // 見られなかったので、前に見たものを覚えておく
 		return
 	}
 	for _, e := range entries {

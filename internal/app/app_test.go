@@ -1175,7 +1175,7 @@ func TestTroublesAlertWhenTheErrorChanges(t *testing.T) {
 		t.Fatal("トラブルが変わったら知らせる")
 	}
 	tr.sweep()
-	tr.keep("t") // 確かめられなかった回は覚えておく
+	tr.keep(scope{task: "t"}) // 確かめられなかった回は覚えておく
 	tr.sweep()
 	if tr.fresh(key, errors.New("disk I/O error")) {
 		t.Fatal("確かめられなかった回のあとに知らせ直しています")
@@ -1199,5 +1199,42 @@ func TestFolderSourceAtTheRoot(t *testing.T) {
 	}
 	if got := (Trigger{Type: TriggerFolder, Folder: root + "in", Pattern: ".."}).source(); got != scenario.SrcFolder(root+"in"+sep+"..") {
 		t.Fatalf("%q", got)
+	}
+}
+
+// 監視フォルダの 1 つが読めなくても、同じタスクのほかの監視フォルダのファイルは渡す。
+func TestFolderTriggerWithAnUnreadableFolder(t *testing.T) {
+	a, _ := openApp(t)
+	gone, folder := filepath.Join(t.TempDir(), "gone"), t.TempDir()
+	sp := spec(`[{"id": "r", "op": "file.read", "with": {"path": "$trigger.file // \"\""}, "as": "x"},
+		{"id": "s", "op": "store.set", "args": {"key": "got"}, "with": {"value": "$x"}}]`)
+	sp.Triggers = []Trigger{{Type: TriggerFolder, Folder: gone}, {Type: TriggerFolder, Folder: folder}}
+	if _, err := a.SaveTask(AuthorHuman, "", sp); err != nil {
+		t.Fatal(err)
+	}
+	fs, tr := newFolderScan(), newTroubles()
+	scan := func() {
+		fs.round()
+		a.tick(time.Now(), time.Now(), fs, tr)
+		tr.sweep()
+		fs.troubles.sweep()
+	}
+	scan()
+	p := filepath.Join(folder, "a.txt")
+	os.WriteFile(p, []byte("hello"), 0o600)
+	old := time.Now().Add(-time.Minute)
+	os.Chtimes(p, old, old)
+	scan() // 大きさを覚える
+	scan()
+	waitFor(t, "読めない監視フォルダがあると、ほかの監視フォルダのファイルを渡さない", func() bool { v, _, _ := a.db.StoreGet("got"); return v == "hello" })
+	n := 0
+	msgs, _ := a.db.Chat(0, 100)
+	for _, m := range msgs {
+		if strings.Contains(m.Text, "監視フォルダ "+gone+" を読めない") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("読めない監視フォルダの知らせが %d 回", n)
 	}
 }
