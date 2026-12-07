@@ -219,10 +219,10 @@ type subScenarioArgs struct {
 }
 
 type jevArgs struct {
-	State      any            `json:"state" jsonschema:"判定の対象(文字列か JSON)"`
-	Questions  map[string]any `json:"questions" jsonschema:"問いの名前と問い"`
-	Images     []string       `json:"images,omitempty" jsonschema:"作業フォルダの PNG/JPEG のパス。state の中で $image0 のように順番で参照する"`
-	Model      string         `json:"model,omitempty" jsonschema:"既定 jev-latest"`
+	State     any            `json:"state" jsonschema:"判定の対象(文字列か JSON)"`
+	Questions map[string]any `json:"questions" jsonschema:"問いの名前と問い"`
+	Images    []string       `json:"images,omitempty" jsonschema:"作業フォルダの PNG/JPEG のパス。state の中で $image0 のように順番で参照する"`
+	Model     string         `json:"model,omitempty" jsonschema:"既定 jev-latest"`
 }
 
 // tools は llm.chat の LLM に渡すツール。
