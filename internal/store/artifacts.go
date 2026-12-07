@@ -36,20 +36,19 @@ func artifactName(name string) (string, error) {
 }
 
 func (d *DB) contentRoot() (*os.Root, error) {
-	p := filepath.Join(d.dir, contentDir)
-	err := os.Mkdir(p, 0o700)
-	if err == nil {
-		// 作ったフォルダも電源断で消えないように。できなければ作り直す
-		if err = syncDir(os.Open(d.dir)); err != nil {
-			err = errors.Join(err, os.Remove(p))
-		}
-	} else if errors.Is(err, os.ErrExist) {
-		err = nil
+	return os.OpenRoot(filepath.Join(d.dir, contentDir))
+}
+
+// makeContentDir は、データフォルダ dir に contentDir がなければ作り、電源断で消えないようにする。
+func makeContentDir(dir string) error {
+	err := os.Mkdir(filepath.Join(dir, contentDir), 0o700)
+	if errors.Is(err, os.ErrExist) {
+		return nil
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return os.OpenRoot(p)
+	return syncDir(func() (*os.File, error) { return os.Open(dir) })
 }
 
 // ArtifactSave はアーティファクトを保存する。同じ名前があれば置き換える。
@@ -99,7 +98,7 @@ func writeContent(root *os.Root, data []byte) (string, error) {
 	}
 	err = errors.Join(err, f.Close())
 	if err == nil {
-		err = syncDir(root.Open("."))
+		err = syncDir(func() (*os.File, error) { return root.Open(".") })
 	}
 	if err != nil {
 		return "", errors.Join(err, removeIfExists(root, file))
@@ -108,12 +107,13 @@ func writeContent(root *os.Root, data []byte) (string, error) {
 }
 
 // syncDir は、開いたフォルダの中のファイルの作成がディスクに届くまで待つ。
-func syncDir(f *os.File, err error) error {
+func syncDir(open func() (*os.File, error)) error {
+	if runtime.GOOS == "windows" { // NTFS はフォルダの変更をジャーナルに残し、フォルダは Sync できない
+		return nil
+	}
+	f, err := open()
 	if err != nil {
 		return err
-	}
-	if runtime.GOOS == "windows" { // NTFS はフォルダの変更をジャーナルに残し、フォルダは Sync できない
-		return f.Close()
 	}
 	return errors.Join(f.Sync(), f.Close())
 }
@@ -136,8 +136,7 @@ func (d *DB) ArtifactRead(name string) ([]byte, error) {
 	}
 	defer root.Close()
 	// 読む前に置き換えられたり移されたりして前の中身が消えたら、新しい中身を読み直す。
-	tried, missing := false, ""
-	for {
+	for range 3 {
 		var file string
 		err := d.db.QueryRow(`SELECT file FROM artifacts WHERE name = ?`, name).Scan(&file)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -150,11 +149,8 @@ func (d *DB) ArtifactRead(name string) ([]byte, error) {
 		if !errors.Is(err, os.ErrNotExist) {
 			return b, err
 		}
-		if tried && file == missing { // 置き換えられていないのに、中身がない
-			return nil, fmt.Errorf("アーティファクト %s の中身のファイルがありません(データフォルダから消されたかもしれません)", name)
-		}
-		tried, missing = true, file
 	}
+	return nil, fmt.Errorf("アーティファクト %s の中身のファイルがありません(データフォルダから消されたかもしれません)", name)
 }
 
 func (d *DB) readContent(root *os.Root, name, file string) ([]byte, error) {
@@ -291,6 +287,13 @@ func (d *DB) moveOne(from, to *os.Root, name string) error {
 	if err != nil {
 		return err
 	}
-	_, err = d.db.Exec(`UPDATE artifacts SET file = ?, size = ? WHERE name = ? AND file = ''`, file, len(data), name)
-	return err
+	res, err := d.db.Exec(`UPDATE artifacts SET file = ?, size = ? WHERE name = ? AND file = ''`, file, len(data), name)
+	var n int64
+	if err == nil {
+		n, err = res.RowsAffected()
+	}
+	if err != nil || n == 0 { // 移す前に保存し直された
+		return errors.Join(err, removeIfExists(to, file))
+	}
+	return nil
 }
