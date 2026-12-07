@@ -23,6 +23,16 @@ test.describe("初回セットアップ", () => {
     await page.getByRole("button", { name: "始める" }).click();
     await expect(page.getByPlaceholder(/依頼を書く/)).toBeVisible();
   });
+  test("つながらない URL では保存してエラーを示し、このまま進むか直すかを選べる", async ({ andy: { page, fake } }) => {
+    await page.getByLabel("接続先").selectOption("openai-compatible");
+    await page.getByLabel("URL").fill(fake + "/missing/v1");
+    await page.getByLabel("モデル").fill("model");
+    await page.getByRole("button", { name: "始める" }).click();
+    await expect(page.getByText(/保存しました。接続 openai-compatible につながりません/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "始める" })).toBeEnabled();
+    await page.getByRole("button", { name: "このまま進む" }).click();
+    await expect(page.getByPlaceholder(/依頼を書く/)).toBeVisible();
+  });
 });
 
 test("チャットの依頼からタスクを登録し、承認して、今すぐ実行できる", async ({ andy: { page, push } }) => {
