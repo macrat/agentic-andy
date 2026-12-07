@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"unicode"
 
 	"golang.org/x/term"
 
@@ -35,9 +36,9 @@ type IO struct {
 
 // StdIO は標準入出力。
 func StdIO() IO {
-	io := IO{In: os.Stdin, Out: os.Stdout, Err: os.Stderr}
+	std := IO{In: os.Stdin, Out: os.Stdout, Err: os.Stderr}
 	if fd := int(os.Stdin.Fd()); term.IsTerminal(fd) {
-		io.ReadSecret = func(ctx context.Context) (string, error) {
+		std.ReadSecret = func(ctx context.Context) (string, error) {
 			// 読み始める前に表示を止めておく(止めた途中で戻しても、あとから止め直されない)。
 			restore, err := noEcho(fd)
 			if err != nil {
@@ -46,10 +47,14 @@ func StdIO() IO {
 			defer restore()
 			fmt.Fprint(os.Stderr, "値: ")
 			defer fmt.Fprintln(os.Stderr)
-			return readLine(ctx, os.Stdin)
+			v, err := readLine(ctx, os.Stdin)
+			if errors.Is(err, io.EOF) {
+				err = errCanceled // 端末では、何も入れずに入力を終えるのは止めたとき(Ctrl+D、Windows の Ctrl+C)
+			}
+			return v, err
 		}
 	}
-	return io
+	return std
 }
 
 // errCanceled は、入力の途中で止められたこと。
@@ -441,6 +446,9 @@ func (c *cmdCtx) readSecret() (string, error) {
 	v, err := read()
 	if errors.Is(err, io.EOF) {
 		return "", errors.New("値を読めません(入力がありません)")
+	}
+	if err == nil && strings.ContainsFunc(v, unicode.IsControl) {
+		return "", errors.New("値に制御文字(矢印キーや Ctrl を押した文字など)が入っています。入れ直してください")
 	}
 	return v, err
 }

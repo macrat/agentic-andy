@@ -8,7 +8,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// 表示だけを止め、行の編集とシグナルは端末に任せる。戻せば元の設定になる。
+// 表示を止め、行の編集と Ctrl+C のシグナルは端末に任せる。戻せば元の設定になる。
 func TestNoEcho(t *testing.T) {
 	m, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
 	if err != nil {
@@ -45,9 +45,12 @@ func TestNoEcho(t *testing.T) {
 	if tm.Lflag&unix.ECHO != 0 || tm.Lflag&unix.ICANON == 0 || tm.Lflag&unix.ISIG == 0 {
 		t.Fatalf("%b", tm.Lflag)
 	}
+	if tm.Cc[unix.VQUIT] != vdisable || tm.Cc[unix.VSUSP] != vdisable || tm.Cc[unix.VINTR] == vdisable {
+		t.Fatalf("Ctrl+\\ と Ctrl+Z だけをシグナルにしない: %v", tm.Cc)
+	}
 	restore()
 	restored = true
-	if tm, err := unix.IoctlGetTermios(fd, ioctlGetTermios); err != nil || tm.Lflag&unix.ECHO == 0 {
+	if tm, err := unix.IoctlGetTermios(fd, ioctlGetTermios); err != nil || tm.Lflag&unix.ECHO == 0 || tm.Cc[unix.VSUSP] == vdisable {
 		t.Fatal("表示する設定に戻りません", err)
 	}
 }
