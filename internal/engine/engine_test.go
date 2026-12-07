@@ -1428,3 +1428,52 @@ func (j *crashJournal) Save(st *engine.State) error {
 	}
 	return j.Journal.Save(st)
 }
+
+// LLM のツールのシナリオの中で送ったステップの記録を残せず、そのまま落ちても、再開で一度だけ数える。
+func TestUncountedToolSendThenCrashIsCountedOnce(t *testing.T) {
+	j := &crashJournal{Journal: &testutil.Journal{}}
+	send := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.send"}, Sends: true,
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+			c.Sent("https://example.com", "送信")
+			return "ok", nil
+		}}
+	tool := parse(t, `{"steps": [{"id": "n", "op": "test.send"}]}`)
+	ai := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.ai"},
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+			c.RunScenario(ctx, tool, catalog(send))
+			return nil, errors.New("落ちました")
+		}}
+	s := parse(t, `{"steps": [{"id": "a", "op": "test.ai"}, {"id": "t", "set": {"n": "1"}}]}`)
+	m, _ := newMachine(t, s, catalog(ai))
+	// a>n の記録を残せず、それを残した直後に落ちる。
+	m.Journal = &downAfterSave{crashJournal: j, opLogFailsOnce: &opLogFailsOnce{Journal: j.Journal}}
+	m.Run(context.Background())
+	j.down = false
+	m2 := &engine.Machine{Scenario: s, Ops: catalog(ai), State: j.Restore(t), Journal: j, Env: m.Env}
+	if out := m2.Run(context.Background()); out.Status != engine.Succeeded {
+		t.Fatalf("%+v", out)
+	}
+	if n, _ := j.CountSince("a>n", time.Time{}); n != 1 {
+		t.Fatalf("上限の回数に %d 回数えました", n)
+	}
+}
+
+// downAfterSave は、記録を一度書けなかったあと、状態を一度だけ保存してから落ちる Journal。
+type downAfterSave struct {
+	*crashJournal
+	*opLogFailsOnce
+}
+
+func (j *downAfterSave) Log(e engine.Event) error { return j.opLogFailsOnce.Log(e) }
+
+func (j *downAfterSave) Save(st *engine.State) error {
+	err := j.crashJournal.Save(st)
+	if j.opLogFailsOnce.failed {
+		j.down = true
+	}
+	return err
+}
+
+func (j *downAfterSave) CountSince(step string, since time.Time) (int, error) {
+	return j.crashJournal.CountSince(step, since)
+}

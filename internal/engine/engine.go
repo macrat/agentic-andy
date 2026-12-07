@@ -935,8 +935,12 @@ func (m *Machine) countOp(step, op string, data any) {
 		step = root.parent.Step + ">" + step // subJournal と同じ id
 		root = root.caller()
 	}
-	root.State.Uncounted = append(root.State.Uncounted, Uncounted{Step: step, Op: op})
+	u := Uncounted{Step: step, Op: op}
+	root.State.Uncounted = append(root.State.Uncounted, u)
 	if root != m {
+		if t := root.State.Sending; t != nil && *t == u {
+			root.State.Sending = nil // 同じものを、送っている途中だったものとしても数えない
+		}
 		// 呼んだステップが終わるまで待たずに残す。保存できなくても、記録を残せないこの実行は失敗として知らせる。
 		_ = root.Journal.Save(root.State)
 	}
