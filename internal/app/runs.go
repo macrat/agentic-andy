@@ -116,13 +116,17 @@ func (a *App) startRun(run *store.Run, trigger RunTrigger, file string) (*store.
 	}
 	a.lifecycle.Lock()
 	defer a.lifecycle.Unlock()
-	if a.ctx.Err() != nil {
+	closing := a.ctx.Err() != nil
+	// 閉じる途中に起動したタスクは、記録だけして次の起動で始める。待つ人のいる単発実行は断る。
+	if a.closed || closing && run.TaskID == "" {
 		return nil, errors.Join(errClosing, os.RemoveAll(work))
 	}
 	if err := a.db.CreateRun(run); err != nil {
 		return nil, errors.Join(err, os.RemoveAll(work))
 	}
-	a.launch(run, s, engine.NewState(s, vars), nil)
+	if !closing {
+		a.launch(run, s, engine.NewState(s, vars), nil)
+	}
 	return run, nil
 }
 
@@ -540,6 +544,9 @@ func (a *App) decideFailure(runID, decision string) (*store.Run, error) {
 	}
 	switch decision {
 	case FailureFix:
+		if run.TaskID == "" {
+			return nil, errors.New("タスクでない実行は直せません")
+		}
 		run.Decision = FailureFix
 		return run, a.db.UpdateRun(run)
 	case FailureSkip:
@@ -613,12 +620,6 @@ func (a *App) recoverRuns() error {
 		}
 		var rec investigationRecord
 		if r.Investigation != nil && json.Unmarshal(r.Investigation, &rec) != nil {
-			if posted, err := a.db.HasCard(store.CardFailure, r.ID, time.Time{}); err != nil || posted {
-				if err != nil {
-					a.Alert(fmt.Sprintf("タスク「%s」の実行 %s が失敗しましたが、利用者に伝えたかを確かめられません", a.taskTitle(r.TaskID), r.ID), err)
-				}
-				continue // 失敗カードはもう出ているので、利用者が対応を決められる
-			}
 			// 読めない調査の結果は、消して調べ直す
 			if err := a.db.ClearInvestigation(r.ID); err != nil {
 				a.Alert(fmt.Sprintf("タスク「%s」の実行 %s の調べた結果を読めず、調べ直すこともできません", a.taskTitle(r.TaskID), r.ID), err)

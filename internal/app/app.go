@@ -46,6 +46,7 @@ type App struct {
 	active map[string]*activeRun
 	// lifecycle は、実行を始める・終える・中止する・アプリを閉じるのを一つずつにする。
 	lifecycle sync.Mutex
+	closed    bool // andy.db を閉じた。lifecycle で守る
 	alerts    []string
 
 	coord *coordinator
@@ -114,6 +115,9 @@ func (a *App) Close() error {
 	}
 	a.mu.Unlock()
 	a.wg.Wait()
+	a.lifecycle.Lock()
+	defer a.lifecycle.Unlock()
+	a.closed = true
 	return a.db.Close()
 }
 
