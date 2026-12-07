@@ -405,11 +405,11 @@ func TestFolderTrigger(t *testing.T) {
 	b := filepath.Join(folder, "b.txt")
 	os.WriteFile(b, []byte("second"), 0o600)
 	os.Chtimes(b, old, old)
-	t.Setenv("TMPDIR", filepath.Join(folder, "missing")) // 作業フォルダを作れない
+	setTempDir(t, filepath.Join(folder, "missing")) // 作業フォルダを作れない
 	scan()
 	scan()
 	scan()
-	t.Setenv("TMPDIR", t.TempDir())
+	setTempDir(t, t.TempDir())
 	if !chatContains(t, a, "b.txt で起動できませんでした") {
 		t.Fatal("起動できなかったことを知らせない")
 	}
@@ -773,6 +773,13 @@ func TestWaitingRunThatCannotContinueFails(t *testing.T) {
 
 // andy.db に書けない・読めないときは、チャットに出せないので、andy.db を通さずに知らせる。
 // 同じ知らせは、利用者が閉じるまで重ねない。
+// setTempDir は os.TempDir が返すフォルダを変える(Windows は TMP、ほかは TMPDIR を読む)。
+func setTempDir(t *testing.T, dir string) {
+	for _, k := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(k, dir)
+	}
+}
+
 func TestAlertWhenAndyDBFails(t *testing.T) {
 	a, _ := openApp(t)
 	var mu sync.Mutex
@@ -803,11 +810,12 @@ func TestAlertWhenAndyDBFails(t *testing.T) {
 		count(alerts, "タスク「日報」を起動できませんでした: ブラウザがありません(チャットに出せません): ") != 1 {
 		t.Fatalf("知らせ: %q", alerts)
 	}
-	mu.Lock()
-	if !slices.Equal(published, alerts) {
-		t.Errorf("画面に伝えた知らせ: %q", published)
-	}
-	mu.Unlock()
+	// 知らせは足してから伝えるので、裏で増えた知らせ(コーディネーターが答えられないなど)が伝わるのを待って比べる。
+	waitFor(t, "画面に伝えた知らせが Alerts と合わない", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Equal(published, a.Alerts())
+	})
 
 	a.DismissAlerts()
 	if got := a.Alerts(); len(got) != 0 {
