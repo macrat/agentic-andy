@@ -59,7 +59,7 @@ export function timeText(iso?: string): string {
 
 export const authorLabel = { human: "人", ai: "AI", import: "インポート" } as const;
 
-const triggerTypeLabel: Record<string, string> = { schedule: "スケジュール", folder: "監視フォルダ", manual: "手動", oneshot: "単発実行" };
+const triggerTypeLabel: Record<string, string> = { schedule: "スケジュール", folder: "監視フォルダ", manual: "手動", oneshot: "単発実行", probe: "調査" };
 
 export function triggerKind(trigger?: Record<string, unknown>): string {
   const t = String(trigger?.type ?? "");

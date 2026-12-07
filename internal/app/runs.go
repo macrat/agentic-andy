@@ -56,7 +56,7 @@ type RunTrigger struct {
 	Time    string `json:"time,omitempty"`    // schedule の予定時刻
 	File    string `json:"file,omitempty"`    // folder のファイル(作業フォルダの中のパス)
 	Name    string `json:"name,omitempty"`    // folder のファイル名
-	Purpose string `json:"purpose,omitempty"` // oneshot の目的
+	Purpose string `json:"purpose,omitempty"` // oneshot と probe の目的
 }
 
 // きっかけの種類のうち、トリガーでないもの。
@@ -112,6 +112,11 @@ func (a *App) startRun(run *store.Run, trigger RunTrigger, file string) (*store.
 	vars, err := triggerVars(run.Trigger)
 	if err != nil {
 		return nil, errors.Join(err, os.RemoveAll(work))
+	}
+	a.lifecycle.Lock()
+	defer a.lifecycle.Unlock()
+	if a.ctx.Err() != nil {
+		return nil, errors.Join(errors.New("終了しています"), os.RemoveAll(work))
 	}
 	if err := a.db.CreateRun(run); err != nil {
 		return nil, errors.Join(err, os.RemoveAll(work))
@@ -262,6 +267,9 @@ func (a *App) settle(ar *activeRun, run *store.Run, out engine.Outcome) {
 		run.WaitUntil = &w
 	}
 	err := a.db.UpdateRun(run)
+	if out.Status == engine.Waiting {
+		a.wakeAt(run.ID, out.WaitUntil) // 待機を中止されてからタイマーを掛けないように、保存と一緒に
+	}
 	a.lifecycle.Unlock()
 	if err != nil {
 		a.Alert(fmt.Sprintf("タスク「%s」の実行 %s の結果を保存できません", a.taskTitle(run.TaskID), run.ID), err)
@@ -270,7 +278,6 @@ func (a *App) settle(ar *activeRun, run *store.Run, out engine.Outcome) {
 	case run.Ended():
 		a.release(run.ID, true)
 	case out.Status == engine.Waiting:
-		a.wakeAt(run.ID, out.WaitUntil)
 	default: // タスクの失敗
 		a.goBackground(func(ctx context.Context) { a.investigate(ctx, run.ID) })
 	}
@@ -474,50 +481,58 @@ func (a *App) endStoppedLocked(run *store.Run, status, decision string) error {
 
 // DecideFailure は失敗カードのボタンを押したときの処理。
 func (a *App) DecideFailure(runID, decision string) error {
-	run, err := a.db.Run(runID)
+	run, err := a.decideFailure(runID, decision)
+	if err != nil || decision != FailureFix {
+		return err
+	}
+	a.bus.Publish(TopicChat, nil)
+	a.bus.Publish(TopicRuns, runID)
+	t, err := a.db.Task(run.TaskID)
 	if err != nil {
 		return err
 	}
+	// 失敗のあとにタスクがもう直っていれば(調査セッションや人が直したとき)、そのバージョンですぐ続ける。
+	if t.ActiveVersion != run.Version {
+		if err := a.Resume(runID); err != nil {
+			if !a.stillStopped(runID) { // ほかで再開した(か、アプリを閉じている)
+				return nil
+			}
+			// 今のバージョンでは続けられないので、コーディネーターに直してもらう。
+			a.coord.wake(fixRequest(run) + fmt.Sprintf("\nいま有効なバージョン %d では続けられません: %s", t.ActiveVersion, err))
+			return nil
+		}
+		a.coord.note(fmt.Sprintf("利用者が実行 %s の失敗に「修正」を選び、タスク「%s」はすでに直っていたので、バージョン %d で続けました。", runID, t.Title, t.ActiveVersion))
+		return nil
+	}
+	a.coord.wake(fixRequest(run))
+	return nil
+}
+
+// decideFailure は、まだ対応の決まっていない失敗に decision を記録する。スキップと無効化は実行を終わらせる。
+func (a *App) decideFailure(runID, decision string) (*store.Run, error) {
+	a.lifecycle.Lock()
+	defer a.lifecycle.Unlock()
+	run, err := a.db.Run(runID)
+	if err != nil {
+		return nil, err
+	}
 	if run.Status != store.RunFailed || run.Decision != "" {
-		return errors.New("この失敗はすでに対応が決まっています")
+		return nil, errors.New("この失敗はすでに対応が決まっています")
 	}
 	switch decision {
 	case FailureFix:
-		t, err := a.db.Task(run.TaskID)
-		if err != nil {
-			return err
-		}
 		run.Decision = FailureFix
-		if err := a.db.UpdateRun(run); err != nil {
-			return err
-		}
-		a.bus.Publish(TopicChat, nil)
-		a.bus.Publish(TopicRuns, runID)
-		// 失敗のあとにタスクがもう直っていれば(調査セッションや人が直したとき)、そのバージョンですぐ続ける。
-		if t.ActiveVersion != run.Version {
-			if err := a.Resume(runID); err != nil {
-				if !a.stillStopped(runID) { // ほかで再開した(か、アプリを閉じている)
-					return nil
-				}
-				// 今のバージョンでは続けられないので、コーディネーターに直してもらう。
-				a.coord.wake(fixRequest(run) + fmt.Sprintf("\nいま有効なバージョン %d では続けられません: %s", t.ActiveVersion, err))
-				return nil
-			}
-			a.coord.note(fmt.Sprintf("利用者が実行 %s の失敗に「修正」を選び、タスク「%s」はすでに直っていたので、バージョン %d で続けました。", runID, t.Title, t.ActiveVersion))
-			return nil
-		}
-		a.coord.wake(fixRequest(run))
-		return nil
+		return run, a.db.UpdateRun(run)
 	case FailureSkip:
-		return a.endStopped(run, store.RunCanceled, FailureSkip)
+		return run, a.endStoppedLocked(run, store.RunCanceled, FailureSkip)
 	case FailureDisable:
 		if err := a.db.SetEnabled(run.TaskID, false); err != nil {
-			return err
+			return nil, err
 		}
 		a.bus.Publish(TopicTasks, run.TaskID)
-		return a.endStopped(run, store.RunCanceled, FailureDisable)
+		return run, a.endStoppedLocked(run, store.RunCanceled, FailureDisable)
 	}
-	return fmt.Errorf("失敗への対応 %q はありません", decision)
+	return nil, fmt.Errorf("失敗への対応 %q はありません", decision)
 }
 
 // versionActivated は、タスクの有効なバージョンが変わったときに、修正を待っていた実行を新しいバージョンで再開する。
@@ -563,13 +578,12 @@ func (a *App) recoverRuns() error {
 	if err != nil {
 		return err
 	}
+	waiting, err := a.db.RunsByStatus(store.RunWaiting)
+	if err != nil {
+		return err
+	}
+	running, waiting = a.cancelProbes(running), a.cancelProbes(waiting)
 	for _, r := range running {
-		if isProbe(r) { // 待っていた調査はもうないので、続けない
-			if err := a.endStopped(r, store.RunCanceled, ""); err != nil {
-				a.Alert(fmt.Sprintf("調査のための実行 %s を中止できません", r.ID), err)
-			}
-			continue
-		}
 		if err := a.Resume(r.ID); err != nil {
 			a.failToContinue(r.ID, "前回の実行を再開できません: "+err.Error())
 		}
@@ -587,10 +601,6 @@ func (a *App) recoverRuns() error {
 			a.reportFailure(r)
 		}
 	}
-	waiting, err := a.db.RunsByStatus(store.RunWaiting)
-	if err != nil {
-		return err
-	}
 	for _, r := range waiting {
 		at := time.Now()
 		if r.WaitUntil != nil {
@@ -601,6 +611,19 @@ func (a *App) recoverRuns() error {
 	return nil
 }
 
+// cancelProbes は、前回の調査の単発実行を中止し(待っていた調査はもうない)、ほかの実行を返す。
+func (a *App) cancelProbes(runs []*store.Run) []*store.Run {
+	var rest []*store.Run
+	for _, r := range runs {
+		if !isProbe(r) {
+			rest = append(rest, r)
+		} else if err := a.endStopped(r, store.RunCanceled, ""); err != nil {
+			a.Alert(fmt.Sprintf("調査のための実行 %s を中止できません", r.ID), err)
+		}
+	}
+	return rest
+}
+
 func isProbe(r *store.Run) bool {
 	var t RunTrigger
 	return json.Unmarshal(r.Trigger, &t) == nil && t.Type == TriggerProbe
@@ -609,8 +632,8 @@ func isProbe(r *store.Run) bool {
 // failureReported は、実行の今の失敗の失敗カードを出したか。
 func (a *App) failureReported(r *store.Run) (bool, error) {
 	var rec investigationRecord
-	if json.Unmarshal(r.Investigation, &rec) != nil {
-		return false, nil // 読めない結果は reportFailure が読めないこととして伝える
+	if json.Unmarshal(r.Investigation, &rec) != nil { // 読めない結果は、いつかのカードを出したかで決める
+		return a.db.HasCard(store.CardFailure, r.ID, time.Time{})
 	}
 	return a.db.HasCard(store.CardFailure, r.ID, rec.At)
 }
