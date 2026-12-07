@@ -151,7 +151,10 @@ func (a *App) Decide(id, decision string, edited json.RawMessage) error {
 	var oneShot oneShotPayload
 	if ap.Kind == store.ApprovalOneShot {
 		if err := json.Unmarshal(ap.Payload, &oneShot); err != nil {
-			return err
+			if approved {
+				return fmt.Errorf("承認するシナリオを読めないので承認できません: %w", err)
+			}
+			oneShot = oneShotPayload{Purpose: "読めません"} // 拒否はできるようにする
 		}
 		if len(edited) > 0 && approved {
 			_, rep := a.Check(edited, nil)

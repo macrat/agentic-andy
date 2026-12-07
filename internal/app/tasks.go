@@ -26,13 +26,16 @@ type Trigger struct {
 
 // source は、監視フォルダのトリガーで受け取るファイルの出どころ。パターンで受け取るファイルが変わるので、パターンも含める
 // (パターンを広げる変更も承認を求めるため)。
-func (t Trigger) source() string {
+func (t Trigger) source() string { return scenario.SrcFolder(t.location()) }
+
+// location は監視フォルダ(パターンがあれば、その後ろにパターン)。
+func (t Trigger) location() string {
 	if t.Pattern == "" {
-		return scenario.SrcFolder(filepath.Clean(t.Folder))
+		return filepath.Clean(t.Folder)
 	}
 	// Join は「.」や「..」のパターンをパスとして解釈してしまうので、名前のまま後ろに付ける。
 	sep := string(filepath.Separator)
-	return scenario.SrcFolder(strings.TrimSuffix(filepath.Clean(t.Folder), sep) + sep + t.Pattern)
+	return strings.TrimSuffix(filepath.Clean(t.Folder), sep) + sep + t.Pattern
 }
 
 // matches は、監視フォルダのファイルの名前が pattern に当てはまるか(pattern は validate で確かめてある)。

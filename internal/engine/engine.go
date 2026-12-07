@@ -461,6 +461,9 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 			}
 		}
 		m.log(Event{Step: p, Kind: EventUncertain, Message: "送ったあとで止まったため、二重に送らないよう、送信済みとみなして次のステップから続けます"})
+		if ix, ok := m.index[p]; ok {
+			m.log(Event{Step: p, Kind: EventOp, Message: ix.step.Op}) // 送ったものとして、上限の回数に数える
+		}
 		if err := m.takeLogErr(); err != nil {
 			return Outcome{Status: Failed, Step: p, Error: err.Err.Error()}
 		}
@@ -732,9 +735,10 @@ func (m *Machine) step(ctx context.Context) (bool, any, error) {
 
 const maxCallDepth = 200
 
-// endOfBlock はステップの列の終わりに来たときの処理。繰り返しなら次の回へ進む。
+// endOfBlock はステップの列の終わりに来たときの処理。繰り返しなら次の回へ進む(直したシナリオで繰り返しの中が
+// 空になっていれば、始めるときと同じく繰り返さない)。
 func (m *Machine) endOfBlock(ctx context.Context, fr *Frame, cur *Cursor) error {
-	if lp := cur.Loop; lp != nil {
+	if lp := cur.Loop; lp != nil && len(m.index[lp.Step].step.Do) > 0 {
 		s := m.index[lp.Step].step
 		switch s.Kind() {
 		case scenario.KindFor:

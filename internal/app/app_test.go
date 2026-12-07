@@ -1255,3 +1255,17 @@ func TestJournalKeepsStateWhenSaveFails(t *testing.T) {
 		t.Fatalf("保存できなかった状態: %s", run.State)
 	}
 }
+
+// 単発実行の承認カードのシナリオを読めなくても、拒否はできる(承認はできない)。
+func TestRejectUnreadableOneShot(t *testing.T) {
+	a, _ := openApp(t)
+	if err := a.db.CreateApproval(&store.Approval{ID: "x", Kind: store.ApprovalOneShot, Payload: json.RawMessage(`[]`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Decide("x", DecisionOnce, nil); err == nil || !strings.Contains(err.Error(), "読めない") {
+		t.Fatal(err)
+	}
+	if err := a.Decide("x", DecisionReject, nil); err != nil {
+		t.Fatal(err)
+	}
+}

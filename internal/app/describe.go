@@ -1,9 +1,7 @@
 package app
 
 import (
-	"cmp"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/macrat/agentic-andy/internal/scenario"
@@ -80,7 +78,7 @@ func DescribeReport(r *scenario.Report, triggers []Trigger) string {
 			if t.Type == TriggerSchedule {
 				fmt.Fprintf(&b, "  - スケジュール %s\n", t.Cron)
 			} else {
-				fmt.Fprintf(&b, "  - 監視フォルダ %s\n", filepath.Join(t.Folder, cmp.Or(t.Pattern, "*")))
+				fmt.Fprintf(&b, "  - 監視フォルダ %s\n", t.location())
 			}
 		}
 	}

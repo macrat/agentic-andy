@@ -214,6 +214,28 @@ func TestRebaseDoesNotRepeatFinishedSteps(t *testing.T) {
 	}
 }
 
+// 直したシナリオで繰り返しの中を空にしたら、残りの回は繰り返さずに先へ進む。
+func TestRebaseOntoEmptiedLoop(t *testing.T) {
+	prev := parse(t, `{"steps": [
+		{"id": "l", "for": "x", "in": "[1, 2]", "do": [{"id": "bad", "fail": "\"壊れています\""}]},
+		{"id": "z", "set": {"done": "true"}}
+	], "output": "$done"}`)
+	m, j := newMachine(t, prev, catalog())
+	m.Run(context.Background())
+	fixed := parse(t, `{"steps": [
+		{"id": "l", "for": "x", "in": "[1, 2]", "do": []},
+		{"id": "z", "set": {"done": "true"}}
+	], "output": "$done"}`)
+	st := j.Restore(t)
+	if err := st.Rebase(prev, fixed); err != nil {
+		t.Fatal(err)
+	}
+	m2 := &engine.Machine{Scenario: fixed, Ops: catalog(), State: st, Journal: j, Env: m.Env}
+	if out := m2.Run(context.Background()); out.Status != engine.Succeeded || out.Output != true {
+		t.Fatalf("%+v", out)
+	}
+}
+
 // 終えたステップや送信の途中のステップを、直したシナリオで続きの位置より後ろに移したら、二重に実行しないよう再開を断る。
 func TestRebaseRefusesToRepeatMovedSteps(t *testing.T) {
 	prev := parse(t, `{"steps": [
@@ -508,6 +530,10 @@ func TestUncertainSendIsNotRepeated(t *testing.T) {
 	}
 	if j.Events[0].Kind != "uncertain" {
 		t.Fatalf("%+v", j.Events)
+	}
+	// 送ったものとして、上限の回数に数える。
+	if n, _ := j.CountSince("s", time.Time{}); n != 1 {
+		t.Fatalf("上限の回数に数えていません: %d", n)
 	}
 }
 
