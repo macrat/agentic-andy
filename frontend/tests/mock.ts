@@ -73,7 +73,10 @@ export function installMock(initial: { setupNeeded?: boolean } = {}) {
       for (const k of Object.keys(keys)) if (keys[k]) s.keys[k] = true;
       emit("settings");
     },
-    SetPaused: (p: boolean) => { s.paused = p; emit("settings"); },
+    SetPaused: (p: boolean) => {
+      if (s.failPause) throw new Error("一時停止を切り替えられません: disk full");
+      s.paused = p; emit("settings");
+    },
     Alerts: () => [...s.alerts],
     DismissAlerts: () => { s.alerts = []; emit("alerts"); },
     Secrets: () => s.secrets,

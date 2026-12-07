@@ -234,6 +234,33 @@ func TestFailedSendIsRetriedOnlyIfNothingWasSent(t *testing.T) {
 	}
 }
 
+// brokenLog は、記録(Log)だけが書けない Journal。
+type brokenLog struct{ *testutil.Journal }
+
+func (brokenLog) Log(engine.Event) error { return errors.New("disk full") }
+
+// 送ったものの記録を残せなければ、そのステップの失敗にして止める。再開しても二重に送らない。
+func TestRunFailsWhenTheRecordCannotBeSaved(t *testing.T) {
+	calls := 0
+	send := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.send"}, Sends: true,
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+			calls++
+			c.Sent("https://example.com", "送信")
+			return "ok", nil
+		}}
+	s := parse(t, `{"steps": [{"id": "s", "op": "test.send"}, {"id": "t", "set": {"n": "1"}}]}`)
+	m, j := newMachine(t, s, catalog(send))
+	m.Journal = brokenLog{j}
+	out := m.Run(context.Background())
+	if out.Status != engine.Failed || out.Step != "s" || out.Error != "実行の記録を保存できません: disk full" {
+		t.Fatalf("%+v", out)
+	}
+	m2 := &engine.Machine{Scenario: s, Ops: catalog(send), State: j.Restore(t), Journal: j, Env: m.Env}
+	if out := m2.Run(context.Background()); out.Status != engine.Succeeded || calls != 1 {
+		t.Fatalf("再開で二重に送りました: calls=%d %+v", calls, out)
+	}
+}
+
 func TestWaitAndResume(t *testing.T) {
 	s := parse(t, `{"steps": [
 		{"id": "a", "set": {"n": "1"}},

@@ -39,6 +39,7 @@ type session struct {
 	mu      sync.Mutex
 	allowed []string
 	blocked string
+	trouble error        // ページの見張りやダイアログへの答えで起きたエラー(次の操作のエラーとして返す)
 	dialog  dialogAnswer // 次に出るダイアログへの答え
 	dialogs []string     // 出たダイアログのメッセージ(takeDialogs で読むまで)
 }
@@ -172,7 +173,10 @@ func (s *session) init() error {
 			ans := s.dialog
 			s.mu.Unlock()
 			// Listen の中ではコマンドを送れないので、別の goroutine で答える。
-			go chromedp.Call(s.ctx, page.HandleJavaScriptDialog, page.HandleJavaScriptDialogParams{Accept: ans.accept, PromptText: ans.text})
+			go func() {
+				_, err := chromedp.Call(s.ctx, page.HandleJavaScriptDialog, page.HandleJavaScriptDialogParams{Accept: ans.accept, PromptText: ans.text})
+				s.fail("ページのダイアログに答えられません", err)
+			}()
 		}
 	}); err != nil {
 		return err
@@ -212,6 +216,7 @@ const sameTabJS = `(() => {
 func (s *session) guard(paused iter.Seq2[fetch.EventRequestPaused, error]) {
 	for ev, err := range paused {
 		if err != nil {
+			s.fail("許可していないオリジンへのページ移動を止める見張りが止まりました", err)
 			return
 		}
 		origin, oerr := scenario.OriginOf(ev.Request.URL)
@@ -221,6 +226,7 @@ func (s *session) guard(paused iter.Seq2[fetch.EventRequestPaused, error]) {
 			s.blocked = ev.Request.URL
 		}
 		s.mu.Unlock()
+		// 答えられないのは、読み込みが取り消されたか、ブラウザとの接続が切れたとき。前者は誰も待たず、後者は次の操作がエラーになる。
 		if ok {
 			_, _ = chromedp.Call(s.ctx, fetch.ContinueRequest, fetch.ContinueRequestParams{RequestID: ev.RequestID})
 		} else {
@@ -354,7 +360,27 @@ func runValue[T any](ctx context.Context, s *session, a chromedp.Action[T]) (T, 
 	return v, s.explain(err)
 }
 
+// fail は、操作の外(見張りやダイアログへの答え)で起きたエラーを、次の操作のエラーとして返すために残す。
+// ブラウザを閉じたことによるエラーは残さない。
+func (s *session) fail(msg string, err error) {
+	if err == nil || s.ctx.Err() != nil {
+		return
+	}
+	s.mu.Lock()
+	if s.trouble == nil {
+		s.trouble = fmt.Errorf("%s: %w", msg, err)
+	}
+	s.mu.Unlock()
+}
+
 func (s *session) explain(err error) error {
+	s.mu.Lock()
+	trouble := s.trouble
+	s.trouble = nil
+	s.mu.Unlock()
+	if trouble != nil {
+		return trouble
+	}
 	if b := s.takeBlocked(); b != "" {
 		return fmt.Errorf("許可していないオリジンへのページ移動を止めました: %s", b)
 	}

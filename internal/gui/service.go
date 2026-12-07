@@ -63,7 +63,9 @@ func (s *Service) Settings() (*SettingsView, error) {
 	}
 	v := &SettingsView{Settings: st, Keys: map[string]bool{}, Providers: app.Providers, LLMProviders: llm.Providers}
 	for _, c := range st.Connections {
-		v.Keys[c.Name] = s.a.HasConnectionKey(c.Name)
+		if v.Keys[c.Name], err = s.a.HasConnectionKey(c.Name); err != nil {
+			return nil, err
+		}
 	}
 	return v, nil
 }
@@ -75,8 +77,10 @@ func (s *Service) SaveSettings(st app.Settings, keys map[string]string) error {
 	if err != nil {
 		return err
 	}
-	if err := s.a.SaveSettings(&st); err != nil {
-		return err
+	var saved *app.SavedButError
+	saveErr := s.a.SaveSettings(&st)
+	if saveErr != nil && !errors.As(saveErr, &saved) {
+		return saveErr
 	}
 	var changed []string
 	for _, c := range st.Connections {
@@ -90,9 +94,9 @@ func (s *Service) SaveSettings(st app.Settings, keys map[string]string) error {
 		}
 	}
 	if err := s.a.CheckConnections(context.Background(), changed); err != nil {
-		return fmt.Errorf("保存しました。%w", err)
+		return errors.Join(saveErr, fmt.Errorf("保存しました。%w", err))
 	}
-	return nil
+	return saveErr
 }
 
 func (s *Service) SetPaused(paused bool) error { return s.a.SetPaused(paused) }

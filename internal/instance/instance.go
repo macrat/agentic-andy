@@ -41,7 +41,7 @@ func DefaultDataDir() (string, error) {
 var ErrRunning = errors.New("Agentic Andy はすでに起動しています(GUI か CLI が同じデータフォルダを使っています)")
 
 // Lock は同じデータフォルダを開くプロセスを 1 つに限る。返した関数でロックを外す。
-func Lock(dataDir string) (func(), error) {
+func Lock(dataDir string) (func() error, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -53,11 +53,11 @@ func Lock(dataDir string) (func(), error) {
 	if !ok {
 		return nil, ErrRunning
 	}
-	return func() { _ = l.Unlock() }, nil
+	return l.Unlock, nil
 }
 
 // Open はデータフォルダ(空なら OS ごとの既定の場所)をロックして App を開く。返した関数で閉じてロックを外す。
-func Open(dataDir string, lg *slog.Logger) (*app.App, func(), error) {
+func Open(dataDir string, lg *slog.Logger) (*app.App, func() error, error) {
 	if dataDir == "" {
 		d, err := DefaultDataDir()
 		if err != nil {
@@ -71,8 +71,7 @@ func Open(dataDir string, lg *slog.Logger) (*app.App, func(), error) {
 	}
 	a, err := app.Open(app.Options{DataDir: dataDir, Log: lg})
 	if err != nil {
-		unlock()
-		return nil, nil, err
+		return nil, nil, errors.Join(err, unlock())
 	}
-	return a, func() { a.Close(); unlock() }, nil
+	return a, func() error { return errors.Join(a.Close(), unlock()) }, nil
 }

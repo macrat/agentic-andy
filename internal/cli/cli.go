@@ -100,7 +100,7 @@ type usageError string
 
 func (e usageError) Error() string { return string(e) + "(andy help で使い方を表示)" }
 
-func run(ctx context.Context, dataDir string, args []string, io IO) error {
+func run(ctx context.Context, dataDir string, args []string, io IO) (err error) {
 	cmd, args := args[0], args[1:]
 	switch cmd {
 	case "check", "run", "task", "secret", "serve":
@@ -111,7 +111,11 @@ func run(ctx context.Context, dataDir string, args []string, io IO) error {
 	if err != nil {
 		return err
 	}
-	defer closeApp()
+	defer func() {
+		if cerr := closeApp(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("データフォルダを正しく閉じられません: %w", cerr))
+		}
+	}()
 	c := &cmdCtx{ctx: ctx, a: a, io: io}
 	switch cmd {
 	case "check":
@@ -297,7 +301,10 @@ func (c *cmdCtx) save(sub string, args []string) error {
 	if !*yes {
 		fmt.Fprintf(c.io.Err, "タスク「%s」\n%s", spec.Title, app.DescribeReport(rep, spec.Triggers))
 		fmt.Fprint(c.io.Err, "この内容で保存しますか? [y/N] ")
-		line, _ := bufio.NewReader(c.io.In).ReadString('\n')
+		line, err := bufio.NewReader(c.io.In).ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return fmt.Errorf("答えを読めません: %w", err)
+		}
 		if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
 			return errors.New("キャンセルしました")
 		}

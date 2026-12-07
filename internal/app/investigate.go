@@ -33,6 +33,7 @@ var investigationSchema = func() map[string]any {
 func (a *App) investigate(ctx context.Context, runID string) {
 	run, err := a.db.Run(runID)
 	if err != nil {
+		a.alert(fmt.Sprintf("実行 %s が失敗しましたが、調べるために読めません", runID), err)
 		return
 	}
 	rec := investigationRecord{Investigation: Investigation{Cause: run.Error, Confidence: "低"}}
@@ -68,7 +69,9 @@ func (a *App) investigateWithAI(ctx context.Context, run *store.Run, res *Invest
 // 聞いたあとに、失敗カードを出す。
 func (a *App) reportFailure(run *store.Run) {
 	var res investigationRecord
-	_ = json.Unmarshal(run.Investigation, &res)
+	if err := json.Unmarshal(run.Investigation, &res); err != nil {
+		a.alert(fmt.Sprintf("実行 %s の調べた結果を読めません", run.ID), err)
+	}
 	title := a.taskTitle(run.TaskID)
 	a.coord.enqueue(turn{
 		text: fmt.Sprintf("[お知らせ] タスク「%s」(%s)の実行 %s がステップ %s で失敗しました。\n%s\n"+

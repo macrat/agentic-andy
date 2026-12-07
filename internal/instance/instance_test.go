@@ -11,10 +11,14 @@ func TestLock(t *testing.T) {
 	if _, err := Lock(dir); err != ErrRunning {
 		t.Fatalf("二重に開ける: %v", err)
 	}
-	unlock()
+	if err := unlock(); err != nil {
+		t.Fatal(err)
+	}
 	u2, err := Lock(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	u2()
+	if err := u2(); err != nil {
+		t.Fatal(err)
+	}
 }

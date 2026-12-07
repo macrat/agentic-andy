@@ -2,8 +2,9 @@ package app
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -49,8 +50,11 @@ func (a *App) tick(last, now time.Time, sizes, next folderFiles) {
 		return
 	}
 	for taskID, raw := range active {
-		var triggers []Trigger
-		_ = json.Unmarshal(raw, &triggers)
+		triggers, err := parseTriggers(raw)
+		if err != nil {
+			a.alert(fmt.Sprintf("タスク「%s」を起動できません", a.taskTitle(taskID)), err)
+			continue
+		}
 		for _, tr := range triggers {
 			switch tr.Type {
 			case TriggerSchedule:
@@ -108,6 +112,9 @@ func (a *App) scanFolder(taskID, folder string, sizes, next folderFiles) {
 		}
 		info, err := e.Info()
 		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) { // 見ている間に消えたファイルは渡さない
+				a.alert(fmt.Sprintf("タスク「%s」の監視フォルダのファイル %s を読めません", a.taskTitle(taskID), e.Name()), err)
+			}
 			continue
 		}
 		path := filepath.Join(folder, e.Name())
@@ -123,6 +130,7 @@ func (a *App) scanFolder(taskID, folder string, sizes, next folderFiles) {
 		}
 		seen, err := a.db.FolderSeen(taskID, path, cur.size, cur.mtime)
 		if err != nil {
+			a.alert(fmt.Sprintf("タスク「%s」の監視フォルダのファイル %s を渡せません", a.taskTitle(taskID), path), err)
 			continue
 		}
 		cur.handled = true

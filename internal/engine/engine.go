@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/macrat/agentic-andy/internal/scenario"
@@ -180,6 +181,9 @@ type Machine struct {
 	blocks map[string]scenario.Block
 	exprs  map[string]*scenario.Expr
 	main   []string
+
+	logMu  sync.Mutex
+	logErr *StepError // 記録を残せなかった最初のエラー
 }
 
 type loc struct {
@@ -273,6 +277,9 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 	if p := m.State.Pending; p != "" {
 		// 送信の途中で止まったステップは、二重に送らないように送信済みとみなして先へ進む。
 		m.log(Event{Step: p, Kind: EventUncertain, Message: "送信の途中で止まったため、送信済みとみなして次のステップから続けます"})
+		if err := m.takeLogErr(); err != nil {
+			return Outcome{Status: Failed, Step: p, Error: err.Err.Error()}
+		}
 		m.State.Pending = ""
 		if l, ok := m.index[p]; ok {
 			fr := m.top()
@@ -284,13 +291,25 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 	}
 	for {
 		if err := ctx.Err(); err != nil {
-			_ = m.Journal.Save(m.State)
+			if serr := m.Journal.Save(m.State); serr != nil {
+				return Outcome{Status: Failed, Step: m.State.Position(), Error: "中止しましたが、実行の状態を保存できません: " + serr.Error()}
+			}
 			return Outcome{Status: Canceled, Step: m.State.Position(), Error: "中止しました"}
 		}
 		done, out, err := m.step(ctx)
+		var wait *ErrWait
+		if err == nil || errors.As(err, &wait) {
+			if lerr := m.takeLogErr(); lerr != nil {
+				// 記録を残せなかったステップはもう終えているので、状態を残してから失敗にする(再開しても二重に送らない)。
+				msg := lerr.Err.Error()
+				if serr := m.Journal.Save(m.State); serr != nil {
+					msg += "(実行の状態も保存できません: " + serr.Error() + ")"
+				}
+				return Outcome{Status: Failed, Step: lerr.Step, Error: msg}
+			}
+		}
 		if err != nil {
-			var wait *ErrWait
-			if errors.As(err, &wait) {
+			if wait != nil {
 				if serr := m.Journal.Save(m.State); serr != nil {
 					return Outcome{Status: Failed, Error: serr.Error()}
 				}
@@ -305,8 +324,12 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 				step = se.Step
 				err = se.Err
 			}
-			m.log(Event{Step: step, Kind: EventError, Message: err.Error()})
-			return Outcome{Status: Failed, Step: step, Error: err.Error()}
+			msg := err.Error()
+			m.log(Event{Step: step, Kind: EventError, Message: msg})
+			if lerr := m.takeLogErr(); lerr != nil {
+				msg += "(" + lerr.Err.Error() + ")"
+			}
+			return Outcome{Status: Failed, Step: step, Error: msg}
 		}
 		if done {
 			if err := m.Journal.Save(m.State); err != nil {
@@ -331,7 +354,25 @@ func (m *Machine) blockSteps(ref string) []*scenario.Step {
 	return m.blocks[ref].Steps
 }
 
-func (m *Machine) log(e Event) { _ = m.Journal.Log(e) }
+// log は記録を残す。残せなければ、実行をそのステップの失敗にする(Run が takeLogErr で見る)。
+// 送ったものの記録が欠けたまま続けないため。
+func (m *Machine) log(e Event) {
+	if err := m.Journal.Log(e); err != nil {
+		m.logMu.Lock()
+		if m.logErr == nil {
+			m.logErr = &StepError{Step: e.Step, Err: fmt.Errorf("実行の記録を保存できません: %w", err)}
+		}
+		m.logMu.Unlock()
+	}
+}
+
+func (m *Machine) takeLogErr() *StepError {
+	m.logMu.Lock()
+	defer m.logMu.Unlock()
+	err := m.logErr
+	m.logErr = nil
+	return err
+}
 
 // step は 1 歩進める。シナリオが終われば done と出力を返す。
 func (m *Machine) step(ctx context.Context) (bool, any, error) {

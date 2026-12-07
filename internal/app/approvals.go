@@ -84,17 +84,17 @@ func (a *App) ApprovalView(id string) (*ApprovalView, error) {
 	}
 	v := &ApprovalView{Approval: ap}
 	if ap.TaskID != "" {
-		if t, err := a.db.Task(ap.TaskID); err == nil {
-			v.Task = t
-			if ap.Version > 0 {
-				if ver, err := a.db.Version(ap.TaskID, ap.Version); err == nil {
-					v.Version = versionView(ver)
-				}
+		if v.Task, err = a.db.Task(ap.TaskID); err != nil {
+			return nil, err
+		}
+		if ap.Version > 0 {
+			if v.Version, err = a.versionView(ap.TaskID, ap.Version); err != nil {
+				return nil, err
 			}
-			if t.ActiveVersion > 0 && t.ActiveVersion != ap.Version {
-				if ver, err := a.db.Version(ap.TaskID, t.ActiveVersion); err == nil {
-					v.Previous = versionView(ver)
-				}
+		}
+		if active := v.Task.ActiveVersion; active > 0 && active != ap.Version {
+			if v.Previous, err = a.versionView(ap.TaskID, active); err != nil {
+				return nil, err
 			}
 		}
 	}

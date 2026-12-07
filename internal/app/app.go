@@ -131,7 +131,13 @@ func (a *App) Settings() (*Settings, error) {
 	return s, nil
 }
 
-// SaveSettings は設定を保存する。接続の API キーは SetConnectionKey で別に保存する。
+// SavedButError は、設定は保存したが、そのあとの片付けができなかったこと。
+type SavedButError struct{ Err error }
+
+func (e *SavedButError) Error() string { return "設定は保存しましたが、" + e.Err.Error() }
+func (e *SavedButError) Unwrap() error { return e.Err }
+
+// SaveSettings は設定を保存し、消した接続の API キーを消す。接続の API キーは SetConnectionKey で別に保存する。
 func (a *App) SaveSettings(s *Settings) error {
 	if s.ArtifactDays < 1 || s.RunDays < 1 {
 		return errors.New("残す日数は 1 日以上にしてください")
@@ -168,12 +174,18 @@ func (a *App) SaveSettings(s *Settings) error {
 	if err := a.db.SetSetting(settingsKey, s); err != nil {
 		return err
 	}
+	a.bus.Publish(TopicSettings, nil)
+	var errs []error
 	for _, c := range old.Connections {
 		if !seen[c.Name] {
-			_ = a.keys.Delete(secret.ConnectionAccount(c.Name))
+			if err := a.keys.Delete(secret.ConnectionAccount(c.Name)); err != nil {
+				errs = append(errs, fmt.Errorf("消した接続 %s の API キーを消せません: %w", c.Name, err))
+			}
 		}
 	}
-	a.bus.Publish(TopicSettings, nil)
+	if len(errs) > 0 {
+		return &SavedButError{Err: errors.Join(errs...)}
+	}
 	return nil
 }
 
@@ -186,9 +198,12 @@ func (a *App) SetConnectionKey(name, key string) error {
 }
 
 // HasConnectionKey は接続の API キーが保存されているか。値は返さない。
-func (a *App) HasConnectionKey(name string) bool {
+func (a *App) HasConnectionKey(name string) (bool, error) {
 	_, err := a.keys.Get(secret.ConnectionAccount(name))
-	return err == nil
+	if errors.Is(err, secret.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // Paused は、スケジュールと監視フォルダによる起動を止めているか。

@@ -137,7 +137,10 @@ func (d *DB) Chat(before int64, limit int) ([]*ChatMessage, error) {
 		if err := rows.Scan(&m.ID, &at, &m.Role, &m.Text, &m.CardKind, &m.CardRef, &att); err != nil {
 			return nil, err
 		}
-		m.At, m.Attachments = Time(at), fromJSON[[]string](att)
+		m.At = Time(at)
+		if m.Attachments, err = fromJSON[[]string](att); err != nil {
+			return nil, err
+		}
 		out = append(out, &m)
 	}
 	slices.Reverse(out)

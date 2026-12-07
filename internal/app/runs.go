@@ -170,7 +170,9 @@ func (a *App) RunScenario(ctx context.Context, raw json.RawMessage) (*store.Run,
 		}
 		select {
 		case <-ctx.Done():
-			_ = a.Cancel(run.ID)
+			if err := a.Cancel(run.ID); err != nil && !errors.Is(err, errRunEnded) {
+				return r, errors.Join(ctx.Err(), fmt.Errorf("実行 %s を中止できません: %w", run.ID, err))
+			}
 			return r, ctx.Err()
 		case <-changed:
 		}
@@ -244,7 +246,9 @@ func (a *App) finish(ar *activeRun, run *store.Run, out engine.Outcome) {
 		a.goBackground(func(ctx context.Context) { a.investigate(ctx, run.ID) })
 	}
 	var trig RunTrigger
-	if json.Unmarshal(run.Trigger, &trig); trig.Type == TriggerOneShot {
+	if err := json.Unmarshal(run.Trigger, &trig); err != nil {
+		a.alert(fmt.Sprintf("実行 %s のきっかけを読めません", run.ID), err)
+	} else if trig.Type == TriggerOneShot {
 		a.reportOneShot(run, out)
 	}
 }
@@ -255,13 +259,19 @@ func (a *App) release(runID string, done bool) {
 	ar := a.active[runID]
 	delete(a.active, runID)
 	a.mu.Unlock()
+	var errs []error
 	if ar != nil && ar.env != nil {
-		ar.env.Close()
+		errs = append(errs, ar.env.Close())
 	}
 	if done {
-		if r, err := a.db.Run(runID); err == nil && r.WorkDir != "" {
-			os.RemoveAll(r.WorkDir)
+		r, err := a.db.Run(runID)
+		if err == nil && r.WorkDir != "" {
+			err = os.RemoveAll(r.WorkDir)
 		}
+		errs = append(errs, err)
+	}
+	if err := errors.Join(errs...); err != nil {
+		a.alert(fmt.Sprintf("実行 %s の後片付けができません(一時ファイルが残っている可能性があります)", runID), err)
 	}
 }
 
@@ -289,7 +299,11 @@ func (a *App) stillStopped(runID string) bool {
 		return false
 	}
 	r, err := a.db.Run(runID)
-	return err == nil && r.EndedAt == nil
+	if err != nil {
+		a.alert(fmt.Sprintf("実行 %s を続けられるかを確かめられません", runID), err)
+		return false
+	}
+	return r.EndedAt == nil
 }
 
 // failToContinue は、続けられなくなった実行を失敗として終え、失敗と同じく調べて知らせる。
@@ -338,9 +352,16 @@ func (a *App) Resume(runID string) error {
 		return err
 	}
 	var state engine.State
-	if err := json.Unmarshal(run.State, &state); err != nil || len(state.Frames) == 0 {
+	if len(run.State) > 0 {
+		if err := json.Unmarshal(run.State, &state); err != nil {
+			return fmt.Errorf("実行の状態を読めません: %w", err)
+		}
+	}
+	if len(state.Frames) == 0 {
 		var trig RunTrigger
-		_ = json.Unmarshal(run.Trigger, &trig)
+		if err := json.Unmarshal(run.Trigger, &trig); err != nil {
+			return fmt.Errorf("実行のきっかけを読めません: %w", err)
+		}
 		state = *engine.NewState(s, trig.vars())
 	} else if !bytes.Equal(raw, run.Scenario) {
 		prev, err := scenario.Parse(run.Scenario)

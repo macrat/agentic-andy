@@ -76,7 +76,7 @@ const service = "github.com/macrat/agentic-andy/internal/gui.Service.";
 // call は Go のメソッドを呼ぶ。テストでは window.__andy に差し替えた実装を呼ぶ。
 function call<T>(method: string, ...args: unknown[]): Promise<T> {
   const mock = (window as unknown as { __andy?: Record<string, (...a: unknown[]) => unknown> }).__andy;
-  if (mock) return Promise.resolve(mock[method](...args) as T);
+  if (mock) return new Promise<T>((resolve) => resolve(mock[method](...args) as T));
   return Call.ByName(service + method, ...args) as Promise<T>;
 }
 
@@ -171,21 +171,23 @@ export function useAction(): [string | undefined, boolean, (fn: () => Promise<un
   }];
 }
 
-// useRun は実行の詳細を持つ。状態が変わったら読み直し、記録が増えたら増えた分だけ足す。
 // useCheck は、編集中のシナリオを少し待ってから静的チェックする。scenario がなければ何もしない。
 export function useCheck(scenario: Scenario | undefined, triggers: Trigger[] | undefined): [Report | undefined, (r?: Report) => void] {
   const [report, setReport] = useState<Report>();
   useEffect(() => {
     setReport(undefined);
     if (!scenario) return;
-    const t = setTimeout(() => api.check(scenario, triggers ?? []).then(setReport, () => {}), 300);
+    const t = setTimeout(() => api.check(scenario, triggers ?? []).then(setReport, (e) => setReport({
+      errors: [{ message: "静的チェックを実行できません: " + errorText(e) }], reads: [], sends: [], secrets: [], limits: [], output: "",
+    })), 300);
     return () => clearTimeout(t);
   }, [scenario, triggers]);
   return [report, setReport];
 }
 
+// useRun は実行の詳細を持つ。状態が変わったら読み直し、記録が増えたら増えた分だけ足す(足せなければ全体を読み直す)。
 export function useRun(id: string): [RunView | undefined, string | undefined] {
-  const [run, error] = useLive(() => api.run(id), ["runs"], [id], id);
+  const [run, error, reload] = useLive(() => api.run(id), ["runs"], [id], id);
   const [events, setEvents] = useState<RunEvent[]>([]);
   const last = useRef(0);
   useEffect(() => {
@@ -203,8 +205,8 @@ export function useRun(id: string): [RunView | undefined, string | undefined] {
         if (!more.length) return;
         last.current = more[more.length - 1].seq;
         setEvents((cur) => [...cur, ...more]);
-      }, () => {}), 80);
+      }, reload), 80);
     });
-  }, [id]);
+  }, [id, reload]);
   return [run && { ...run, events }, error];
 }

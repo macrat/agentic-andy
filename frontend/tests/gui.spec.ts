@@ -175,3 +175,12 @@ test("チャットに出せなかった知らせは、どの画面でも上端�
   await banner.getByTitle("閉じる").click();
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
+
+test("一時停止を切り替えられなければ、ステータスバーにエラーを出す", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => { (window as any).__mock.failPause = true; }); // eslint-disable-line @typescript-eslint/no-explicit-any
+  const bar = page.locator(".statusbar");
+  await bar.getByRole("button", { name: "自動実行中" }).click();
+  await expect(bar).toContainText("一時停止を切り替えられません: disk full");
+  await expect(bar.getByRole("button", { name: "自動実行中" })).toBeVisible();
+});

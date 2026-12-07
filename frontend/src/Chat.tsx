@@ -37,14 +37,16 @@ export function Chat({ msgs, thinking, compact }: { msgs?: ChatMessage[]; thinki
 }
 
 function Message({ m }: { m: ChatMessage }) {
+  const [error, , act] = useAction();
   return (
     <div class={`msg ${m.role}`}>
       {m.cardKind ? <Card m={m} /> : <div class="msg-text" dangerouslySetInnerHTML={markdown(m.text)} />}
       {m.attachments?.map((a) => (
-        <button key={a} class="attachment" title="保存" onClick={() => api.saveArtifact(a)}>
+        <button key={a} class="attachment" title="保存" onClick={() => act(() => api.saveArtifact(a))}>
           <i class="codicon codicon-file" /> {a.split("/").pop()}
         </button>
       ))}
+      {error && <div class="error-text">{error}</div>}
       <div class="msg-time">{timeText(m.at)}</div>
     </div>
   );

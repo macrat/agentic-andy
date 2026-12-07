@@ -168,6 +168,11 @@ var fileList = &engine.Op{
 		Output:  TArray(TString),
 		Analyze: func(c *OpCheck) *Type {
 			c.From(c.Pool(PoolFile)...)
+			if p, ok := c.LitString("pattern"); ok {
+				if _, err := path.Match(p, ""); err != nil {
+					c.Errorf("pattern %q は正しいパターンではありません", p)
+				}
+			}
 			return nil
 		},
 	},
@@ -175,6 +180,9 @@ var fileList = &engine.Op{
 		pattern, err := engine.ArgString(args, "pattern")
 		if err != nil {
 			return nil, err
+		}
+		if _, err := path.Match(pattern, ""); err != nil {
+			return nil, fmt.Errorf("pattern %q は正しいパターンではありません", pattern)
 		}
 		root, err := OpenWork(c)
 		if err != nil {
@@ -187,7 +195,7 @@ var fileList = &engine.Op{
 				return err
 			}
 			if pattern != "" {
-				if ok, _ := path.Match(pattern, p); !ok {
+				if ok, _ := path.Match(pattern, p); !ok { // パターンは先に確かめた
 					return nil
 				}
 			}

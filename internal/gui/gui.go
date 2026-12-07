@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	_ "embed"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -70,9 +71,12 @@ func Run(a *app.App, lg *slog.Logger) error {
 	// macOS では Dock のアイコンを押すと、閉じたウィンドウをまた出す。
 	wa.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) { show() })
 
+	var syncPaused func()
 	setPaused := func(on bool) {
 		if err := a.SetPaused(on); err != nil {
 			lg.Error("一時停止を切り替えられません", "err", err)
+			syncPaused()
+			go wa.Dialog.Error().SetTitle("Agentic Andy").SetMessage("一時停止を切り替えられません: " + err.Error()).Show()
 		}
 	}
 	appMenu, menuPause := applicationMenu(setPaused, wa.Quit)
@@ -93,7 +97,7 @@ func Run(a *app.App, lg *slog.Logger) error {
 	st.SetMenu(trayMenu)
 	st.OnClick(show)
 
-	syncPaused := func() {
+	syncPaused = func() {
 		p := paused(a)
 		trayPause.SetChecked(p)
 		menuPause.SetChecked(p)
@@ -202,12 +206,15 @@ func (d dialogs) Open(title string) (string, error) {
 	return d.wa.Dialog.OpenFile().SetTitle(title).AddFilter("JSON", "*.json").PromptForSingleSelection()
 }
 
-// ShowError は起動できないことをダイアログで知らせる(GUI で起動したときは標準エラー出力が見えないため)。
+// ShowError は起動できないことを、標準エラー出力とダイアログで知らせる(GUI で起動したときは標準エラー出力が見えないため)。
 func ShowError(msg string) {
+	fmt.Fprintln(os.Stderr, "andy:", msg)
 	wa := application.New(application.Options{Name: "Agentic Andy"})
 	wa.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		wa.Dialog.Error().SetTitle("Agentic Andy").SetMessage(msg).Show()
 		wa.Quit()
 	})
-	_ = wa.Run()
+	if err := wa.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, "andy: ダイアログを出せません:", err)
+	}
 }

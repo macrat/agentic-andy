@@ -185,8 +185,12 @@ func (a *App) SaveTask(author, id string, spec TaskSpec) (*SaveResult, error) {
 	} else {
 		a.versionActivated(res.Task.ID)
 	}
-	res.Task, _ = a.db.Task(res.Task.ID)
 	a.bus.Publish(TopicTasks, res.Task.ID)
+	t, err := a.db.Task(res.Task.ID)
+	if err != nil {
+		return nil, fmt.Errorf("保存しましたが、保存したタスクを読み直せません: %w", err)
+	}
+	res.Task = t
 	return &res, nil
 }
 
@@ -277,13 +281,36 @@ type VersionView struct {
 	Triggers []Trigger `json:"triggers"`
 }
 
-func versionView(v *store.Version) *VersionView {
+func versionView(v *store.Version) (*VersionView, error) {
 	if v == nil {
-		return nil
+		return nil, nil
 	}
-	vv := &VersionView{Version: v}
-	_ = json.Unmarshal(v.Triggers, &vv.Triggers)
-	return vv
+	triggers, err := parseTriggers(v.Triggers)
+	if err != nil {
+		return nil, err
+	}
+	return &VersionView{Version: v, Triggers: triggers}, nil
+}
+
+// versionView はタスクのバージョンを、トリガーを読んだ形で返す。
+func (a *App) versionView(taskID string, version int) (*VersionView, error) {
+	v, err := a.db.Version(taskID, version)
+	if err != nil {
+		return nil, err
+	}
+	return versionView(v)
+}
+
+// parseTriggers は andy.db に保存したトリガーを読む。
+func parseTriggers(raw json.RawMessage) ([]Trigger, error) {
+	triggers := []Trigger{}
+	if len(raw) == 0 {
+		return triggers, nil
+	}
+	if err := json.Unmarshal(raw, &triggers); err != nil {
+		return nil, fmt.Errorf("保存したトリガーを読めません: %w", err)
+	}
+	return triggers, nil
 }
 
 func (a *App) TaskView(id string) (*TaskView, error) {
@@ -298,16 +325,22 @@ func (a *App) TaskView(id string) (*TaskView, error) {
 		if err != nil {
 			return nil, err
 		}
-		v.Active = versionView(av)
+		if v.Active, err = versionView(av); err != nil {
+			return nil, err
+		}
 		triggers = v.Active.Triggers
 	}
 	pv, err := a.db.PendingVersion(id)
 	if err != nil {
 		return nil, err
 	}
-	v.Pending = versionView(pv)
+	if v.Pending, err = versionView(pv); err != nil {
+		return nil, err
+	}
 	if pv != nil {
-		v.Approval, _ = a.db.PendingApproval(id, store.ApprovalTask)
+		if v.Approval, err = a.db.PendingApproval(id, store.ApprovalTask); err != nil {
+			return nil, err
+		}
 	}
 	last, err := a.db.Runs(id, 1)
 	if err != nil {
@@ -349,8 +382,11 @@ func (a *App) TaskRows() ([]*TaskRow, error) {
 	}
 	out := make([]*TaskRow, len(ss))
 	for i, s := range ss {
-		row := &TaskRow{Task: s.Task, Pending: s.Pending, LastStatus: s.LastStatus, Triggers: []Trigger{}}
-		_ = json.Unmarshal(s.Triggers, &row.Triggers)
+		triggers, err := parseTriggers(s.Triggers)
+		if err != nil {
+			return nil, fmt.Errorf("タスク「%s」: %w", s.Title, err)
+		}
+		row := &TaskRow{Task: s.Task, Pending: s.Pending, LastStatus: s.LastStatus, Triggers: triggers}
 		row.TaskProgress = progress(s.Task, row.Triggers, byTask[s.ID])
 		out[i] = row
 	}
@@ -379,7 +415,9 @@ func (a *App) Export(id string) (title string, data []byte, err error) {
 		return "", nil, err
 	}
 	e := exported{Format: exportFormat, TaskSpec: TaskSpec{Title: t.Title, Description: t.Description, Scenario: v.Scenario, BrowserVisible: t.BrowserVisible}}
-	_ = json.Unmarshal(v.Triggers, &e.Triggers)
+	if e.Triggers, err = parseTriggers(v.Triggers); err != nil {
+		return "", nil, err
+	}
 	data, err = json.MarshalIndent(e, "", "  ")
 	return t.Title, data, err
 }

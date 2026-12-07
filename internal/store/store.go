@@ -76,7 +76,10 @@ func Open(dir string) (*DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("andy.db を準備できません: %w", err)
 	}
-	_ = os.Chmod(path, 0o600)
+	if err := os.Chmod(path, 0o600); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("andy.db をほかの利用者から読めないようにできません: %w", err)
+	}
 	return &DB{db: db, dir: dir}, nil
 }
 
@@ -99,12 +102,14 @@ func toJSON(v any) string {
 	return string(b)
 }
 
-func fromJSON[T any](s sql.NullString) T {
+func fromJSON[T any](s sql.NullString) (T, error) {
 	var v T
 	if s.Valid && s.String != "" {
-		_ = json.Unmarshal([]byte(s.String), &v)
+		if err := json.Unmarshal([]byte(s.String), &v); err != nil {
+			return v, fmt.Errorf("andy.db の値を読めません: %w", err)
+		}
 	}
-	return v
+	return v, nil
 }
 
 // tx は関数をトランザクションの中で実行する。

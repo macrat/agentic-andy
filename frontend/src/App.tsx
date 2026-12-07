@@ -1,6 +1,6 @@
 // 画面の骨組み。左端のアクティビティバー(チャット・タスク・設定)、サイドバー、本体、右側に開けるチャット、下端のステータスバー。
 import { useEffect, useState } from "preact/hooks";
-import { api, useLive } from "./api";
+import { api, useAction, useLive } from "./api";
 import { Chat } from "./Chat";
 import { RunDetail } from "./Run";
 import { Settings, Setup } from "./Settings";
@@ -11,6 +11,7 @@ export function App() {
   const [state, , reload] = useLive(() => api.state(), ["settings", "thinking"]);
   const [chats] = useLive(() => api.chat(0), ["chat"]);
   const [alerts] = useLive(() => api.alerts(), ["alerts"]);
+  const [actError, , act] = useAction();
   const route = useRoute();
   const [sideChat, setSideChat] = useState(false);
   const [seen, setSeen] = useState(0);
@@ -26,7 +27,7 @@ export function App() {
         <div class="alerts notice error" role="alert">
           <i class="codicon codicon-error" />
           <div class="alerts-body">{alerts.map((t) => <p key={t}>{t}</p>)}</div>
-          <button title="閉じる" onClick={() => api.dismissAlerts()}><i class="codicon codicon-close" /></button>
+          <button title="閉じる" onClick={() => act(() => api.dismissAlerts())}><i class="codicon codicon-close" /></button>
         </div>
       )}
       <nav class="activity">
@@ -52,14 +53,15 @@ export function App() {
       )}
       <footer class={"statusbar" + (state.paused ? " warn" : "")}>
         {state.paused ? (
-          <button title="スケジュールと監視フォルダによる起動を再開する" onClick={() => api.setPaused(false)}>
+          <button title="スケジュールと監視フォルダによる起動を再開する" onClick={() => act(() => api.setPaused(false))}>
             <i class="codicon codicon-debug-pause" />一時停止中
           </button>
         ) : (
-          <button title="スケジュールと監視フォルダによる起動を止める" onClick={() => api.setPaused(true)}>
+          <button title="スケジュールと監視フォルダによる起動を止める" onClick={() => act(() => api.setPaused(true))}>
             <i class="codicon codicon-play" />自動実行中
           </button>
         )}
+        {actError && <span title={actError}><i class="codicon codicon-error" />{actError}</span>}
         <span class="spacer" />
         {area !== "chat" && (
           <button class={sideChat ? "active" : ""} title={sideChat ? "右のチャットを閉じる" : "チャットを右に開く"} onClick={() => setSideChat(!sideChat)}>

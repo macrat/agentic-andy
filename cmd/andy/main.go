@@ -5,8 +5,8 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
-	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -41,14 +41,16 @@ func main() {
 		os.Exit(1)
 	}
 	if err := a.Start(); err != nil {
-		closeApp()
-		gui.ShowError(err.Error())
+		gui.ShowError(errors.Join(err, closeApp()).Error())
 		os.Exit(1)
 	}
 	err = gui.Run(a, lg)
-	closeApp()
+	if cerr := closeApp(); cerr != nil {
+		gui.ShowError("データフォルダを正しく閉じられません: " + cerr.Error())
+		os.Exit(1)
+	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "andy:", err)
+		gui.ShowError(err.Error())
 		os.Exit(1)
 	}
 }
