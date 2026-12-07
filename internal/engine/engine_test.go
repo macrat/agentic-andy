@@ -492,14 +492,19 @@ func TestToolScenarioSendMarksTheCallerPending(t *testing.T) {
 		pending string
 	}{
 		{"成功した", func(context.Context, func()) error { return nil }, "ask"},
+		{"送ってから失敗した", func(context.Context, func()) error { return errSentThenFailed }, "ask"},
 		{"送る前に失敗した", func(context.Context, func()) error { return errors.New("要素が見つかりません") }, ""},
 		{"送る前に止められた", func(ctx context.Context, stop func()) error { stop(); return ctx.Err() }, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx, stop := context.WithCancel(context.Background())
 			op := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.send"}, Sends: true,
-				Run: func(ctx context.Context, _ *engine.Call, args map[string]any) (any, error) {
-					return "ok", c.run(ctx, stop)
+				Run: func(ctx context.Context, call *engine.Call, args map[string]any) (any, error) {
+					err := c.run(ctx, stop)
+					if err == errSentThenFailed {
+						call.Sent("https://example.com", "送信")
+					}
+					return "ok", err
 				}}
 			ask := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.ask"},
 				Run: func(ctx context.Context, call *engine.Call, args map[string]any) (any, error) {
@@ -517,6 +522,51 @@ func TestToolScenarioSendMarksTheCallerPending(t *testing.T) {
 		})
 	}
 }
+
+// flakySave は、送信の途中を外す保存を一度だけ失敗する Journal。
+type flakySave struct {
+	*testutil.Journal
+	seen, failed bool
+}
+
+func (j *flakySave) Save(st *engine.State) error {
+	if st.Pending != "" {
+		j.seen = true
+	} else if j.seen && !j.failed {
+		j.failed = true
+		return errors.New("disk busy")
+	}
+	return j.Journal.Save(st)
+}
+
+// ツールのシナリオが何も送らずに終えたことを保存できなくても、呼んだステップを終えるときに保存し直す。
+func TestUnsavedPendingIsSavedWhenTheStepEnds(t *testing.T) {
+	failing := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.send"}, Sends: true,
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+			return nil, errors.New("要素が見つかりません")
+		}}
+	sub := parse(t, `{"steps": [{"id": "x", "op": "test.send"}]}`)
+	ask := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.ask"},
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+			c.RunScenario(ctx, sub, catalog(failing))
+			return nil, errors.New("LLM が答えませんでした")
+		}}
+	s := parse(t, `{"steps": [{"id": "ask", "op": "test.ask", "as": "a"}]}`)
+	m, j := newMachine(t, s, catalog(ask))
+	fj := &flakySave{Journal: j}
+	m.Journal = fj
+	if out := m.Run(context.Background()); out.Status != engine.Failed {
+		t.Fatalf("%+v", out)
+	}
+	if !fj.failed {
+		t.Fatal("保存の失敗を起こせていません")
+	}
+	if p := j.Restore(t).Pending; p != "" {
+		t.Fatalf("何も送っていないのに送信の途中のままです: %q", p)
+	}
+}
+
+var errSentThenFailed = errors.New("送ったあとで失敗しました")
 
 // brokenLog は、記録(Log)だけが書けない Journal。
 type brokenLog struct{ *testutil.Journal }
