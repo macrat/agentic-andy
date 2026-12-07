@@ -513,7 +513,7 @@ var wait = &engine.Op{
 
 // historyOp は、履歴を移動して読み込みを待ち、移動した先のページの URL とタイトルを返す操作を作る。
 // フォームを送った結果のページを読み込み直すと送信をやり直すので、そうなるときは止めてエラーにする。
-func historyOp(name, summary string, step chromedp.Action[chromedp.Void]) *engine.Op {
+func historyOp(name, summary string, offset int64, step chromedp.Action[chromedp.Void]) *engine.Op {
 	return &engine.Op{
 		OpSpec: &OpSpec{
 			Name:    name,
@@ -529,7 +529,7 @@ func historyOp(name, summary string, step chromedp.Action[chromedp.Void]) *engin
 			if err != nil {
 				return nil, err
 			}
-			if err := s.withoutResend(func() error { return s.run(ctx, step) }); err != nil {
+			if err := s.withoutResend(ctx, offset, func() error { return s.run(ctx, step) }); err != nil {
 				return nil, err
 			}
 			return info(ctx, s)
@@ -538,7 +538,7 @@ func historyOp(name, summary string, step chromedp.Action[chromedp.Void]) *engin
 }
 
 var (
-	back    = historyOp("browser.back", "前のページに戻る", chromedp.NavigateBack())
-	forward = historyOp("browser.forward", "戻る前のページに進む", chromedp.NavigateForward())
-	reload  = historyOp("browser.reload", "ページを読み込み直す", chromedp.Reload())
+	back    = historyOp("browser.back", "前のページに戻る", -1, chromedp.NavigateBack())
+	forward = historyOp("browser.forward", "戻る前のページに進む", 1, chromedp.NavigateForward())
+	reload  = historyOp("browser.reload", "ページを読み込み直す", 0, chromedp.Reload())
 )

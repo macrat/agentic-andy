@@ -216,10 +216,20 @@ func (d *DB) DeleteArtifactsBefore(t time.Time) (int, error) {
 func (d *DB) DeleteArtifacts(names []string) error {
 	d.artifactMu.Lock() // 保存と重ねない
 	defer d.artifactMu.Unlock()
-	for _, name := range names {
-		if _, err := d.db.Exec(`DELETE FROM artifacts WHERE name = ?`, name); err != nil {
+	clean := make([]string, len(names))
+	for i, name := range names {
+		n, err := artifactName(name)
+		if err != nil {
 			return err
 		}
+		clean[i] = n
+	}
+	list, err := toJSON(clean)
+	if err != nil {
+		return err
+	}
+	if _, err := d.db.Exec(`DELETE FROM artifacts WHERE name IN (SELECT value FROM json_each(?))`, list); err != nil {
+		return err
 	}
 	return d.sweepContent()
 }

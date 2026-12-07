@@ -313,3 +313,23 @@ func TestOldSecretRequestsCarryOver(t *testing.T) {
 		t.Fatal("2 度済んだことにできる", ok, err)
 	}
 }
+
+func TestDeleteArtifacts(t *testing.T) {
+	d := open(t)
+	for _, n := range []string{"chat/a/1.txt", "chat/a/2.txt", "keep.txt"} {
+		if err := d.ArtifactSave(n, []byte(n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.DeleteArtifacts([]string{"chat/a/1.txt", "chat/a/2.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := d.ArtifactList("")
+	if err != nil || len(list) != 1 || list[0].Name != "keep.txt" {
+		t.Fatalf("%+v %v", list, err)
+	}
+	entries, _ := os.ReadDir(filepath.Join(d.dir, contentDir))
+	if len(entries) != 1 {
+		t.Fatalf("消したアーティファクトの中身が残っています: %d", len(entries))
+	}
+}

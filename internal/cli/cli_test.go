@@ -207,19 +207,16 @@ func TestMCPServer(t *testing.T) {
 	}
 }
 
-// serve は、MCP のクライアントとつながるパイプが閉じたら終わる。
+// serve は、つないでいた MCP のクライアントが閉じたら終わる。
 func TestServeEndsWhenTheClientCloses(t *testing.T) {
 	keyringMock(t)
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	w.Close()
+	in := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+`
 	done := make(chan int)
 	go func() {
 		var out, errb bytes.Buffer
-		done <- Run(context.Background(), []string{"-data", t.TempDir(), "serve"}, IO{In: r, Out: &out, Err: &errb})
+		done <- Run(context.Background(), []string{"-data", t.TempDir(), "serve"}, IO{In: strings.NewReader(in), Out: &out, Err: &errb})
 	}()
 	select {
 	case code := <-done:

@@ -110,6 +110,11 @@ func (c *coordinator) note(text string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.notes = append(c.notes, text)
+	c.trimNotes()
+}
+
+// trimNotes は、お知らせが上限を超えたら古いものから捨てる(mu を持って呼ぶ)。
+func (c *coordinator) trimNotes() {
 	if over := len(c.notes) - maxNotes; over > 0 {
 		c.notes = slices.Delete(c.notes, 0, over)
 	}
@@ -152,6 +157,7 @@ func (c *coordinator) loop(ctx context.Context) {
 			// 答えられないので、添えたお知らせは次に答えるときに添える。
 			c.mu.Lock()
 			c.notes = append(notes, c.notes...)
+			c.trimNotes()
 			c.mu.Unlock()
 			if t.note != "" {
 				c.note(t.note)
@@ -196,7 +202,7 @@ func (c *coordinator) run(ctx context.Context, t turn) error {
 	}
 	history = append(history, llm.Message{Role: "user", Text: t.text, Images: t.images})
 	history, answer, err := ag.Run(ctx, history)
-	if ctx.Err() != nil {
+	if err != nil && ctx.Err() != nil {
 		// 終わるときに止めた。それまでのツールの呼び出しは残す(答えられなかったとは知らせない)。
 		history = append(history, llm.Message{Role: "assistant", Text: "(アプリを終了したため、答えの途中で止まりました)"})
 		if err := c.a.saveHistory(history); err != nil {

@@ -840,7 +840,7 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 		if sent || x.wasShared() {
 			// 送ってから(問い合わせで外へ渡してから)失敗したものも、上限の回数に数える。
 			m.log(Event{Step: s.ID, Kind: EventOp, Message: s.Op})
-			if op.Sends {
+			if op.Sends || sent {
 				m.counted(s.ID)
 			}
 		}
@@ -853,7 +853,7 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 		return nil, err
 	}
 	m.log(Event{Step: s.ID, Kind: EventOp, Message: s.Op, Data: summarize(v)})
-	if op.Sends {
+	if op.Sends || x.sent.Load() {
 		m.counted(s.ID)
 	}
 	return v, nil
@@ -862,8 +862,12 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 // counted は、送信の途中として保存してあるステップ id を、上限の回数に数えたことを保存する(次の保存までに止まって
 // 再開しても、二度数えないため)。保存できなければ再開で数え直すだけで、上限を超えて送ることはないので、
 // この操作の失敗にはしない(保存できないことは、次の保存がエラーにする)。
+// 記録を残せなかったとき(上限の回数に数えられていない)は、再開で数え直すよう、数えたことにしない。
 func (m *Machine) counted(id string) {
-	if m.parent != nil {
+	m.logMu.Lock()
+	failed := m.logErr != nil
+	m.logMu.Unlock()
+	if m.parent != nil || failed {
 		return // ツールのシナリオの状態は保存しない
 	}
 	m.State.Pending, m.State.Counted = id, true

@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	goio "io"
-	"os"
+	"sync/atomic"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -15,32 +15,36 @@ import (
 )
 
 // serve はタスクをスケジュールに沿って実行し、標準入出力で MCP サーバーとして CLI と同じ機能を出す。
-// 標準入力が MCP のクライアントとつながるパイプなら、クライアントが閉じたら終わる(ロックを持って残り続けない)。
-// そうでなければ(常駐のサービスで標準入力がないときなど)、止められるまでタスクを実行し続ける。
+// MCP のクライアントが何か送ってきていたなら、クライアントが閉じたら終わる(ロックを持って残り続けない)。
+// 何も来ないまま標準入力が閉じたなら(常駐のサービスで標準入力がないときなど)、止められるまでタスクを実行し続ける。
 // MCP の操作は利用者が CLI で行うのと同じ扱いで、承認を求めない。秘密情報の値は出さない。
 func serve(ctx context.Context, a *app.App, io IO) error {
 	if err := a.Start(); err != nil {
 		return err
 	}
-	s := NewMCPServer(a)
-	err := s.Run(ctx, &mcp.IOTransport{Reader: goio.NopCloser(io.In), Writer: nopWriteCloser{io.Out}})
+	in := &watchedReader{r: io.In}
+	err := NewMCPServer(a).Run(ctx, &mcp.IOTransport{Reader: goio.NopCloser(in), Writer: nopWriteCloser{io.Out}})
 	if err != nil && !errors.Is(err, goio.EOF) && !errors.Is(err, context.Canceled) {
 		return err
 	}
-	if !fromClient(io.In) {
+	if !in.got.Load() {
 		<-ctx.Done()
 	}
 	return nil
 }
 
-// fromClient は、標準入力が、ほかのプログラム(MCP のクライアント)とつながるパイプかソケットか。
-func fromClient(in goio.Reader) bool {
-	f, ok := in.(*os.File)
-	if !ok {
-		return false
+// watchedReader は、何か読んだかを覚える。
+type watchedReader struct {
+	r   goio.Reader
+	got atomic.Bool
+}
+
+func (w *watchedReader) Read(p []byte) (int, error) {
+	n, err := w.r.Read(p)
+	if n > 0 {
+		w.got.Store(true)
 	}
-	fi, err := f.Stat()
-	return err == nil && fi.Mode()&(os.ModeNamedPipe|os.ModeSocket) != 0
+	return n, err
 }
 
 // nopWriteCloser は、MCP の接続が閉じても標準出力を閉じない。

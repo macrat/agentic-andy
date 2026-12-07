@@ -46,8 +46,9 @@ type session struct {
 	// blockedFrames は、止めた iframe の読み込み(iframe ごとの URL)。働きかけて移動した iframe のものだけを
 	// エラーにする(runSettled)。
 	blockedFrames map[cdp.FrameID]string
-	// noResend は、ページの読み込みでフォームの送信(POST)をやり直させないか(履歴の移動と読み込み直しの間)。
-	noResend bool
+	// noResend は、履歴の移動と読み込み直しで移る先のページの URL。その URL へのフォームの送信(POST)は、
+	// 送信のやり直しなので止める(ページが自分で送るほかのフォームは止めない)。
+	noResend string
 	trouble  error        // ページの見張りやダイアログへの答えで起きたエラー(次の操作のエラーとして返す)
 	dialog   dialogAnswer // 次に出るダイアログへの答え
 	dialogs  []string     // 出たダイアログのメッセージ(takeDialogs で読むまで)
@@ -232,7 +233,7 @@ const sameTabJS = `(() => {
 	// 開くページがなければ、あとで URL を入れたときに同じタブで開く代わりのウィンドウを返す(書き込みは
 	// 今のページに届かない、どこにも出ない文書にする)。
 	window.open = function (url) {
-		if (url) { location.assign(url); return null }
+		if (url && String(url) !== "about:blank") { location.assign(url); return null }
 		const go = u => location.assign(String(u));
 		const loc = { assign: go, replace: go, set href(u) { go(u) }, get href() { return "about:blank" } };
 		const w = { closed: false, opener: window, document: document.implementation.createHTMLDocument(""),
@@ -260,12 +261,8 @@ func (s *session) guard(paused iter.Seq2[fetch.EventRequestPaused, error]) {
 				s.blockedFrames = map[cdp.FrameID]string{}
 			}
 			s.blockedFrames[ev.FrameID] = ev.Request.URL
-		} else if ok && s.noResend && s.isTop(ev.FrameID) {
-			// 履歴の移動で読み込む最初のページだけを見る(そのページが読み込んでから送るフォームは止めない)。
-			s.noResend = false
-			if ev.Request.Method == "POST" {
-				ok, s.blocked = false, "フォームの送信をやり直すことになるので、ページの読み込みを止めました: "+ev.Request.URL
-			}
+		} else if ok && s.noResend != "" && ev.Request.Method == "POST" && ev.Request.URL == s.noResend && s.isTop(ev.FrameID) {
+			ok, s.blocked = false, "フォームの送信をやり直すことになるので、ページの読み込みを止めました: "+ev.Request.URL
 		}
 		s.mu.Unlock()
 		// 答えられないのは、読み込みが取り消されたか、ブラウザとの接続が切れたとき。前者は誰も待たず、後者は次の操作がエラーになる。
@@ -311,14 +308,25 @@ func (s *session) takeBlockedFrame(frames []cdp.FrameID) string {
 	return ""
 }
 
-// withoutResend は、f の間、ページの読み込みでフォームの送信をやり直させない。
-func (s *session) withoutResend(f func() error) error {
+// withoutResend は、履歴を offset だけ移る(0 なら読み込み直す)f の間、移る先のページへのフォームの送信を
+// やり直させない。
+func (s *session) withoutResend(ctx context.Context, offset int64, f func() error) error {
+	tctx, cancel := s.opContext(ctx)
+	h, err := chromedp.Call(tctx, page.GetNavigationHistory, cdp.Empty{})
+	cancel()
+	if err != nil {
+		return s.explain(err)
+	}
+	target := ""
+	if i := h.CurrentIndex + offset; i >= 0 && i < int64(len(h.Entries)) {
+		target = h.Entries[i].URL
+	}
 	s.mu.Lock()
-	s.noResend = true
+	s.noResend = target
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
-		s.noResend = false
+		s.noResend = ""
 		s.mu.Unlock()
 	}()
 	return f()
