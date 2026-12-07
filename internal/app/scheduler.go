@@ -76,7 +76,7 @@ func (a *App) tick(last, now time.Time, sizes, next folderFiles) {
 
 // start はタスクを起動する。起動できなければ、タスクが動かなかったことを利用者に知らせる。
 func (a *App) start(taskID string, trigger RunTrigger, file string) {
-	if _, err := a.StartTask(taskID, trigger, file); err != nil {
+	if _, err := a.StartTask(taskID, trigger, file); err != nil && !errors.Is(err, errClosing) {
 		a.notify(fmt.Sprintf("タスク「%s」を起動できませんでした: %v", a.taskTitle(taskID), err))
 	}
 }

@@ -116,12 +116,13 @@ func (a *App) startRun(run *store.Run, trigger RunTrigger, file string) (*store.
 	}
 	a.lifecycle.Lock()
 	defer a.lifecycle.Unlock()
+	if a.ctx.Err() != nil {
+		return nil, errors.Join(errClosing, os.RemoveAll(work))
+	}
 	if err := a.db.CreateRun(run); err != nil {
 		return nil, errors.Join(err, os.RemoveAll(work))
 	}
-	if a.ctx.Err() == nil { // アプリを閉じている途中なら、記録だけして次の起動で始める
-		a.launch(run, s, engine.NewState(s, vars), nil)
-	}
+	a.launch(run, s, engine.NewState(s, vars), nil)
 	return run, nil
 }
 
@@ -250,13 +251,15 @@ func (a *App) finish(ar *activeRun, run *store.Run, out engine.Outcome) {
 func (a *App) settle(ar *activeRun, run *store.Run, out engine.Outcome) {
 	ar.mu.Lock()
 	ar.cancel = nil
-	if ar.canceled && out.Status == engine.Waiting {
-		out = engine.Outcome{Status: engine.Canceled, Step: out.Step, Error: "中止しました"}
-	}
+	canceled := ar.canceled
 	ar.canceled = false
 	ar.mu.Unlock()
+	if canceled && out.Status != engine.Succeeded && out.Status != engine.Canceled {
+		// エンジンが止まったあとに届いた中止も、中止として残す。
+		out = engine.Outcome{Status: engine.Canceled, Step: stoppedAt(run, out.Step), Error: "中止しました"}
+	}
 	defer a.bus.Publish(TopicRuns, run.ID)
-	if out.Status == engine.Canceled && a.ctx.Err() != nil {
+	if out.Status == engine.Canceled && !canceled && a.ctx.Err() != nil {
 		a.lifecycle.Unlock()
 		// アプリを閉じただけなので、次に起動したときに止まった位置から続ける。
 		a.release(run.ID, false)
@@ -359,14 +362,18 @@ func (a *App) failToContinue(runID, msg string) {
 		a.Alert(fmt.Sprintf("実行 %s を失敗として終えられません(%s)", runID, msg), err)
 		return
 	}
-	step := run.ErrorStep
-	if step == "" && len(run.State) > 0 { // 待機していた実行は、止まっている位置で失敗にする
+	a.settle(a.activeFor(runID, true), run, engine.Outcome{Status: engine.Failed, Step: stoppedAt(run, run.ErrorStep), Error: msg})
+}
+
+// stoppedAt は実行が止まったステップ。step が空なら(待機していたときなど)、保存した状態の位置。
+func stoppedAt(run *store.Run, step string) string {
+	if step == "" && len(run.State) > 0 {
 		var st engine.State
 		if err := json.Unmarshal(run.State, &st); err == nil {
 			step = st.Position()
 		}
 	}
-	a.settle(a.activeFor(runID, true), run, engine.Outcome{Status: engine.Failed, Step: step, Error: msg})
+	return step
 }
 
 // Resume は止まった実行を、止まった位置から続ける。タスクの実行は、いま有効なバージョンのシナリオで続ける。
@@ -374,7 +381,7 @@ func (a *App) Resume(runID string) error {
 	a.lifecycle.Lock() // 同じ実行を二つ同時に始めない(launch で動いている印が付くまで)
 	defer a.lifecycle.Unlock()
 	if a.ctx.Err() != nil {
-		return errors.New("終了しています")
+		return errClosing
 	}
 	ar := a.activeFor(runID, false)
 	if ar != nil && ar.running() {
@@ -442,7 +449,10 @@ func (a *App) Resume(runID string) error {
 	return nil
 }
 
-var errRunEnded = errors.New("この実行は終わっています")
+var (
+	errRunEnded = errors.New("この実行は終わっています")
+	errClosing  = errors.New("アプリを閉じています")
+)
 
 // Cancel は実行を中止する。
 func (a *App) Cancel(runID string) error {
@@ -488,12 +498,18 @@ func (a *App) endStoppedLocked(run *store.Run, status, decision string) error {
 
 // DecideFailure は失敗カードのボタンを押したときの処理。
 func (a *App) DecideFailure(runID, decision string) error {
-	run, t, err := a.decideFailure(runID, decision)
+	run, err := a.decideFailure(runID, decision)
 	if err != nil || decision != FailureFix {
 		return err
 	}
 	a.bus.Publish(TopicChat, nil)
 	a.bus.Publish(TopicRuns, runID)
+	// 記録したあとに読む(記録する前に直ったバージョンが有効になっても、ここか versionActivated のどちらかで続ける)。
+	t, err := a.db.Task(run.TaskID)
+	if err != nil {
+		a.coord.wake(fixRequest(run))
+		return err
+	}
 	// 失敗のあとにタスクがもう直っていれば(調査セッションや人が直したとき)、そのバージョンですぐ続ける。
 	if t.ActiveVersion != run.Version {
 		if err := a.Resume(runID); err != nil {
@@ -512,34 +528,30 @@ func (a *App) DecideFailure(runID, decision string) error {
 }
 
 // decideFailure は、まだ対応の決まっていない失敗に decision を記録する。スキップと無効化は実行を終わらせる。
-func (a *App) decideFailure(runID, decision string) (*store.Run, *store.Task, error) {
+func (a *App) decideFailure(runID, decision string) (*store.Run, error) {
 	a.lifecycle.Lock()
 	defer a.lifecycle.Unlock()
 	run, err := a.db.Run(runID)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if run.Status != store.RunFailed || run.Decision != "" {
-		return nil, nil, errors.New("この失敗はすでに対応が決まっています")
+		return nil, errors.New("この失敗はすでに対応が決まっています")
 	}
 	switch decision {
 	case FailureFix:
-		t, err := a.db.Task(run.TaskID)
-		if err != nil {
-			return nil, nil, err
-		}
 		run.Decision = FailureFix
-		return run, t, a.db.UpdateRun(run)
+		return run, a.db.UpdateRun(run)
 	case FailureSkip:
-		return run, nil, a.endStoppedLocked(run, store.RunCanceled, FailureSkip)
+		return run, a.endStoppedLocked(run, store.RunCanceled, FailureSkip)
 	case FailureDisable:
 		if err := a.db.SetEnabled(run.TaskID, false); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		a.bus.Publish(TopicTasks, run.TaskID)
-		return run, nil, a.endStoppedLocked(run, store.RunCanceled, FailureDisable)
+		return run, a.endStoppedLocked(run, store.RunCanceled, FailureDisable)
 	}
-	return nil, nil, fmt.Errorf("失敗への対応 %q はありません", decision)
+	return nil, fmt.Errorf("失敗への対応 %q はありません", decision)
 }
 
 // versionActivated は、タスクの有効なバージョンが変わったときに、修正を待っていた実行を新しいバージョンで再開する。
@@ -601,6 +613,12 @@ func (a *App) recoverRuns() error {
 		}
 		var rec investigationRecord
 		if r.Investigation != nil && json.Unmarshal(r.Investigation, &rec) != nil {
+			if posted, err := a.db.HasCard(store.CardFailure, r.ID, time.Time{}); err != nil || posted {
+				if err != nil {
+					a.Alert(fmt.Sprintf("タスク「%s」の実行 %s が失敗しましたが、利用者に伝えたかを確かめられません", a.taskTitle(r.TaskID), r.ID), err)
+				}
+				continue // 失敗カードはもう出ているので、利用者が対応を決められる
+			}
 			// 読めない調査の結果は、消して調べ直す
 			if err := a.db.ClearInvestigation(r.ID); err != nil {
 				a.Alert(fmt.Sprintf("タスク「%s」の実行 %s の調べた結果を読めず、調べ直すこともできません", a.taskTitle(r.TaskID), r.ID), err)
