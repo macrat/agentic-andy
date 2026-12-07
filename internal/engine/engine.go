@@ -460,6 +460,9 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 			return Outcome{Status: Failed, Step: u, Error: err.Err.Error()}
 		}
 		m.State.Uncounted = ""
+		if err := m.Journal.Save(m.State); err != nil { // 数えたことを残す(次の再開で二度数えない)
+			return Outcome{Status: Failed, Step: u, Error: "実行の状態を保存できません: " + err.Error()}
+		}
 	}
 	if p := m.State.Pending; p != "" {
 		// 送ったあとで止まったステップは、二重に送らないように送信済みとみなして先へ進む。
@@ -856,7 +859,7 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 				if op.Sends || sent {
 					m.counted(s.ID)
 				}
-			} else if (op.Sends || sent) && m.parent == nil {
+			} else if sent && m.parent == nil {
 				m.State.Pending = s.ID // 保存してある送信の途中のまま、再開で数える
 			}
 		}
