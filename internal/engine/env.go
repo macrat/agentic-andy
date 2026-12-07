@@ -215,9 +215,9 @@ func (c *Call) markSent() {
 	}
 }
 
-// Log はステップの記録を残す。
+// Log はステップの記録を残す。大きなデータは、ほかの記録と同じく縮めて残す。
 func (c *Call) Log(msg string, data any) {
-	c.machine.log(Event{Step: c.Step, Kind: EventLog, Message: msg, Data: data})
+	c.machine.log(Event{Step: c.Step, Kind: EventLog, Message: msg, Data: summarize(data)})
 }
 
 // Ops は実行中の操作の一覧(LLM のツールで、操作を調べるときに使う)。

@@ -586,6 +586,7 @@ var chatSend = &engine.Op{
 		Summary: "アプリのチャット画面にメッセージを送る(結果の報告など)。Markdown で書ける",
 		Args:    []ArgSpec{{Name: "text", Type: TString, Required: true}},
 	},
+	Sends: true, // 再開で同じメッセージを二度出さない
 	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
 		text, err := engine.ArgString(args, "text")
 		if err != nil {
@@ -594,6 +595,10 @@ var chatSend = &engine.Op{
 		if strings.TrimSpace(text) == "" {
 			return nil, errors.New("text が空です")
 		}
-		return nil, c.Env.Services.PostChat(c.Env.TaskID, text)
+		if err := c.Env.Services.PostChat(c.Env.TaskID, text); err != nil {
+			return nil, err
+		}
+		c.Sent(DestChat, "チャットに送りました")
+		return nil, nil
 	},
 }

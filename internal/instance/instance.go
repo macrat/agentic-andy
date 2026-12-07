@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -100,8 +101,8 @@ const exitErrorFile = "exit-errors.txt"
 // RecordExitError は、終了のときに知らせられなかったエラーを、次に起動したときに AlertExitErrors で知らせるために残す。
 func (i *Instance) RecordExitError(err error) error { return recordExitError(i.Dir, err) }
 
-// AlertExitErrors は、前に終了したときに残したエラーを App.Alert で知らせてから消す。
-// 起動できたあとに呼ぶ(起動できなければ、残したまま次に起動したときに知らせる)。
+// AlertExitErrors は、前に終了したときに残したエラーを App.Alert で知らせ、利用者が知らせを閉じたら消す
+// (閉じる前に終わったら、次に起動したときにもう一度知らせる)。起動できたあとに呼ぶ。
 func (i *Instance) AlertExitErrors() {
 	path := filepath.Join(i.Dir, exitErrorFile)
 	b, err := os.ReadFile(path)
@@ -115,9 +116,19 @@ func (i *Instance) AlertExitErrors() {
 	if prev := strings.TrimSpace(string(b)); prev != "" {
 		i.App.Alert("前回の終了のときにエラーが起きました", errors.New(prev))
 	}
-	if err := os.Remove(path); err != nil {
-		i.App.Alert("前回の終了のときのエラーを知らせましたが、記録を消せません(次の起動でもう一度知らせます)", err)
-	}
+	var once sync.Once
+	i.App.Subscribe(func(topic string, data any) {
+		if topic == app.TopicAlerts && data == nil { // 利用者が知らせを閉じた
+			// 知らせを閉じている途中に知らせを足さないよう、別の goroutine で消す。
+			once.Do(func() {
+				go func() {
+					if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+						i.App.Alert("前回の終了のときのエラーの記録を消せません(次の起動でもう一度知らせます)", err)
+					}
+				}()
+			})
+		}
+	})
 }
 
 func recordExitError(dataDir string, err error) error {

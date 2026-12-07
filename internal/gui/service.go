@@ -89,21 +89,28 @@ func (s *Service) SaveSettings(st app.Settings, keys map[string]string) error {
 	if saveErr != nil && !errors.As(saveErr, &saved) {
 		return saveErr
 	}
+	// 保存できなかった API キーがあっても、ほかの接続のキーは保存して確かめる。
 	var changed []string
+	var keyErrs []error
 	for _, c := range st.Connections {
 		if key := keys[c.Name]; key != "" {
 			if err := s.a.SetConnectionKey(c.Name, key); err != nil {
-				return errors.Join(saveErr, err)
+				keyErrs = append(keyErrs, fmt.Errorf("接続 %s の API キーを保存できません: %w", c.Name, err))
+				continue
 			}
 			changed = append(changed, c.Name)
 		} else if !slices.Contains(old.Connections, c) {
 			changed = append(changed, c.Name)
 		}
 	}
+	errs := append([]error{saveErr}, keyErrs...)
 	if err := s.a.CheckConnections(context.Background(), changed); err != nil {
-		return errors.Join(saveErr, fmt.Errorf("保存しました。%w", err))
+		errs = append(errs, err)
 	}
-	return saveErr
+	if err := errors.Join(errs[1:]...); err != nil && saveErr == nil {
+		return fmt.Errorf("設定は保存しました。%w", err)
+	}
+	return errors.Join(errs...)
 }
 
 func (s *Service) SetPaused(paused bool) error { return s.a.SetPaused(paused) }

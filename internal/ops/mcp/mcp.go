@@ -243,7 +243,7 @@ func ListTools(ctx context.Context, c *engine.Call, server string) ([]ToolInfo, 
 	}
 	lctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
-	var tools []ToolInfo
+	tools := []ToolInfo{}
 	for t, err := range cs.Tools(lctx, nil) {
 		if err != nil {
 			return nil, dropIfBroken(c, server, fmt.Errorf("MCP サーバー %s のツールの一覧を読めませんでした: %w", server, err))

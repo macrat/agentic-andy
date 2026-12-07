@@ -39,6 +39,7 @@ const (
 	DestStore    = "store"
 	DestArtifact = "artifact"
 	DestJev      = "jev"
+	DestChat     = "chat" // アプリのチャット(外へは出ないので、承認で示す送り先にはしない)
 )
 
 // SrcFolder は監視フォルダから受け取るファイルの出どころ。

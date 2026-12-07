@@ -3,8 +3,11 @@ package instance
 import (
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLock(t *testing.T) {
@@ -53,7 +56,19 @@ func TestExitErrors(t *testing.T) {
 	if len(got) != 1 || !strings.Contains(got[0], "一つめ") || !strings.Contains(got[0], "二つめ") {
 		t.Fatalf("%q", got)
 	}
+	// 利用者が閉じるまでは残す(見る前に終わったら、次の起動でもう一度知らせる)。
+	path := filepath.Join(inst.Dir, exitErrorFile)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("閉じる前に記録を消した", err)
+	}
 	inst.App.DismissAlerts()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatal("閉じたのに記録が残っている", err)
+		}
+	}
 	inst.AlertExitErrors()
 	if got := inst.App.Alerts(); len(got) != 0 {
 		t.Fatalf("二度知らせた: %q", got)

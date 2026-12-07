@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -57,5 +58,18 @@ func TestCSVRead(t *testing.T) {
 		catalog(), scenario.CheckOptions{})
 	if !r.OK() || r.Output.String() != "string[][]" {
 		t.Fatalf("型: %v %v", r.Output, r.Err())
+	}
+}
+
+// chat.send は送ったことを記録する(送ったあとでほかが失敗しても、再開で同じメッセージを二度出さない)。
+func TestChatSendIsRecordedAsSent(t *testing.T) {
+	svc := testutil.NewServices()
+	m, j := testutil.Machine(t, testutil.Parse(t, `{"steps": [{"id": "report", "op": "chat.send", "args": {"text": "終わりました"}}]}`), catalog(), svc)
+	if out := m.Run(t.Context()); out.Status != engine.Succeeded {
+		t.Fatalf("%+v", out)
+	}
+	sent := slices.ContainsFunc(j.Events, func(e engine.Event) bool { return e.Kind == engine.EventSent && e.Step == "report" })
+	if !sent || len(svc.Chat) != 1 {
+		t.Fatalf("送ったことを記録しない: %v %v", j.Events, svc.Chat)
 	}
 }

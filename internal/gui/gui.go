@@ -34,7 +34,6 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) (closeShown bool, e
 		return false, err
 	}
 	svc := &Service{a: a}
-	tray := trayAvailable()
 	wa := application.New(application.Options{
 		Name:     "Agentic Andy",
 		Logger:   lg,
@@ -62,8 +61,8 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) (closeShown bool, e
 	}
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		e.Cancel()
-		// トレイがなければ、閉じても見失わないように最小化にとどめる。
-		if tray {
+		// トレイがなければ、閉じても見失わないように最小化にとどめる(パネルが止まることもあるので、閉じるたびに確かめる)。
+		if trayAvailable() {
 			win.Hide()
 		} else {
 			win.Minimise()
