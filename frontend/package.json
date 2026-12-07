@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && tsc --noEmit -p tsconfig.e2e.json && vite build",
     "test": "playwright test --trace off",
     "e2e": "playwright test -c playwright.e2e.config.ts --trace off"
   },

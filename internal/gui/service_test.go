@@ -121,9 +121,15 @@ func TestSettingsWithLockedKeychain(t *testing.T) {
 func callAsFrontend(t *testing.T, s *Service, method, args string) error {
 	t.Helper()
 	m := reflect.ValueOf(s).MethodByName(method)
+	if !m.IsValid() || m.Type().NumOut() == 0 {
+		t.Fatalf("Service に、エラーを返すメソッド %s がありません", method)
+	}
 	var raw []json.RawMessage
-	if err := json.Unmarshal([]byte(args), &raw); err != nil || len(raw) != m.Type().NumIn() {
+	if err := json.Unmarshal([]byte(args), &raw); err != nil {
 		t.Fatalf("%s の引数 %s: %v", method, args, err)
+	}
+	if len(raw) != m.Type().NumIn() {
+		t.Fatalf("%s の引数は %d 個ですが、%d 個渡しました", method, m.Type().NumIn(), len(raw))
 	}
 	in := make([]reflect.Value, len(raw))
 	for i, r := range raw {

@@ -3,7 +3,8 @@ import type { Page } from "@playwright/test";
 import type { TaskSpec } from "../src/api";
 import { expect, test, type Reply } from "./fixture";
 
-const toolCall = (name: string, args: unknown): Reply => ({ ToolCalls: [{ ID: "call_" + name, Name: name, Args: args }] });
+let calls = 0;
+const toolCall = (name: string, args: unknown): Reply => ({ ToolCalls: [{ ID: `call_${++calls}`, Name: name, Args: args }] });
 // useTool は、本物の LLM と同じく、ツールの定義を load_tools で読んでから呼ぶ答え。
 const useTool = (name: string, args: unknown): Reply[] => [toolCall("load_tools", { names: [name] }), toolCall(name, args)];
 

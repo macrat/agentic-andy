@@ -35,20 +35,46 @@ async function start(setup: boolean): Promise<{ proc: ChildProcess; url: string;
     env: { ...process.env, WAILS_SERVER_PORT: String(port), WAILS_SERVER_HOST: "127.0.0.1" },
     stdio: ["ignore", "pipe", "inherit"],
   });
-  const fake = await new Promise<string>((resolve, reject) => {
-    createInterface({ input: proc.stdout! }).once("line", resolve);
-    proc.once("exit", (code) => reject(new Error(`e2e のサーバーが終わりました: ${code}`)));
-  });
+  const exited = new Promise<never>((_, reject) => proc.once("exit", (code) => reject(new Error(`e2e のサーバーが終わりました: ${code}`))));
+  exited.catch(() => {}); // 待っていないときに終わっても、ここでは扱わない(stop で扱う)
   const url = `http://127.0.0.1:${port}/`;
-  for (let i = 0; ; i++) {
+  try {
+    const fake = await Promise.race([
+      new Promise<string>((resolve) => createInterface({ input: proc.stdout! }).once("line", resolve)),
+      exited,
+    ]);
+    await Promise.race([ready(url), exited]);
+    return { proc, url, fake, dir };
+  } catch (e) {
+    await stop(proc, dir);
+    throw e;
+  }
+}
+
+// ready は url が 200 を返すまで待つ(10 秒まで)。
+async function ready(url: string) {
+  let last: unknown;
+  for (let i = 0; i < 100; i++) {
     try {
-      if ((await fetch(url)).ok) break;
+      const res = await fetch(url);
+      if (res.ok) return;
+      last = new Error(`${url} が ${res.status} を返しました`);
     } catch (e) {
-      if (i > 100) throw e;
+      last = e;
     }
     await new Promise((r) => setTimeout(r, 100));
   }
-  return { proc, url, fake, dir };
+  throw last;
+}
+
+// stop はサーバーを止め、データフォルダを消す。もう終わっていれば待たない。
+async function stop(proc: ChildProcess, dir: string) {
+  if (proc.exitCode === null && proc.signalCode === null) {
+    const exit = new Promise((r) => proc.once("exit", r));
+    proc.kill();
+    await exit;
+  }
+  rmSync(dir, { recursive: true, force: true });
 }
 
 async function control(url: string, body: unknown) {
@@ -67,9 +93,7 @@ export const test = base.extend<{ setup: boolean; andy: Andy }>({
       push: (...replies) => control(s.fake + "/control/push", replies),
       answer: (model, reply) => control(s.fake + "/control/answer/" + model, reply),
     });
-    s.proc.kill();
-    await new Promise((r) => s.proc.once("exit", r));
-    rmSync(s.dir, { recursive: true, force: true });
+    await stop(s.proc, s.dir);
   },
 });
 
