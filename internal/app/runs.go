@@ -117,14 +117,17 @@ func (a *App) startRun(run *store.Run, trigger RunTrigger, file string) (*store.
 	a.lifecycle.Lock()
 	defer a.lifecycle.Unlock()
 	closing := a.ctx.Err() != nil
-	// 閉じる途中に起動したタスクは、記録だけして次の起動で始める。待つ人のいる単発実行は断る。
-	if a.closed || closing && run.TaskID == "" {
+	// 閉じる途中に起動したタスクは、記録だけして次の起動で始める。タスクでない実行と、監視フォルダのファイルを
+	// 受け取る実行(作業フォルダのファイルは次の起動まで残るとは限らない。ファイルは次の起動でまた渡す)は断る。
+	if a.closed || closing && (run.TaskID == "" || file != "") {
 		return nil, errors.Join(errClosing, os.RemoveAll(work))
 	}
 	if err := a.db.CreateRun(run); err != nil {
 		return nil, errors.Join(err, os.RemoveAll(work))
 	}
-	if !closing {
+	if closing {
+		a.bus.Publish(TopicRuns, run.ID)
+	} else {
 		a.launch(run, s, engine.NewState(s, vars), nil)
 	}
 	return run, nil

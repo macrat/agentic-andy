@@ -143,7 +143,12 @@ func (a *App) scanFolder(taskID string, tr Trigger, sizes, next folderFiles) {
 		if seen {
 			continue
 		}
-		if _, err := a.StartTask(taskID, RunTrigger{Type: string(TriggerFolder)}, path); err != nil {
+		_, err = a.StartTask(taskID, RunTrigger{Type: string(TriggerFolder)}, path)
+		if errors.Is(err, errClosing) { // 次の起動でまた渡す
+			if err := a.db.ForgetFolderFile(taskID, path); err != nil {
+				a.Alert(fmt.Sprintf("閉じる途中のため、タスク「%s」に監視フォルダのファイル %s を渡せず、次の起動で渡せるようにもできません", a.taskTitle(taskID), path), err)
+			}
+		} else if err != nil {
 			// 渡せなかったファイルは処理済みにしない。置き直すか次に起動したときに、もう一度渡す。
 			msg := fmt.Sprintf("タスク「%s」を監視フォルダのファイル %s で起動できませんでした。ファイルを置き直すと、もう一度渡します: %v", a.taskTitle(taskID), path, err)
 			if ferr := a.db.ForgetFolderFile(taskID, path); ferr != nil {
