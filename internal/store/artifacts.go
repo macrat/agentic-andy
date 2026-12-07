@@ -48,9 +48,9 @@ func (d *DB) openContent() (*os.Root, error) {
 func (d *DB) makeContent() (*os.Root, error) {
 	p := filepath.Join(d.dir, contentDir)
 	err := os.Mkdir(p, 0o700)
-	if err == nil || errors.Is(err, os.ErrExist) {
+	if created := err == nil; created || errors.Is(err, os.ErrExist) {
 		err = nil
-		if !d.contentSynced { // 作ったフォルダも電源断で消えないように(前に作ったまま落ちたときのため、開いて最初の一度は必ず)
+		if created || !d.contentSynced { // 作ったフォルダも電源断で消えないように(前に作ったまま落ちたときのため、開いて最初の一度は必ず)
 			err = syncDir(func() (*os.File, error) { return os.Open(d.dir) })
 			d.contentSynced = err == nil
 		}
@@ -255,6 +255,8 @@ func (d *DB) MoveOldArtifacts() error {
 	old := filepath.Join(d.dir, namedDir)
 	if _, err := os.Stat(old); errors.Is(err, os.ErrNotExist) {
 		_, err = d.db.Exec(`DELETE FROM artifacts WHERE file = ''`)
+		return err
+	} else if err != nil {
 		return err
 	}
 	names, err := queryStrings(d.db, `SELECT name FROM artifacts WHERE file = ''`)
