@@ -1,0 +1,110 @@
+// 画面から本物の Go のバックエンドまで通す結合テスト。LLM はダミーのサーバーで、答えは push で積む。
+import type { Page } from "@playwright/test";
+import type { TaskSpec } from "../src/api";
+import { expect, test, type Reply } from "./fixture";
+
+const toolCall = (name: string, args: unknown): Reply => ({ ToolCalls: [{ ID: "call_" + name, Name: name, Args: args }] });
+// useTool は、本物の LLM と同じく、ツールの定義を load_tools で読んでから呼ぶ答え。
+const useTool = (name: string, args: unknown): Reply[] => [toolCall("load_tools", { names: [name] }), toolCall(name, args)];
+
+const storeTask: TaskSpec = {
+  title: "メモを残す", description: "メモをデータストアに書く",
+  scenario: { steps: [{ id: "save", op: "store.set", args: { key: "memo/last", value: "ok" } }], output: "\"書きました\"" },
+  triggers: [], browserVisible: false,
+};
+
+test.describe("初回セットアップ", () => {
+  test.use({ setup: true });
+  test("接続先を入れるとチャットへ進む", async ({ andy: { page, fake } }) => {
+    await page.getByLabel("接続先").selectOption("openai-compatible");
+    await page.getByLabel("URL").fill(fake + "/openai/v1");
+    await page.getByLabel("モデル").fill("model");
+    await page.getByRole("button", { name: "始める" }).click();
+    await expect(page.getByPlaceholder(/依頼を書く/)).toBeVisible();
+  });
+});
+
+test("チャットの依頼からタスクを登録し、承認して、今すぐ実行できる", async ({ andy: { page, push } }) => {
+  await push(...useTool("add_task", storeTask), { Text: "タスクを登録しました。承認してください。" });
+  await page.getByPlaceholder(/依頼を書く/).fill("メモを残すタスクを作って");
+  await page.getByPlaceholder(/依頼を書く/).press("Enter");
+  await expect(page.getByText("タスクを登録しました。承認してください。")).toBeVisible();
+
+  const card = page.locator(".card.approval").first();
+  await expect(card.getByText("メモを残す", { exact: true })).toBeVisible();
+  await card.getByRole("button", { name: "承認", exact: true }).click();
+  await expect(card.getByText("承認しました")).toBeVisible();
+
+  await card.getByText("メモを残す", { exact: true }).click();
+  await page.getByRole("button", { name: "今すぐ実行" }).click();
+  await page.getByRole("row", { name: /成功/ }).click();
+  await expect(page.locator("pre.output")).toHaveText("\"書きました\"");
+});
+
+test("単発実行の承認カードで承認すると実行し、結果がコーディネーターに届く", async ({ andy: { page, push } }) => {
+  await push(
+    ...useTool("run_scenario", { purpose: "メモを残す", scenario: storeTask.scenario }),
+    { Text: "承認を待っています。" },
+    { Text: "メモを残しました。" },
+  );
+  await page.getByPlaceholder(/依頼を書く/).fill("メモを一度だけ残して");
+  await page.getByPlaceholder(/依頼を書く/).press("Enter");
+  const card = page.locator(".card.approval").first();
+  await expect(card.getByText("目的: メモを残す")).toBeVisible();
+  await card.getByRole("button", { name: "一度だけ承認" }).click();
+  await expect(card.getByText("承認しました")).toBeVisible();
+  await expect(page.getByText("メモを残しました。")).toBeVisible();
+});
+
+// approveTask はチャットでタスクを登録させて承認し、タスクの画面を開く。
+async function approveTask(page: Page, push: (...r: Reply[]) => Promise<void>, task: TaskSpec) {
+  await push(...useTool("add_task", task), { Text: "登録しました。" });
+  await page.getByPlaceholder(/依頼を書く/).fill(task.title + "のタスクを作って");
+  await page.getByPlaceholder(/依頼を書く/).press("Enter");
+  const card = page.locator(".card.approval").first();
+  await card.getByRole("button", { name: "承認", exact: true }).click();
+  await expect(card.getByText("承認しました")).toBeVisible();
+  await card.getByText(task.title, { exact: true }).click();
+}
+
+test("タスクが失敗すると調べた結果を失敗カードに出し、スキップを選べる", async ({ andy: { page, push, answer } }) => {
+  const failing = { ...storeTask, title: "在庫を見る", scenario: { steps: [{ id: "check", fail: "\"在庫のページを読めません\"" }] } };
+  await answer("investigator", { Text: JSON.stringify({ cause: "在庫のページが変わった", confidence: "中", fix: "セレクタを直す" }) });
+  await approveTask(page, push, failing);
+  await page.getByRole("button", { name: "今すぐ実行" }).click();
+  await page.getByRole("button", { name: "チャット" }).click();
+  const card = page.locator(".card.failure").first();
+  await expect(card.getByText(/在庫のページを読めません/).first()).toBeVisible();
+  await expect(card.getByText("在庫のページが変わった")).toBeVisible();
+  await card.getByRole("button", { name: "スキップ" }).click();
+  await expect(card.getByText("スキップしました")).toBeVisible();
+});
+
+test("秘密情報の入力カードで値を保存すると、設定に名前だけが出る", async ({ andy: { page, push } }) => {
+  await push(...useTool("request_secret", { origin: "https://shop.example.com", name: "password", reason: "ログインに使う" }), { Text: "入力をお願いします。" });
+  await page.getByPlaceholder(/依頼を書く/).fill("ショップにログインしたい");
+  await page.getByPlaceholder(/依頼を書く/).press("Enter");
+  const card = page.locator(".card.secret");
+  await card.locator("input[type=password]").fill("s3cret");
+  await card.getByRole("button", { name: "保存" }).click();
+  await expect(card.getByText("保存しました(値は表示しません)")).toBeVisible();
+  await page.getByTitle("設定").click();
+  await expect(page.getByText("https://shop.example.com")).toBeVisible();
+  await expect(page.getByText("s3cret")).toHaveCount(0);
+});
+
+test("ステータスバーで一時停止を切り替えられる", async ({ andy: { page } }) => {
+  await page.getByRole("button", { name: "自動実行中" }).click();
+  await expect(page.getByRole("button", { name: "一時停止中" })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "一時停止中" })).toBeVisible();
+});
+
+test("タスクの画面でタイトルを直して保存すると、読み直しても直したままになる", async ({ andy: { page, push } }) => {
+  await approveTask(page, push, storeTask);
+  await page.getByRole("textbox", { name: "タイトル" }).fill("メモを残す(毎日)");
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(page.getByRole("button", { name: "保存", exact: true })).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole("textbox", { name: "タイトル" })).toHaveValue("メモを残す(毎日)");
+});

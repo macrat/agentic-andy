@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -112,5 +113,46 @@ func TestSettingsWithLockedKeychain(t *testing.T) {
 	}
 	if st, _ := a.Settings(); st.ArtifactDays != 2 {
 		t.Fatalf("設定を保存していない: %+v", st)
+	}
+}
+
+// callAsFrontend は、画面が JSON で送った引数を、Wails と同じく引数ごとに json.Unmarshal して Service のメソッドを呼ぶ。
+// 画面のテストは Go を通らないので、画面から送る形(null など)はここで確かめる。
+func callAsFrontend(t *testing.T, s *Service, method, args string) error {
+	t.Helper()
+	m := reflect.ValueOf(s).MethodByName(method)
+	var raw []json.RawMessage
+	if err := json.Unmarshal([]byte(args), &raw); err != nil || len(raw) != m.Type().NumIn() {
+		t.Fatalf("%s の引数 %s: %v", method, args, err)
+	}
+	in := make([]reflect.Value, len(raw))
+	for i, r := range raw {
+		p := reflect.New(m.Type().In(i))
+		if err := json.Unmarshal(r, p.Interface()); err != nil {
+			t.Fatalf("%s の引数 %d: %v", method, i, err)
+		}
+		in[i] = p.Elem()
+	}
+	out := m.Call(in)
+	if err, _ := out[len(out)-1].Interface().(error); err != nil {
+		return err
+	}
+	return nil
+}
+
+// 承認カードで直さずに押すと、画面は直したシナリオの代わりに null を送る。
+func TestDecideAsTheFrontendSendsIt(t *testing.T) {
+	a, err := app.Open(app.Options{DataDir: t.TempDir(), Secrets: &secret.Memory{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	s := &Service{a: a}
+	res, err := a.SaveTask(app.AuthorAI, "", app.TaskSpec{Title: "x", Scenario: json.RawMessage(`{"steps": [{"id": "a", "op": "store.set", "args": {"key": "k", "value": 1}}]}`)})
+	if err != nil || res.Approval == "" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if err := callAsFrontend(t, s, "Decide", `["`+res.Approval+`", "approve", null]`); err != nil {
+		t.Fatal(err)
 	}
 }
