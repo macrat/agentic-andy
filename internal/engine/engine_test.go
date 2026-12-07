@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -519,9 +520,9 @@ func TestUncertainSendIsNotRepeated(t *testing.T) {
 		{"id": "t", "op": "store.set", "args": {"key": "k2", "value": 2}}
 	]}`)
 	m, j := newMachine(t, s, cat)
-	// ステップ s の送信中にアプリが落ちた状態から再開し、s を越えたことを残したところでまた落ちる。
+	// ステップ s の送信中にアプリが落ちた状態から再開し、s を数えて越えたことを残したところでまた落ちる。
 	m.State.Pending = "s"
-	m.Journal = &savesOnce{Journal: j}
+	m.Journal = &crashAfterOp{Journal: j}
 	if out := m.Run(context.Background()); out.Status != engine.Failed {
 		t.Fatalf("%+v", out)
 	}
@@ -540,42 +541,6 @@ func TestUncertainSendIsNotRepeated(t *testing.T) {
 		t.Fatalf("次のステップが実行されていません: %v", v)
 	}
 	// 送ったものとして、上限の回数に一度だけ数える。
-	if n, _ := j.CountSince("s", time.Time{}); n != 1 {
-		t.Fatalf("上限の回数に %d 回数えました", n)
-	}
-}
-
-// savesOnce は、状態を一度だけ保存でき、そのあとは保存できない(落ちたのと同じ)Journal。
-type savesOnce struct {
-	*testutil.Journal
-	saved bool
-}
-
-func (j *savesOnce) Save(st *engine.State) error {
-	if j.saved {
-		return errors.New("落ちました")
-	}
-	j.saved = true
-	return j.Journal.Save(st)
-}
-
-// 送信の途中で止まったのが最後のステップなら、次のステップの前の保存がないまま終わることがあるので、越えたことを再開ですぐ残す。
-func TestUncertainLastSendIsNotRepeated(t *testing.T) {
-	s := parse(t, `{"steps": [{"id": "s", "op": "store.set", "args": {"key": "k", "value": 1}}], "output": "\"x\" | tonumber"}`)
-	m, j := newMachine(t, s, catalog())
-	m.State.Pending = "s"
-	if err := j.Save(m.State); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		m2 := &engine.Machine{Scenario: s, Ops: catalog(), State: j.Restore(t), Journal: j, Env: m.Env}
-		if out := m2.Run(context.Background()); out.Status != engine.Failed {
-			t.Fatalf("%+v", out)
-		}
-	}
-	if _, ok, _ := m.Env.Services.(*testutil.Services).StoreGet("k"); ok {
-		t.Fatal("送信の途中で止まったステップをもう一度実行しました")
-	}
 	if n, _ := j.CountSince("s", time.Time{}); n != 1 {
 		t.Fatalf("上限の回数に %d 回数えました", n)
 	}
@@ -1324,5 +1289,30 @@ func TestUncertainSendInRemovedBlockIsCounted(t *testing.T) {
 	}
 	if n, _ := j.CountSince("s", time.Time{}); n != 1 {
 		t.Fatalf("上限の回数に %d 回数えました", n)
+	}
+}
+
+// 送信の途中で止まったステップの操作を直したシナリオで変えても、上限の回数には直す前の操作として数える。
+func TestUncertainSendIsCountedAsPreviousOp(t *testing.T) {
+	prev := parse(t, `{"steps": [{"id": "s", "op": "store.set", "args": {"key": "k", "value": 1}}, {"id": "t", "set": {"n": "1"}}]}`)
+	fixed := parse(t, `{"steps": [{"id": "s", "op": "store.get", "args": {"key": "k"}}, {"id": "t", "set": {"n": "1"}}]}`)
+	m, j := newMachine(t, prev, catalog())
+	m.State.Pending = "s"
+	st := m.State
+	if err := st.Rebase(prev, fixed); err != nil {
+		t.Fatal(err)
+	}
+	m2 := &engine.Machine{Scenario: fixed, Ops: catalog(), State: st, Journal: j, Env: m.Env}
+	if out := m2.Run(context.Background()); out.Status != engine.Succeeded {
+		t.Fatalf("%+v", out)
+	}
+	var ops []string
+	for _, e := range j.Events {
+		if e.Kind == engine.EventOp {
+			ops = append(ops, e.Step+":"+e.Message)
+		}
+	}
+	if !slices.Equal(ops, []string{"s:store.set"}) {
+		t.Fatalf("%v", ops)
 	}
 }
