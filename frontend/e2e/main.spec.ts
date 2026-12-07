@@ -139,6 +139,23 @@ test("タスクを削除すると一覧から消える", async ({ andy: { page, 
   await expect(page.getByText("メモを残す", { exact: true })).toHaveCount(0);
 });
 
+test("AI が頼んだ無効化を承認する前にタスクを消すと、承認カードは取り下げになる", async ({ andy: { page, push } }) => {
+  await approveTask(page, push, storeTask);
+  const id = new URL(page.url()).hash.split("/").pop();
+  await push(...useTool("set_task_enabled", { id, enabled: false }), { Text: "無効にしてよいか確認してください。" });
+  await page.getByRole("button", { name: "チャット" }).click();
+  await page.getByPlaceholder(/依頼を書く/).fill("メモのタスクを止めて");
+  await page.getByPlaceholder(/依頼を書く/).press("Enter");
+  await expect(page.getByText("無効にしてよいか確認してください。")).toBeVisible();
+
+  await page.evaluate((id) => { location.hash = "#/tasks/" + id; }, id);
+  await page.locator("main").getByTitle("削除").first().click();
+  await page.getByRole("button", { name: "削除", exact: true }).click();
+  const card = page.locator(".card.approval").last();
+  await card.getByRole("button", { name: "承認", exact: true }).click();
+  await expect(card.getByText("取り下げました")).toBeVisible();
+});
+
 test("待機中の実行を実行の画面で中止できる", async ({ andy: { page, push } }) => {
   const slow = { ...storeTask, title: "ゆっくり", scenario: { steps: [{ id: "wait", op: "time.sleep", args: { seconds: 60 } }] } };
   await approveTask(page, push, slow);
