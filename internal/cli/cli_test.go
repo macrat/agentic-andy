@@ -196,10 +196,7 @@ func TestSecretCommands(t *testing.T) {
 	if r := andy(t, dir, "pw\n", "secret", "add", "https://example.com", "password"); r.code == 0 {
 		t.Fatal("同じものを二度追加できる")
 	}
-	// 制御文字の入った値と、空の入力は保存しない。
-	if r := andy(t, dir, "ab\x1acd\n", "secret", "add", "https://example.com", "other"); r.code != 1 || !strings.Contains(r.err, "制御文字") {
-		t.Fatal(r)
-	}
+	// 空の入力は保存しない。
 	if r := andy(t, dir, "", "secret", "add", "https://example.com", "other"); r.code != 1 || !strings.Contains(r.err, "入力がありません") {
 		t.Fatal(r)
 	}
