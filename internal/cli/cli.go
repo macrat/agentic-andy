@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,27 +30,67 @@ type IO struct {
 	In       io.Reader
 	Out, Err io.Writer
 	// ReadSecret は、端末から秘密情報の値を表示せずに読む。nil なら In から 1 行読む。
-	ReadSecret func() (string, error)
+	ReadSecret func(ctx context.Context) (string, error)
 }
 
 // StdIO は標準入出力。
 func StdIO() IO {
 	io := IO{In: os.Stdin, Out: os.Stdout, Err: os.Stderr}
-	if term.IsTerminal(int(os.Stdin.Fd())) {
-		io.ReadSecret = func() (string, error) {
+	if fd := int(os.Stdin.Fd()); term.IsTerminal(fd) {
+		io.ReadSecret = func(ctx context.Context) (string, error) {
+			st, err := term.GetState(fd)
+			if err != nil {
+				return "", err
+			}
 			fmt.Fprint(os.Stderr, "値: ")
-			b, err := term.ReadPassword(int(os.Stdin.Fd()))
-			fmt.Fprintln(os.Stderr)
-			return string(b), err
+			defer fmt.Fprintln(os.Stderr)
+			v, err := readCtx(ctx, func() (string, error) {
+				b, err := term.ReadPassword(fd)
+				return string(b), err
+			})
+			if ctx.Err() != nil {
+				term.Restore(fd, st) // 読んでいる途中で止めたので、表示しない設定を戻す
+			}
+			return v, err
 		}
 	}
 	return io
 }
 
+// readCtx は read の結果を待つ。ctx が終われば待たずに戻る(端末からの読み込みは止められないので、残して戻る)。
+func readCtx(ctx context.Context, read func() (string, error)) (string, error) {
+	type result struct {
+		v   string
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		v, err := read()
+		ch <- result{v, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.v, r.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// readLine は 1 行読む(改行は除く)。ctx が終われば待たずに戻る。
+func readLine(ctx context.Context, r io.Reader) (string, error) {
+	return readCtx(ctx, func() (string, error) {
+		line, err := bufio.NewReader(r).ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", err
+		}
+		return strings.TrimRight(line, "\r\n"), nil
+	})
+}
+
 const usage = `使い方: andy [-data フォルダ] <コマンド> [引数]
 
   check <ファイル>                  シナリオかタスクのファイルを静的チェックする
-  run <ファイル>                    シナリオを 1 回実行し、出力を表示する
+  run <ファイル>                    シナリオ(タスクのファイルならそのシナリオ)を 1 回実行し、出力を表示する
   task list                         タスクの一覧
   task get <ID>                     タスクの詳細
   task add [-y] <ファイル>          タスクを追加する(読むもの・送るものを示して確認する。-y で省く)
@@ -72,8 +113,13 @@ func Run(ctx context.Context, args []string, io IO) int {
 	fs := flag.NewFlagSet("andy", flag.ContinueOnError)
 	fs.SetOutput(io.Err)
 	dataDir := fs.String("data", "", "データフォルダ")
-	fs.Usage = func() { fmt.Fprint(io.Err, usage) }
+	fs.Usage = func() {}
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(io.Out, usage)
+			return 0
+		}
+		fmt.Fprint(io.Err, usage)
 		return 2
 	}
 	rest := fs.Args()
@@ -167,8 +213,10 @@ func readTaskFile(path string) (app.TaskSpec, bool, error) {
 		return app.TaskSpec{Scenario: b}, false, nil
 	}
 	var spec app.TaskSpec
-	if err := json.Unmarshal(b, &spec); err != nil {
-		return spec, true, err
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields() // 書き間違えた項目(起動のきっかけなど)を黙って捨てない
+	if err := d.Decode(&spec); err != nil {
+		return spec, true, fmt.Errorf("%s をタスクとして読めません: %w", path, err)
 	}
 	return spec, true, nil
 }
@@ -190,14 +238,14 @@ func (c *cmdCtx) check(args []string) error {
 }
 
 func (c *cmdCtx) run(args []string) error {
-	if err := need(args, 1, "run にはシナリオのファイルを 1 つ渡してください"); err != nil {
+	if err := need(args, 1, "run にはシナリオかタスクのファイルを 1 つ渡してください"); err != nil {
 		return err
 	}
-	b, err := os.ReadFile(args[0])
+	spec, _, err := readTaskFile(args[0])
 	if err != nil {
 		return err
 	}
-	r, err := c.a.RunScenario(c.ctx, b)
+	r, err := c.a.RunScenario(c.ctx, spec.Scenario)
 	if err != nil {
 		return err
 	}
@@ -292,8 +340,8 @@ func (c *cmdCtx) save(sub string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if !isTask {
-		return errors.New("タスクのファイルには title・description・scenario・triggers を書いてください")
+	if !isTask || strings.TrimSpace(spec.Title) == "" {
+		return errors.New("タスクのファイルには title と scenario を書いてください(description・triggers・browserVisible は省けます)")
 	}
 	_, rep := c.a.Check(spec.Scenario, spec.Triggers)
 	if !rep.OK() {
@@ -302,8 +350,8 @@ func (c *cmdCtx) save(sub string, args []string) error {
 	if !*yes {
 		fmt.Fprintf(c.io.Err, "タスク「%s」\n%s", spec.Title, app.DescribeReport(rep, spec.Triggers))
 		fmt.Fprint(c.io.Err, "この内容で保存しますか? [y/N] ")
-		line, err := bufio.NewReader(c.io.In).ReadString('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
+		line, err := readLine(c.ctx, c.io.In)
+		if err != nil {
 			return fmt.Errorf("答えを読めません: %w", err)
 		}
 		if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
@@ -363,11 +411,7 @@ func (c *cmdCtx) secret(args []string) error {
 // readSecret は秘密情報の値を読む。値はコマンドの引数に載せない(ほかのプロセスから見えるため)。
 func (c *cmdCtx) readSecret() (string, error) {
 	if c.io.ReadSecret != nil {
-		return c.io.ReadSecret()
+		return c.io.ReadSecret(c.ctx)
 	}
-	line, err := bufio.NewReader(c.io.In).ReadString('\n')
-	if err != nil && err != io.EOF {
-		return "", err
-	}
-	return strings.TrimRight(line, "\r\n"), nil
+	return readLine(c.ctx, c.io.In)
 }

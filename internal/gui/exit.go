@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"runtime"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -26,10 +25,9 @@ type closer struct {
 	exit Exit
 	lg   *slog.Logger
 
-	once    sync.Once
-	started atomic.Bool
-	done    chan struct{}
-	err     error
+	once sync.Once
+	done chan struct{}
+	err  error
 
 	mu      sync.Mutex
 	ending  bool   // 終わりかけ(結果を見せられない)
@@ -44,7 +42,6 @@ func newCloser(exit Exit, lg *slog.Logger) *closer {
 // start は閉じ始める(2 度目からは何もしない)。
 func (c *closer) start() {
 	c.once.Do(func() {
-		c.started.Store(true)
 		go func() {
 			err := c.exit.Close()
 			// 結果を届けて仮の記録を消してから、閉じ終えたことにする(閉じ終えたのを見てプロセスを終えても失わないよう)。
@@ -114,12 +111,11 @@ func (c *closer) end(d time.Duration) bool {
 	return c.wait(d)
 }
 
-// interrupt は、待たずに終わる前に呼ぶ。閉じている途中なら仮の記録を残し、閉じ終えていれば、まだ届けていない
-// 結果のエラーを残す(閉じ始めてはいない。ほかが記録を書いている途中なら待たない)。
+// interrupt は、待たずに終わる前に呼ぶ。閉じ終えていなければ(閉じ始める前も)仮の記録を残し、閉じ終えていれば、
+// まだ届けていない結果のエラーを残す(閉じ始めはしない。ほかが記録を書いている途中なら、書き終えるのを待つ。
+// 待ちすぎないよう、呼ぶ側が待つ長さを限る)。
 func (c *closer) interrupt() {
-	if !c.started.Load() || !c.mu.TryLock() {
-		return
-	}
+	c.mu.Lock()
 	defer c.mu.Unlock()
 	select {
 	case <-c.done:

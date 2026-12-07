@@ -167,14 +167,14 @@ func TestCloserKeepsPendingWhenRecordFails(t *testing.T) {
 	}
 }
 
-// 待たずに終わる前には、閉じている途中なら仮の記録を残す。閉じ始めていなければ、閉じ終えていれば残さない。
+// 待たずに終わる前には、閉じ終えていなければ(閉じ始める前も)仮の記録を残す。閉じ終えていれば残さない。
 func TestCloserInterrupt(t *testing.T) {
 	var l exitLog
 	release := make(chan struct{})
 	c := newCloser(l.exit(release, nil), slog.New(slog.DiscardHandler))
 	c.interrupt()
-	if _, p, _ := l.state(); p != 0 {
-		t.Fatal("閉じ始める前に仮の記録を残しました")
+	if _, p, _ := l.state(); p != 1 {
+		t.Fatal("閉じ始める前に仮の記録を残しません")
 	}
 	c.start()
 	c.interrupt()

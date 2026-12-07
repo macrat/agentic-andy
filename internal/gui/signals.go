@@ -24,16 +24,13 @@ func quitOnSignals(wa *application.App, started <-chan struct{}, force func()) (
 	signal.Notify(ch, sigs...)
 	done := make(chan struct{})
 	go func() {
-		quitting, interrupts, all := false, 0, 0
+		quitting, all := false, 0
 		for {
 			select {
 			case sig := <-ch:
 				all++
-				if sig == os.Interrupt {
-					interrupts++
-				}
 				if quitting {
-					if interrupts >= 2 || all >= 3 {
+					if sig == os.Interrupt || all >= 3 {
 						forced := make(chan struct{})
 						go func() { force(); close(forced) }()
 						select { // 仮の記録を書けずに止まっていても、待ちすぎない

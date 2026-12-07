@@ -97,6 +97,56 @@ func TestCheckAndRun(t *testing.T) {
 	if r := andy(t, dir, "", "nope"); r.code != 2 {
 		t.Fatal(r)
 	}
+	// タスクのファイルも、check と同じく、そのシナリオを実行する。
+	task := write(t, "task.json", `{"title": "t", "scenario": {"steps": [{"id": "a", "set": {"x": "1 + 1"}}], "output": "$x"}}`)
+	if r := andy(t, dir, "", "run", task); r.code != 0 || strings.TrimSpace(r.out) != "2" {
+		t.Fatal(r)
+	}
+	// 書き間違えた項目を黙って捨てない。
+	typo := write(t, "typo.json", `{"title": "t", "trigers": [], "scenario": {"steps": [{"id": "a", "set": {"x": "1"}}]}}`)
+	if r := andy(t, dir, "", "check", typo); r.code != 1 || !strings.Contains(r.err, "trigers") {
+		t.Fatal(r)
+	}
+	// タイトルのないタスクは、確認を出す前に断る。
+	untitled := write(t, "untitled.json", `{"scenario": {"steps": [{"id": "a", "set": {"x": "1"}}]}}`)
+	if r := andy(t, dir, "y\n", "task", "add", untitled); r.code != 1 || strings.Contains(r.err, "保存しますか") {
+		t.Fatal(r)
+	}
+}
+
+func TestHelp(t *testing.T) {
+	for _, args := range [][]string{{"help"}, {"-h"}, {"--help"}} {
+		var out, errb bytes.Buffer
+		if code := Run(context.Background(), args, IO{In: strings.NewReader(""), Out: &out, Err: &errb}); code != 0 || !strings.Contains(out.String(), "使い方") {
+			t.Fatalf("%v: %d %q %q", args, code, out.String(), errb.String())
+		}
+	}
+	var out, errb bytes.Buffer
+	if code := Run(context.Background(), []string{"-x"}, IO{In: strings.NewReader(""), Out: &out, Err: &errb}); code != 2 || !strings.Contains(errb.String(), "使い方") {
+		t.Fatalf("%d %q", code, errb.String())
+	}
+}
+
+// 確認に答える前に止められたら、答えを待たずに終わる。
+func TestPromptIsCanceled(t *testing.T) {
+	keyringMock(t)
+	dir := t.TempDir()
+	f := write(t, "task.json", taskFile)
+	ctx, cancel := context.WithCancel(context.Background())
+	r, w, _ := os.Pipe()
+	defer w.Close()
+	done := make(chan int)
+	go func() { done <- Run(ctx, []string{"-data", dir, "task", "add", f}, IO{In: r, Out: &bytes.Buffer{}, Err: &bytes.Buffer{}}) }()
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+	select {
+	case code := <-done:
+		if code != 1 {
+			t.Fatal(code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("止めても答えを待ち続けます")
+	}
 }
 
 func TestSecretCommands(t *testing.T) {
