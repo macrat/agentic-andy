@@ -108,3 +108,32 @@ test("タスクの画面でタイトルを直して保存すると、読み直�
   await page.reload();
   await expect(page.getByRole("textbox", { name: "タイトル" })).toHaveValue("メモを残す(毎日)");
 });
+
+test("失敗カードで修正を選ぶと、コーディネーターが直し、承認したバージョンで止まったステップから続ける", async ({ andy: { page, push, answer } }) => {
+  const failing = { ...storeTask, title: "在庫を見る", scenario: { steps: [{ id: "check", fail: "\"在庫のページを読めません\"" }], output: "\"見ました\"" } };
+  await answer("investigator", { Text: JSON.stringify({ cause: "ステップ check が失敗にしている", confidence: "高", fix: "check を store.set にする" }) });
+  await approveTask(page, push, failing);
+  const id = page.url().split("/tasks/")[1];
+  await page.getByRole("button", { name: "今すぐ実行" }).click();
+  await page.getByRole("button", { name: "チャット" }).click();
+  const card = page.locator(".card.failure").first();
+  await expect(card.getByText("ステップ check が失敗にしている")).toBeVisible();
+
+  const fixed = { ...failing, scenario: { steps: [{ id: "check", op: "store.set", args: { key: "stock/last", value: "ok" } }], output: "\"見ました\"" } };
+  await push(...useTool("update_task", { id, ...fixed }), { Text: "直しました。" });
+  await card.getByRole("button", { name: "修正" }).click();
+  await expect(card.getByText(/修正を頼みました/)).toBeVisible();
+  // 送るものが変わる直し方なので、承認してから続く。
+  const approval = page.locator(".card.approval").last();
+  await approval.getByRole("button", { name: "承認", exact: true }).click();
+  await expect(approval.getByText("承認しました")).toBeVisible();
+  await page.getByRole("row", { name: /成功/ }).click();
+  await expect(page.locator("pre.output")).toHaveText("\"見ました\"");
+});
+
+test("タスクを削除すると一覧から消える", async ({ andy: { page, push } }) => {
+  await approveTask(page, push, storeTask);
+  await page.locator("main").getByTitle("削除").first().click(); // 1 つめはタスクの削除(2 つめ以降はステップの削除)
+  await page.getByRole("button", { name: "削除", exact: true }).click();
+  await expect(page.getByText("メモを残す", { exact: true })).toHaveCount(0);
+});
