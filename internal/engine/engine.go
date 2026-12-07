@@ -461,22 +461,22 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 		}
 		m.State.Uncounted = ""
 		if err := m.Journal.Save(m.State); err != nil { // 数えたことを残す(次の再開で二度数えない)
-			return Outcome{Status: Failed, Step: u, Error: "実行の状態を保存できません: " + err.Error()}
+			return m.fail(u, "実行の状態を保存できません: "+err.Error())
 		}
 	}
 	if p := m.State.Pending; p != "" {
-		// 送ったあとで止まったステップは、二重に送らないように送信済みとみなして先へ進む。
+		// 送ったあとで止まったか失敗したステップは、二重に送らないように送信済みとみなして先へ進む。
 		// その結果は分からないので、結果を変数に入れるステップなら進まない(型のとおりの値を入れられないため)。
 		fr := m.top()
 		atPending := len(fr.Cursors) > 0 && fr.Cursors[len(fr.Cursors)-1].Next == p
 		if atPending {
 			if as := m.index[p].step.As; as != "" {
 				return m.fail(p, fmt.Sprintf(
-					"ステップ %s は送ったあとで止まったため、結果 %s がありません。二重に送らないようやり直さず、結果がないまま先へも進みません。"+
+					"ステップ %s は送ったあとで止まったか失敗したため、結果 %s がありません。二重に送らないようやり直さず、結果がないまま先へも進みません。"+
 						"送った先で結果を確かめ、シナリオを直してから再開してください(結果を使わないなら as を外します)", p, as))
 			}
 		}
-		m.log(Event{Step: p, Kind: EventUncertain, Message: "送ったあとで止まったため、二重に送らないよう、送信済みとみなして次のステップから続けます"})
+		m.log(Event{Step: p, Kind: EventUncertain, Message: "送ったあとで止まったか失敗したため、二重に送らないよう、送信済みとみなして次のステップから続けます"})
 		if ix, ok := m.index[p]; ok && !m.State.Counted {
 			m.log(Event{Step: p, Kind: EventOp, Message: ix.step.Op}) // 送ったものとして、上限の回数に数える
 		}
@@ -488,8 +488,8 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 		if atPending {
 			fr.Cursors[len(fr.Cursors)-1].Next = m.nextID(m.index[p])
 		}
-		if err := m.Journal.Save(m.State); err != nil { // 越えたことと数えたことを残す(次の再開で二度送らず、二度数えない)
-			return Outcome{Status: Failed, Step: p, Error: "実行の状態を保存できません: " + err.Error()}
+		if err := m.Journal.Save(m.State); err != nil { // 越えたことと数えたことを残す(次のステップの前に終わっても、再開で二度送らず、二度数えない)
+			return m.fail(p, "実行の状態を保存できません: "+err.Error())
 		}
 	}
 	for {

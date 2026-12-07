@@ -558,6 +558,28 @@ func (j *savesOnce) Save(st *engine.State) error {
 	return j.Journal.Save(st)
 }
 
+// 送信の途中で止まったのが最後のステップなら、次のステップの前の保存がないまま終わることがあるので、越えたことを再開ですぐ残す。
+func TestUncertainLastSendIsNotRepeated(t *testing.T) {
+	s := parse(t, `{"steps": [{"id": "s", "op": "store.set", "args": {"key": "k", "value": 1}}], "output": "\"x\" | tonumber"}`)
+	m, j := newMachine(t, s, catalog())
+	m.State.Pending = "s"
+	if err := j.Save(m.State); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		m2 := &engine.Machine{Scenario: s, Ops: catalog(), State: j.Restore(t), Journal: j, Env: m.Env}
+		if out := m2.Run(context.Background()); out.Status != engine.Failed {
+			t.Fatalf("%+v", out)
+		}
+	}
+	if _, ok, _ := m.Env.Services.(*testutil.Services).StoreGet("k"); ok {
+		t.Fatal("送信の途中で止まったステップをもう一度実行しました")
+	}
+	if n, _ := j.CountSince("s", time.Time{}); n != 1 {
+		t.Fatalf("上限の回数に %d 回数えました", n)
+	}
+}
+
 // 送ってから失敗したステップは、再開しても上限の回数に二度数えない。
 func TestSentThenFailedIsCountedOnce(t *testing.T) {
 	send := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.send"}, Sends: true,
@@ -619,6 +641,30 @@ func TestUncountedSendIsCountedOnResume(t *testing.T) {
 		if e.Kind == engine.EventUncertain {
 			t.Fatalf("送り終えたステップを、送ったか分からないとしました: %+v", e)
 		}
+	}
+}
+
+// 数えられなかったのが最後のステップなら、次のステップの前の保存がないまま終わることがあるので、数えたことを再開ですぐ残す。
+func TestUncountedLastSendIsCountedOnce(t *testing.T) {
+	send := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.send"}, Sends: true,
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+			c.Sent("https://example.com", "送信")
+			return "ok", nil
+		}}
+	s := parse(t, `{"steps": [{"id": "s", "op": "test.send"}], "output": "\"x\" | tonumber"}`)
+	m, j := newMachine(t, s, catalog(send))
+	m.Journal = &opLogFailsOnce{Journal: j}
+	if out := m.Run(context.Background()); out.Status != engine.Failed {
+		t.Fatalf("%+v", out)
+	}
+	for range 2 {
+		m2 := &engine.Machine{Scenario: s, Ops: catalog(send), State: j.Restore(t), Journal: j, Env: m.Env}
+		if out := m2.Run(context.Background()); out.Status != engine.Failed {
+			t.Fatalf("%+v", out)
+		}
+	}
+	if n, _ := j.CountSince("s", time.Time{}); n != 1 {
+		t.Fatalf("上限の回数に %d 回数えました", n)
 	}
 }
 
