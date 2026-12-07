@@ -269,8 +269,9 @@ var check = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "browser.check",
 		Summary: "チェックボックスやラジオボタンを、checked(既定は真)の状態にする。すでにその状態なら何もしない。変えたときは送信として記録する",
-		Doc:     `selector はチェックボックスそのものか、そのラベル(例: "text=同意する")。`,
-		Args:    []ArgSpec{selectorArg, {Name: "checked", Type: TBool, Literal: true}},
+		Doc: `selector はチェックボックスそのものか、そのラベル(例: "text=同意する")。` +
+			"ラジオボタンは checked: false で外せない(ほかの選択肢を選んで外す)。押してもチェックが変わらなければ失敗する。",
+		Args: []ArgSpec{selectorArg, {Name: "checked", Type: TBool, Literal: true}},
 		Analyze: func(c *OpCheck) *Type {
 			sendToPage(c, c.Arg("selector"))
 			return nil
