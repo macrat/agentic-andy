@@ -77,7 +77,7 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
   const [error, busy, act] = useAction();
   // open は、承認待ちか、決めたことをしている途中(できなければ承認待ちに戻る)。
   const open = !!ap && (ap.status === "pending" || !!ap.deciding);
-  useEffect(() => { if (ap) setLive(open); }, [open]);
+  useEffect(() => { if (ap) setLive(open); }, [ap?.status, ap?.deciding]);
   const [showFlow, setShowFlow] = useState(false);
   // 直しかけのシナリオは、承認待ちの間だけ使う(決まったら、新しいバージョンを古いものから直した内容で上書きしない)。
   // 承認できずに承認待ちに戻ったら、直しかけのものをまた使う。

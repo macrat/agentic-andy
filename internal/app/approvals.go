@@ -72,33 +72,29 @@ type oneShotPayload struct {
 // できなければ承認待ちに戻るので、その間に読んだカードは決まったものとして扱わせない。
 type decisions struct {
 	mu    sync.Mutex
-	count map[string]int // 承認の ID ごとの、決めている途中の数
-	gen   uint64         // 決め始めるか決め終えるたびに増える
+	count map[string]int    // 承認の ID ごとの、決めている途中の数
+	gen   map[string]uint64 // 承認の ID ごとの、決め始めるか決め終えた回数(人がボタンを押した承認の分だけなので、消さずに持つ)
 }
 
-func (d *decisions) begin(id string) {
+func (d *decisions) change(id string, n int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.count == nil {
-		d.count = map[string]int{}
+		d.count, d.gen = map[string]int{}, map[string]uint64{}
 	}
-	d.count[id]++
-	d.gen++
-}
-
-func (d *decisions) end(id string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.count[id]--; d.count[id] <= 0 {
+	if d.count[id] += n; d.count[id] <= 0 {
 		delete(d.count, id)
 	}
-	d.gen++
+	d.gen[id]++
 }
+
+func (d *decisions) begin(id string) { d.change(id, 1) }
+func (d *decisions) end(id string)   { d.change(id, -1) }
 
 func (d *decisions) state(id string) (bool, uint64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.count[id] > 0, d.gen
+	return d.count[id] > 0, d.gen[id]
 }
 
 // during は read の間に id を決めている途中だったかもしれないか。

@@ -1351,4 +1351,7 @@ func TestApprovalReadDuringDecisionIsDeciding(t *testing.T) {
 	if read(func() {}) {
 		t.Error("決め終えたのに、決めている途中と見せました")
 	}
+	if read(func() { d.begin("a2"); d.end("a2") }) {
+		t.Error("ほかの承認を決めただけなのに、決めている途中と見せました")
+	}
 }
