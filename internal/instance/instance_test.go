@@ -80,12 +80,23 @@ func TestExitErrors(t *testing.T) {
 	}
 	inst.AlertExitErrors()
 	inst.AlertExitErrors()
+	// 知らせたあとに残したエラーは、閉じても消さずに次の起動で知らせる。
+	if err := inst.RecordExitError(errors.New("四つめ")); err != nil {
+		t.Fatal(err)
+	}
 	inst.App.DismissAlerts()
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal("知らせたあとに残したエラーまで消した", err)
+		}
+		if !strings.Contains(string(b), "三つめ") {
+			if !strings.Contains(string(b), "四つめ") {
+				t.Fatalf("%q", b)
+			}
 			break
 		} else if time.Now().After(deadline) {
-			t.Fatal("同じ知らせが出ていたときに、閉じても記録が残っている", err)
+			t.Fatal("同じ知らせが出ていたときに、閉じても記録が残っている")
 		}
 	}
 }

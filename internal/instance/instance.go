@@ -3,6 +3,7 @@
 package instance
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -145,13 +147,38 @@ func (i *Instance) AlertExitErrors() {
 				}
 			}
 		}
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := forgetExitErrors(path, b); err != nil {
 			i.App.Alert("前回の終了のときのエラーの記録を消せません(次の起動でもう一度知らせます)", err)
 		}
 	}()
 }
 
+// exitErrorMu は、終了のときのエラーを残すことと、知らせたエラーを消すことを順に行う。
+var exitErrorMu sync.Mutex
+
+// forgetExitErrors は、知らせた記録 shown を消す。知らせたあとに残したエラーは、次の起動で知らせるために残す。
+func forgetExitErrors(path string, shown []byte) error {
+	exitErrorMu.Lock()
+	defer exitErrorMu.Unlock()
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	rest, ok := bytes.CutPrefix(b, shown)
+	if !ok {
+		return nil // 知らせたものとは別の記録になっている
+	}
+	if len(rest) == 0 {
+		return os.Remove(path)
+	}
+	return os.WriteFile(path, rest, 0o600)
+}
+
 func recordExitError(dataDir string, err error) error {
+	exitErrorMu.Lock()
+	defer exitErrorMu.Unlock()
 	f, ferr := os.OpenFile(filepath.Join(dataDir, exitErrorFile), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if ferr != nil {
 		return ferr

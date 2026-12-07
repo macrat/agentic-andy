@@ -104,19 +104,37 @@ func (t *troubles) sweep() {
 // keep は、今回確かめられなかった範囲 sc のトラブルを覚えておく。
 func (t *troubles) keep(sc scope) {
 	for k := range t.known {
-		_, path, _ := strings.Cut(k.at, "\x00") // 監視フォルダのトラブルの場所は「種類\x00パス」
-		if sc.has(k.task, path) {
+		kind, path, _ := strings.Cut(k.at, "\x00") // 監視フォルダのトラブルの場所は「種類\x00パス」
+		if (kind == folderTrouble && sc.folderIs(k.task, path)) || (kind != folderTrouble && sc.has(k.task, path)) {
 			t.touched[k] = true
 		}
 	}
 }
 
-// scope は確かめる範囲。task が空ならすべてのタスク、folder が空ならタスクのすべての監視フォルダ。
-type scope struct{ task, folder string }
+// folderTrouble は、監視フォルダを読めないトラブルの場所の種類。
+const folderTrouble = "folder"
 
-// has は、タスク task のパス path(監視フォルダかその中のファイル)が範囲に入るか。
+// scope は確かめる範囲。task が空ならすべてのタスク、folder が空ならタスクのすべての監視フォルダ。
+// match があれば、監視フォルダの中ではその名前のファイルだけ。
+type scope struct {
+	task, folder string
+	match        func(name string) bool
+}
+
+// folderIs は、タスク task の監視フォルダ folder が範囲に入るか。
+func (s scope) folderIs(task, folder string) bool {
+	return (s.task == "" || task == s.task) && (s.folder == "" || folder == s.folder)
+}
+
+// has は、タスク task のパス path(監視フォルダの中のファイル)が範囲に入るか。
 func (s scope) has(task, path string) bool {
-	return (s.task == "" || task == s.task) && (s.folder == "" || path == s.folder || filepath.Dir(path) == s.folder)
+	if s.task != "" && task != s.task {
+		return false
+	}
+	if s.folder != "" && filepath.Dir(path) != s.folder {
+		return false
+	}
+	return s.match == nil || s.match(filepath.Base(path))
 }
 
 // fresh は key を確かめた結果 err を覚え、起きたばかりか変わったトラブルかを返す。
@@ -198,11 +216,11 @@ func (a *App) scanFolder(taskID string, trig Trigger, scan *folderScan) {
 	folder := filepath.Clean(trig.Folder)
 	entries, err := os.ReadDir(folder)
 	// 読めない間は監視できないので、読めなくなったときに知らせる(同じフォルダを見るトリガーが複数あっても一度だけ)。
-	if tr.fresh(troubleKey{taskID, "folder\x00" + folder}, err) {
+	if tr.fresh(troubleKey{taskID, folderTrouble + "\x00" + folder}, err) {
 		a.notify(fmt.Sprintf("タスク「%s」の監視フォルダ %s を読めないので、監視できません: %v", a.taskTitle(taskID), folder, err))
 	}
 	if err != nil {
-		scan.keep(scope{taskID, folder}) // 見られなかったので、前に見たものを覚えておく
+		scan.keep(scope{taskID, folder, trig.matches}) // 見られなかったので、前に見たものを覚えておく
 		return
 	}
 	for _, e := range entries {
