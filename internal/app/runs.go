@@ -337,7 +337,7 @@ func (a *App) wakeAt(runID string, at time.Time) {
 		ar.timer.Stop()
 	}
 	ar.timer = time.AfterFunc(time.Until(at), func() {
-		if err := a.Resume(runID); err != nil {
+		if err := a.resumeIf(runID, isWaiting); err != nil && !errors.Is(err, errStateChanged) {
 			a.failToContinue(runID, "待機していた実行を再開できません: "+err.Error())
 		}
 	})
@@ -387,7 +387,13 @@ func stoppedAt(run *store.Run, step string) string {
 }
 
 // Resume は止まった実行を、止まった位置から続ける。タスクの実行は、いま有効なバージョンのシナリオで続ける。
-func (a *App) Resume(runID string) error {
+func (a *App) Resume(runID string) error { return a.resumeIf(runID, nil) }
+
+// errStateChanged は、再開すると決めたあとで、実行の状態がほかで変わったこと(再開しない)。
+var errStateChanged = errors.New("実行の状態が変わったので、再開しません")
+
+// resumeIf は、実行がまだ expect を満たしていれば再開する(決めたときに読んだ状態から変わっていれば errStateChanged)。
+func (a *App) resumeIf(runID string, expect func(*store.Run) bool) error {
 	a.lifecycle.Lock() // 同じ実行を二つ同時に始めない(launch で動いている印が付くまで)
 	defer a.lifecycle.Unlock()
 	if a.ctx.Err() != nil {
@@ -403,6 +409,9 @@ func (a *App) Resume(runID string) error {
 	}
 	if run.EndedAt != nil {
 		return errRunEnded
+	}
+	if expect != nil && !expect(run) {
+		return errStateChanged
 	}
 	raw := run.Scenario
 	if run.TaskID != "" {
@@ -423,7 +432,7 @@ func (a *App) Resume(runID string) error {
 	var state engine.State
 	if len(run.State) > 0 {
 		if err := json.Unmarshal(run.State, &state); err != nil {
-			return fmt.Errorf("実行の状態を読めません: %w", err)
+			return fmt.Errorf("実行の状態を読めないので、シナリオを直しても続けられません(スキップしてください): %w", err)
 		}
 	}
 	if len(state.Frames) == 0 {
@@ -517,13 +526,15 @@ func (a *App) DecideFailure(runID, decision string) error {
 	// 記録したあとに読む(記録する前に直ったバージョンが有効になっても、ここか versionActivated のどちらかで続ける)。
 	t, err := a.db.Task(run.TaskID)
 	if err != nil {
+		// 「修正」は記録したので、コーディネーターに直してもらう(押し直させない)。
+		a.log.Warn("直ったバージョンがあるかを確かめられません", "run", runID, "err", err)
 		a.coord.wake(fixRequest(run))
-		return err
+		return nil
 	}
 	// 失敗のあとにタスクがもう直っていれば(調査セッションや人が直したとき)、そのバージョンですぐ続ける。
 	if t.ActiveVersion != run.Version {
-		if err := a.Resume(runID); err != nil {
-			if !a.stillStopped(runID) { // ほかで再開した(か、アプリを閉じている)
+		if err := a.resumeIf(runID, awaitingFix); err != nil {
+			if errors.Is(err, errStateChanged) || !a.stillStopped(runID) { // ほかで再開した(か、アプリを閉じている)
 				return nil
 			}
 			// 今のバージョンでは続けられないので、コーディネーターに直してもらう。
@@ -545,7 +556,7 @@ func (a *App) decideFailure(runID, decision string) (*store.Run, error) {
 	if err != nil {
 		return nil, err
 	}
-	if run.Status != store.RunFailed || run.Decision != "" {
+	if run.Status != store.RunFailed || run.Decision != "" || run.EndedAt != nil {
 		return nil, errors.New("この失敗はすでに対応が決まっています")
 	}
 	switch decision {
@@ -575,8 +586,8 @@ func (a *App) versionActivated(taskID string) {
 		return
 	}
 	for _, r := range runs {
-		if r.Status == store.RunFailed && r.Decision == FailureFix {
-			if err := a.Resume(r.ID); err != nil {
+		if awaitingFix(r) {
+			if err := a.resumeIf(r.ID, awaitingFix); err != nil && !errors.Is(err, errStateChanged) {
 				a.failToContinue(r.ID, "直したバージョンで続けられません: "+err.Error())
 			}
 		}
@@ -616,11 +627,15 @@ func (a *App) recoverRuns() error {
 	}
 	running, waiting = a.cancelProbes(running), a.cancelProbes(waiting)
 	for _, r := range running {
-		if err := a.Resume(r.ID); err != nil {
+		if err := a.resumeIf(r.ID, isRunning); err != nil && !errors.Is(err, errStateChanged) {
 			a.failToContinue(r.ID, "前回の実行を再開できません: "+err.Error())
 		}
 	}
 	for _, r := range open {
+		if awaitingFix(r) {
+			a.continueFix(r)
+			continue
+		}
 		if r.Status != store.RunFailed || r.Decision != "" {
 			continue
 		}
@@ -650,6 +665,18 @@ func (a *App) recoverRuns() error {
 		a.wakeAt(r.ID, at)
 	}
 	return nil
+}
+
+// continueFix は、前回「修正」を選んだまま終了した実行を続ける。タスクがもう直っていれば再開し、
+// まだなら直す依頼をコーディネーターに伝え直す(依頼は終了で消えるため)。
+func (a *App) continueFix(r *store.Run) {
+	t, err := a.db.Task(r.TaskID)
+	if err == nil && t.ActiveVersion != r.Version {
+		if err := a.resumeIf(r.ID, awaitingFix); err == nil || errors.Is(err, errStateChanged) {
+			return
+		}
+	}
+	a.coord.wake(fixRequest(r))
 }
 
 // cancelProbes は、前回の調査の単発実行を中止し(待っていた調査はもうない)、ほかの実行を返す。
@@ -734,3 +761,7 @@ func (a *App) Runs(taskID string, limit int) ([]*store.Run, error) { return a.db
 
 // RunEvents は実行の記録のうち、番号が after より後のもの。
 func (a *App) RunEvents(id string, after int) ([]store.Event, error) { return a.db.Events(id, after) }
+
+func isWaiting(r *store.Run) bool   { return r.Status == store.RunWaiting }
+func isRunning(r *store.Run) bool   { return r.Status == store.RunRunning }
+func awaitingFix(r *store.Run) bool { return r.Status == store.RunFailed && r.Decision == FailureFix }

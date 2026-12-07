@@ -713,6 +713,61 @@ func TestInvestigatedFailureIsReportedAfterRestart(t *testing.T) {
 	}
 }
 
+// 「修正」を選んだまま終了した実行は、次に起動したときに直す依頼をコーディネーターに伝え直す。
+func TestFixRequestIsSentAgainAfterRestart(t *testing.T) {
+	e := newEnv(t)
+	a := e.open()
+	res, err := a.SaveTask(AuthorHuman, "", spec(`[{"id": "b", "fail": "\"だめ\""}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Close()
+	db, err := store.Open(e.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := &store.Run{ID: "r1", TaskID: res.Task.ID, Version: 1, Scenario: json.RawMessage(`{"steps": []}`), Trigger: json.RawMessage(`{}`), Status: store.RunRunning}
+	if err := db.CreateRun(run); err != nil {
+		t.Fatal(err)
+	}
+	run.Status, run.ErrorStep, run.Error, run.Decision = store.RunFailed, "b", "だめ", FailureFix
+	if err := db.UpdateRun(run); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	e.llm.Push(fakeai.Reply{Text: "直します"})
+	a = e.open()
+	defer a.Close()
+	waitFor(t, "直す依頼が伝わらない", func() bool {
+		reqs := e.llm.Requests()
+		return len(reqs) == 1 && strings.Contains(string(reqs[0]), "r1")
+	})
+}
+
+// 前のバージョンの設定を読めなくても起動し、勝手に動かさないよう一時停止にして知らせる。
+func TestUnreadableOldSettingsPause(t *testing.T) {
+	e := newEnv(t)
+	db, err := store.Open(e.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSetting(settingsKey, "壊れた設定"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	a, err := Open(Options{DataDir: e.dir, Secrets: e.keys})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if p, err := a.Paused(); err != nil || !p {
+		t.Fatalf("一時停止にしない: %v %v", p, err)
+	}
+	if len(a.Alerts()) != 1 {
+		t.Fatalf("知らせない: %v", a.Alerts())
+	}
+}
+
 // シナリオからチャット画面にメッセージを送れる。チャット画面はアプリの中なので、送り先にならず承認も要らない。
 func TestScenarioPostsToChat(t *testing.T) {
 	a, _ := openApp(t)

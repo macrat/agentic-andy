@@ -60,9 +60,10 @@ func Open(opts Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := carryOverPause(db); err != nil {
+	unreadable, err := carryOverPause(db)
+	if err != nil {
 		db.Close()
-		return nil, fmt.Errorf("一時停止の設定を読めません: %w", err)
+		return nil, fmt.Errorf("一時停止の設定を引き継げません: %w", err)
 	}
 	keys := opts.Secrets
 	if keys == nil {
@@ -76,6 +77,9 @@ func Open(opts Options) (*App, error) {
 	a := &App{db: db, keys: keys, bus: &Bus{}, ops: Catalog(), log: lg,
 		ctx: ctx, cancel: cancel, active: map[string]*activeRun{}}
 	a.coord = newCoordinator(a)
+	if unreadable != nil {
+		a.Alert("前のバージョンの設定を読めないので、一時停止しています(設定を保存し直し、一時停止を外してください)", unreadable)
+	}
 	return a, nil
 }
 
@@ -229,20 +233,21 @@ func (a *App) Paused() (bool, error) {
 	return paused, err
 }
 
-// carryOverPause は、設定の中に一時停止を置いていたころの andy.db の一時停止を pausedKey に移す。
-// 設定を保存すると古い値は消えるので、開いたときに移す。
-func carryOverPause(db *store.DB) error {
+// carryOverPause は、設定の中に一時停止を置いていたころの andy.db の一時停止を pausedKey に移す(一度だけ)。
+// 設定を保存すると古い値は消えるので、開いたときに移す。古い設定を読めなければ、勝手に動かさないよう一時停止にして、
+// 読めなかったエラーを unreadable で返す(設定を保存し直せば直るので、起動は止めない)。
+func carryOverPause(db *store.DB) (unreadable, err error) {
 	var paused bool
 	if found, err := db.GetSetting(pausedKey, &paused); found || err != nil {
-		return err
+		return nil, err
 	}
 	var old struct {
 		Paused bool `json:"paused"`
 	}
-	if _, err := db.GetSetting(settingsKey, &old); err != nil || !old.Paused {
-		return err
+	if _, unreadable = db.GetSetting(settingsKey, &old); unreadable != nil {
+		old.Paused = true
 	}
-	return db.SetSetting(pausedKey, true)
+	return unreadable, db.SetSetting(pausedKey, old.Paused)
 }
 
 // SetPaused はスケジュールと監視フォルダによる起動を止める・再開する。

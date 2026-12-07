@@ -185,17 +185,20 @@ func (d *DB) UpdateRun(r *Run) error {
 	if r.Status == RunRunning {
 		r.Investigation = nil
 	}
-	var state any // 一覧で読んだ実行は状態を持たないので、そのときは書き換えない
+	var state, scen any // 一覧で読んだ実行は状態とシナリオを持たないので、そのときは書き換えない
 	if len(r.State) > 0 {
 		state = string(r.State)
+	}
+	if len(r.Scenario) > 0 {
+		scen = string(r.Scenario)
 	}
 	// SET の右辺の列は、書き換える前の値。シナリオと状態は一緒に書く(直したシナリオと、それに合わせた状態)。
 	_, err := d.db.Exec(`UPDATE runs SET
 		investigation = CASE WHEN ?1 = ?2 OR (?1 = ?3 AND (error_step IS NOT ?4 OR error IS NOT ?5)) THEN NULL ELSE investigation END,
-		status = ?1, output = ?6, error_step = ?4, error = ?5, wait_until = ?7, ended_at = ?8, version = ?9, scenario = ?10, decision = ?11,
+		status = ?1, output = ?6, error_step = ?4, error = ?5, wait_until = ?7, ended_at = ?8, version = ?9, scenario = COALESCE(?10, scenario), decision = ?11,
 		state = COALESCE(?13, state)
 		WHERE id = ?12`,
-		r.Status, RunRunning, RunFailed, r.ErrorStep, r.Error, out, wait, ended, r.Version, string(r.Scenario), r.Decision, r.ID, state)
+		r.Status, RunRunning, RunFailed, r.ErrorStep, r.Error, out, wait, ended, r.Version, scen, r.Decision, r.ID, state)
 	return err
 }
 
