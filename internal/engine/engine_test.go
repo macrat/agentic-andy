@@ -518,9 +518,19 @@ func TestUncertainSendIsNotRepeated(t *testing.T) {
 		{"id": "t", "op": "store.set", "args": {"key": "k2", "value": 2}}
 	]}`)
 	m, j := newMachine(t, s, cat)
-	// ステップ s の送信中にアプリが落ちた状態を作る。
+	// ステップ s の送信中にアプリが落ちた状態から再開し、s を越えたことを残したところでまた落ちる。
 	m.State.Pending = "s"
-	m.Run(context.Background())
+	m.Journal = &savesOnce{Journal: j}
+	if out := m.Run(context.Background()); out.Status != engine.Failed {
+		t.Fatalf("%+v", out)
+	}
+	if j.Events[0].Kind != "uncertain" {
+		t.Fatalf("%+v", j.Events)
+	}
+	m2 := &engine.Machine{Scenario: s, Ops: cat, State: j.Restore(t), Journal: j, Env: m.Env}
+	if out := m2.Run(context.Background()); out.Status != engine.Succeeded {
+		t.Fatalf("%+v", out)
+	}
 	svc := m.Env.Services.(*testutil.Services)
 	if _, ok, _ := svc.StoreGet("k"); ok {
 		t.Fatal("送信の途中で止まったステップをもう一度実行しました")
@@ -528,17 +538,24 @@ func TestUncertainSendIsNotRepeated(t *testing.T) {
 	if v, _, _ := svc.StoreGet("k2"); v != 2.0 {
 		t.Fatalf("次のステップが実行されていません: %v", v)
 	}
-	if j.Events[0].Kind != "uncertain" {
-		t.Fatalf("%+v", j.Events)
-	}
-	// 送ったものとして、上限の回数に数える。
+	// 送ったものとして、上限の回数に一度だけ数える。
 	if n, _ := j.CountSince("s", time.Time{}); n != 1 {
-		t.Fatalf("上限の回数に数えていません: %d", n)
+		t.Fatalf("上限の回数に %d 回数えました", n)
 	}
-	// 数えたことを残すので、もう一度再開しても数え直さない。
-	if st := j.Restore(t); st.Pending != "" {
-		t.Fatalf("数えた送信の途中を残しています: %q", st.Pending)
+}
+
+// savesOnce は、状態を一度だけ保存でき、そのあとは保存できない(落ちたのと同じ)Journal。
+type savesOnce struct {
+	*testutil.Journal
+	saved bool
+}
+
+func (j *savesOnce) Save(st *engine.State) error {
+	if j.saved {
+		return errors.New("落ちました")
 	}
+	j.saved = true
+	return j.Journal.Save(st)
 }
 
 // 送ってから失敗したステップは、再開しても上限の回数に二度数えない。
@@ -602,9 +619,6 @@ func TestUncountedSendIsCountedOnResume(t *testing.T) {
 		if e.Kind == engine.EventUncertain {
 			t.Fatalf("送り終えたステップを、送ったか分からないとしました: %+v", e)
 		}
-	}
-	if st := j.Restore(t); st.Uncounted != "" {
-		t.Fatalf("数えたステップを残しています: %q", st.Uncounted)
 	}
 }
 

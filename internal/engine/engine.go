@@ -484,12 +484,12 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 			return Outcome{Status: Failed, Step: p, Error: err.Err.Error()}
 		}
 		m.State.Pending, m.State.Counted = "", false
-		if err := m.Journal.Save(m.State); err != nil { // 数えたことを残す(次の再開で二度数えない)
-			return Outcome{Status: Failed, Step: p, Error: "実行の状態を保存できません: " + err.Error()}
-		}
 		// 送信の途中のステップが列ごと消えていれば、終えたものとして抜けている(Rebase)。
 		if atPending {
 			fr.Cursors[len(fr.Cursors)-1].Next = m.nextID(m.index[p])
+		}
+		if err := m.Journal.Save(m.State); err != nil { // 越えたことと数えたことを残す(次の再開で二度送らず、二度数えない)
+			return Outcome{Status: Failed, Step: p, Error: "実行の状態を保存できません: " + err.Error()}
 		}
 	}
 	for {
