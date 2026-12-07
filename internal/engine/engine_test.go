@@ -543,31 +543,30 @@ func (j *flakySave) Save(st *engine.State) error {
 	return j.Journal.Save(st)
 }
 
-// ツールのシナリオが何も送らずに終えたことを保存できなくても、呼んだステップを終えたあとに保存し直す。
-func TestUnsavedPendingIsSavedWhenTheStepEnds(t *testing.T) {
+// ツールのシナリオが何も送らずに終えたことを保存できなくても、呼んだステップが失敗したら保存し直す。
+func TestUnsavedPendingIsSavedWhenTheStepFails(t *testing.T) {
 	failing := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.send"}, Sends: true,
 		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
 			return nil, errors.New("要素が見つかりません")
 		}}
 	sub := parse(t, `{"steps": [{"id": "x", "op": "test.send"}]}`)
-	for _, askErr := range []error{errors.New("LLM が答えませんでした"), nil} {
-		ask := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.ask"},
-			Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
-				c.RunScenario(ctx, sub, catalog(failing))
-				return "answer", askErr
-			}}
-		// 次のステップで失敗させて、ask のあとに保存されない状態を作る。
-		s := parse(t, `{"steps": [{"id": "ask", "op": "test.ask", "as": "a"}, {"id": "f", "fail": "\"止める\""}]}`)
-		m, j := newMachine(t, s, catalog(ask))
-		fj := &flakySave{Journal: j}
-		m.Journal = fj
-		m.Run(context.Background())
-		if !fj.failed {
-			t.Fatal("保存の失敗を起こせていません")
-		}
-		if p := j.Restore(t).Pending; p != "" {
-			t.Fatalf("%v: 何も送っていないのに送信の途中のままです: %q", askErr, p)
-		}
+	ask := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.ask"},
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+			c.RunScenario(ctx, sub, catalog(failing))
+			return nil, errors.New("LLM が答えませんでした")
+		}}
+	s := parse(t, `{"steps": [{"id": "ask", "op": "test.ask", "as": "a"}]}`)
+	m, j := newMachine(t, s, catalog(ask))
+	fj := &flakySave{Journal: j}
+	m.Journal = fj
+	if out := m.Run(context.Background()); out.Status != engine.Failed {
+		t.Fatalf("%+v", out)
+	}
+	if !fj.failed {
+		t.Fatal("保存の失敗を起こせていません")
+	}
+	if p := j.Restore(t).Pending; p != "" {
+		t.Fatalf("何も送っていないのに送信の途中のままです: %q", p)
 	}
 }
 

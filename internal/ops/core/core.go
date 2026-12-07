@@ -458,11 +458,9 @@ var artifactSave = &engine.Op{
 				return nil, err
 			}
 		}
-		if err := c.Env.Services.ArtifactSave(name, data, c.Env.TaskID); err != nil {
-			return nil, err
-		}
-		c.Sent(DestArtifact, name+" を残しました")
-		return nil, nil
+		// 書き込みは途中で失敗しても前のものを上書きしているかもしれないので、書く前に残す。
+		c.Sent(DestArtifact, name+" を残します")
+		return nil, c.Env.Services.ArtifactSave(name, data, c.Env.TaskID)
 	},
 }
 

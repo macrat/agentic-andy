@@ -708,38 +708,28 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 	x := &Call{Env: m.Env, Step: s.ID, Scenario: m.Scenario, machine: m}
 	if op.Sends {
 		m.State.Pending = s.ID
-		if err := m.Journal.Save(m.State); err != nil {
-			return nil, err
-		}
+		err := m.Journal.Save(m.State)
 		// LLM のツールのシナリオなら、呼んだステップも送信の途中にする(このシナリオの状態は保存しないため)。
-		if m.parent != nil {
-			if err := m.parent.sending(true); err != nil {
-				return nil, err
-			}
+		if err == nil && m.parent != nil {
+			err = m.parent.sending(true)
+		}
+		if err != nil {
+			m.State.Pending = ""
+			return nil, fmt.Errorf("実行の状態を保存できないので、送りません: %w", err)
 		}
 	}
 	v, err := op.Run(ctx, x, args)
 	m.State.Pending = ""
 	if op.Sends && m.parent != nil {
-		// 送ったなら、呼んだステップも送ったものとする(Op.Sends の決まり)。
-		if x.sent.Load() {
-			m.parent.markSent()
-		}
-		if serr := m.parent.sending(false); serr != nil {
-			err = errors.Join(err, fmt.Errorf("実行の状態を保存できません: %w", serr))
-		}
-	}
-	if x.unsaved {
-		// ツールのシナリオが何も送らなかったことを、保存し直す。
-		if serr := m.Journal.Save(m.State); serr != nil {
-			return nil, errors.Join(err, fmt.Errorf("実行の状態を保存できません: %w", serr))
-		}
+		// 送ったかは Sent が呼んだステップにも伝える。保存できなければ、呼んだステップが終わるときに保存し直す
+		// (成功したら次のステップの前に保存する。Call.unsaved)ので、この操作の失敗にはしない。
+		m.parent.sending(false)
 	}
 	if err != nil {
 		if x.sent.Load() {
 			// 送ってから失敗したものも、上限の回数に数える。
 			m.log(Event{Step: s.ID, Kind: EventOp, Message: s.Op})
-		} else if op.Sends {
+		} else if op.Sends || x.unsaved {
 			// 何も送らずに失敗したので、再開したらこのステップをやり直す。
 			if serr := m.Journal.Save(m.State); serr != nil {
 				return nil, errors.Join(err, fmt.Errorf("実行の状態を保存できません: %w", serr))
