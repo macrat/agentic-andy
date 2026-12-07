@@ -68,6 +68,9 @@ func readCtx(ctx context.Context, read func() (string, error)) (string, error) {
 	}()
 	select {
 	case r := <-ch:
+		if ctx.Err() != nil { // Ctrl+C で読み込みも終わった(Windows)
+			return "", errCanceled
+		}
 		return r.v, r.err
 	case <-ctx.Done():
 		return "", errCanceled
@@ -78,7 +81,9 @@ func readCtx(ctx context.Context, read func() (string, error)) (string, error) {
 func readLine(ctx context.Context, r io.Reader) (string, error) {
 	return readCtx(ctx, func() (string, error) {
 		line, err := bufio.NewReader(r).ReadString('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
+		if errors.Is(err, io.EOF) && line == "" {
+			return "", errCanceled // 何も入れずに入力を終えた(Ctrl+D など)
+		} else if err != nil && !errors.Is(err, io.EOF) {
 			return "", err
 		}
 		return strings.TrimRight(line, "\r\n"), nil
@@ -251,7 +256,11 @@ func (c *cmdCtx) run(args []string) error {
 	spec, isTask, err := readTaskFile(args[0])
 	if isTask {
 		// 起動のきっかけやブラウザの画面の設定は、単発の実行では使えないので、タスクとして登録して実行する。
-		return usageError("run にはシナリオのファイルを渡してください(タスクのファイルは task add で登録します)")
+		msg := "run にはシナリオのファイルを渡してください(タスクのファイルは task add で登録します)"
+		if err != nil {
+			msg += "。" + err.Error()
+		}
+		return usageError(msg)
 	}
 	if err != nil {
 		return err

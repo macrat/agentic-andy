@@ -32,12 +32,22 @@ func TestNoEcho(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tm, _ := unix.IoctlGetTermios(fd, ioctlGetTermios)
+	restored := false
+	defer func() {
+		if !restored {
+			restore()
+		}
+	}()
+	tm, err := unix.IoctlGetTermios(fd, ioctlGetTermios)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if tm.Lflag&unix.ECHO != 0 || tm.Lflag&unix.ICANON == 0 || tm.Lflag&unix.ISIG == 0 {
 		t.Fatalf("%b", tm.Lflag)
 	}
 	restore()
-	if tm, _ := unix.IoctlGetTermios(fd, ioctlGetTermios); tm.Lflag&unix.ECHO == 0 {
-		t.Fatal("表示する設定に戻りません")
+	restored = true
+	if tm, err := unix.IoctlGetTermios(fd, ioctlGetTermios); err != nil || tm.Lflag&unix.ECHO == 0 {
+		t.Fatal("表示する設定に戻りません", err)
 	}
 }
