@@ -27,20 +27,22 @@ import (
 //go:embed icon.png
 var icon []byte
 
-// Run は画面を出し、「終了」を選ぶまで戻らない。「終了」では、ウィンドウを閉じる前に closeApp でデータフォルダを閉じ、
-// 閉じられなければダイアログで知らせてから終わる。OS から終了を求められたとき(ログアウト、macOS の Dock の「終了」、終了のシグナル)は、
-// 応える前に閉じ、閉じられなければ record に渡す(ダイアログを出す間がなく、macOS では Run から戻らずに終わるため)。
+// Run は画面を出し、終わるまで戻らない。「終了」では、ウィンドウを閉じる前に closeApp でデータフォルダを閉じ、
+// 閉じられなければダイアログで知らせてから終わる。OS から終了を求められたとき(ログアウト、macOS の Dock の「終了」、
+// 終了のシグナル)も、応える前に quitTimeout まで閉じ終えるのを待つ。
 // closeApp は何度呼んでもよく、閉じ終えるまで待って同じ結果を返すこと。
-// closeReported は、閉じられなかったことを利用者に見せたか record に渡したか。
-func Run(a *app.App, closeApp func() error, record func(error), lg *slog.Logger) (closeReported bool, err error) {
+// macOS では OS から求められて終わると Run から戻らないので、閉じられなかった(閉じ終わらなかった)ことは
+// その場で record に渡す。ほかの OS では Run から戻るので、呼んだ側が閉じ終えた結果を知らせる。
+// closeShown は、閉じられなかったことを利用者がダイアログで見たか。
+func Run(a *app.App, closeApp func() error, record func(error), lg *slog.Logger) (closeShown bool, err error) {
 	assets, err := fs.Sub(frontend.Dist, "dist")
 	if err != nil {
 		return false, err
 	}
 	svc := &Service{a: a}
-	// quitting は「終了」でデータフォルダを閉じ始めたか。閉じたあとは画面を出さず、二度閉じない。
-	// reported は、閉じられなかったことを利用者に見せたか record に渡したか。
-	var quitting, reported atomic.Bool
+	// quitting はデータフォルダを閉じ始めたか。閉じ始めたあとは画面を出さず、二度閉じない。
+	// shown は、閉じられなかったことを利用者がダイアログで見たか。
+	var quitting, shown atomic.Bool
 	wa := application.New(application.Options{
 		Name:     "Agentic Andy",
 		Logger:   lg,
@@ -48,20 +50,12 @@ func Run(a *app.App, closeApp func() error, record func(error), lg *slog.Logger)
 		Assets:   application.AssetOptions{Handler: application.AssetFileServerFS(assets)},
 		Windows:  application.WindowsOptions{WebviewUserDataPath: webviewDataDir(lg)},
 		// 画面のウィンドウを閉じても止めない。終わる直前には(「終了」が閉じたあとでも、OS から求められたときでも)、
-		// データフォルダを閉じ終えるまで待つ。
-		// 待つのは quitTimeout まで(OS がログアウトなどを諦めないように)。
+		// データフォルダを閉じ終えるのを待つ。
 		ShouldQuit: func() bool {
 			// closing は取らない(一時停止の切り替えが、ロックを持ったままメインスレッドでメニューを直すのを待ち合わせないため)。
 			quitting.Store(true)
-			done := make(chan error, 1)
-			go func() { done <- closeApp() }()
-			var err error
-			select {
-			case err = <-done:
-			case <-time.After(quitTimeout):
-				err = fmt.Errorf("%s たっても閉じ終わらないので、閉じ終わる前に終了しました", quitTimeout)
-			}
-			if err != nil && reported.CompareAndSwap(false, true) {
+			err := waitClose(closeApp)
+			if err != nil && runtime.GOOS == "darwin" && !shown.Load() {
 				lg.Error("データフォルダを正しく閉じられません", "err", err)
 				record(err)
 			}
@@ -103,7 +97,8 @@ func Run(a *app.App, closeApp func() error, record func(error), lg *slog.Logger)
 
 	var syncPaused func()
 	var showPaused func(bool)
-	// closing は、一時停止の切り替えと「終了」を重ねないためのロック(閉じ始めたあとに andy.db に書かない)。
+	// closing は、一時停止の切り替えと「終了」を重ねないためのロック。OS からの終了とは重ねないので、
+	// 閉じたあとの切り替えは App が断る。
 	var closing sync.Mutex
 	setPaused := func(on bool) {
 		closing.Lock()
@@ -113,11 +108,11 @@ func Run(a *app.App, closeApp func() error, record func(error), lg *slog.Logger)
 			return
 		}
 		if err := a.SetPaused(on); err != nil {
-			if quitting.Load() { // 切り替えている間に OS から終了を求められた
+			lg.Error("一時停止を切り替えられません", "err", err)
+			if quitting.Load() { // 切り替えている間に OS から終了を求められたので、ダイアログは出さない
 				showPaused(!on)
 				return
 			}
-			lg.Error("一時停止を切り替えられません", "err", err)
 			syncPaused()
 			go wa.Dialog.Error().SetTitle("Agentic Andy").SetMessage("一時停止を切り替えられません: " + err.Error()).Show()
 		}
@@ -138,9 +133,8 @@ func Run(a *app.App, closeApp func() error, record func(error), lg *slog.Logger)
 		}
 		lg.Error("データフォルダを正しく閉じられません", "err", err)
 		d := wa.Dialog.Error().SetTitle("Agentic Andy").SetMessage("データフォルダを正しく閉じられません: " + err.Error())
-		end := d.AddButton("終了").OnClick(func() { wa.Quit() })
+		end := d.AddButton("終了").OnClick(func() { shown.Store(true); wa.Quit() })
 		d.SetDefaultButton(end).SetCancelButton(end) // どう閉じても終わる
-		reported.Store(true)
 		d.Show()
 	}
 	appMenu, menuPause := applicationMenu(setPaused, quit)
@@ -166,6 +160,9 @@ func Run(a *app.App, closeApp func() error, record func(error), lg *slog.Logger)
 		menuPause.SetChecked(p)
 	}
 	syncPaused = func() {
+		if quitting.Load() {
+			return // データフォルダを閉じている
+		}
 		p, err := a.Paused()
 		if err != nil {
 			lg.Error("一時停止しているかを読めません", "err", err)
@@ -189,11 +186,23 @@ func Run(a *app.App, closeApp func() error, record func(error), lg *slog.Logger)
 	defer unsub()
 	defer quitOnSignals(wa)()
 	err = wa.Run()
-	return reported.Load(), err
+	return shown.Load(), err
 }
 
-// quitTimeout は、終わる直前にデータフォルダを閉じ終えるのを待つ長さ。
-const quitTimeout = 10 * time.Second
+// quitTimeout は、終わる直前にデータフォルダを閉じ終えるのを待つ長さ(OS がログアウトなどで待つ長さより短く)。
+const quitTimeout = 4 * time.Second
+
+// waitClose は closeApp を quitTimeout まで待つ。
+func waitClose(closeApp func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- closeApp() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(quitTimeout):
+		return fmt.Errorf("%s たっても閉じ終わらないうちに終了しました", quitTimeout)
+	}
+}
 
 // serial は、渡した関数を渡した順に、呼んだ側を待たせずに別の goroutine で実行する。
 type serial struct {

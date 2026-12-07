@@ -54,14 +54,15 @@ func main() {
 			fmt.Fprintln(os.Stderr, "andy: 終了のときのエラーを残せません:", rerr)
 		}
 	}
-	// 画面が終わる前に閉じる(閉じられなければ、画面がダイアログで知らせるか record に渡す)。画面が閉じずに戻ったときは、ここで閉じる。
+	// 画面が終わる前に閉じる(閉じられなければ画面がダイアログで知らせる。macOS で OS から求められて終わるときは、
+	// Run から戻らないので record に渡す)。戻ったら、閉じ終えるまで待って結果を知らせる。
 	closeOnce := sync.OnceValue(inst.App.Close)
-	reported, err := gui.Run(inst.App, closeOnce, func(err error) {
+	shown, err := gui.Run(inst.App, closeOnce, func(err error) {
 		record(fmt.Errorf("データフォルダを正しく閉じられません: %w", err))
 	}, lg)
 	cerr := closeOnce()
 	report := err
-	if cerr != nil && !reported {
+	if cerr != nil && !shown {
 		report = errors.Join(report, fmt.Errorf("データフォルダを正しく閉じられません: %w", cerr))
 	}
 	deliver := func(err error) {
