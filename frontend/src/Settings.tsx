@@ -126,7 +126,8 @@ function Secrets() {
 }
 
 // Setup は初回セットアップ。LLM の接続先と API キーを入れると、チャットへ進む。
-export function Setup({ onDone }: { onDone: () => void }) {
+// saved は設定が保存済みか(保存できたがつながらなかったときは、直すかこのまま進むかを選べる)。
+export function Setup({ saved, onDone }: { saved: boolean; onDone: () => void }) {
   const [settings] = useLive(() => api.settings(), ["settings"]);
   const [provider, setProvider] = useState("openai");
   const [baseUrl, setBaseUrl] = useState("");
@@ -162,6 +163,7 @@ export function Setup({ onDone }: { onDone: () => void }) {
         <label>モデル<input value={model} required placeholder="接続先のモデル ID" onInput={(e) => setModel((e.target as HTMLInputElement).value)} /></label>
         {error && <div class="error-text">{error}</div>}
         <button class="primary">始める</button>
+        {error && saved && <button type="button" onClick={onDone}>このまま進む</button>}
       </form>
     </div>
   );

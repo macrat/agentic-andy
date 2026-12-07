@@ -71,7 +71,8 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
   const [live, setLive] = useState(true);
   // 決まった承認はもう変わらないので、読み直さない。
   const [ap] = useLive(() => api.approval(id), live ? ["chat", "tasks"] : [], [id]);
-  useEffect(() => { if (ap && ap.status !== "pending") setLive(false); }, [ap?.status]);
+  // 決まったら、直しかけのシナリオも捨てる(新しいバージョンを古いものから直した内容で上書きしない)。
+  useEffect(() => { if (ap && ap.status !== "pending") { setLive(false); setDraft(undefined); } }, [ap?.status]);
   const [error, busy, act] = useAction();
   const [showFlow, setShowFlow] = useState(false);
   const [draft, setDraft] = useState<Scenario>();
@@ -112,7 +113,7 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
           {showFlow && <Flow scenario={scenario} onChange={editable ? setDraft : undefined} />}
         </div>
       )}
-      {draft && (
+      {draft && pending && (
         <div class="notice">
           <i class="codicon codicon-edit" />
           {ap.kind === "task" ? " 直したシナリオを保存すると、人の編集としてすぐ有効になり、この承認は取り下げられます。" : " 直したシナリオで承認します。"}

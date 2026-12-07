@@ -174,14 +174,16 @@ export function useAction(): [string | undefined, boolean, (fn: () => Promise<un
 // useCheck は、編集中のシナリオを少し待ってから静的チェックする。scenario がなければ何もしない。
 export function useCheck(scenario: Scenario | undefined, triggers: Trigger[] | undefined): [Report | undefined, (r?: Report) => void] {
   const [report, setReport] = useState<Report>();
+  // triggers は読み直すたびに別の配列になるので、中身で比べる(同じなら確かめ直さない)。
+  const triggersKey = JSON.stringify(triggers ?? []);
   useEffect(() => {
     setReport(undefined);
     if (!scenario) return;
-    const t = setTimeout(() => api.check(scenario, triggers ?? []).then(setReport, (e) => setReport({
+    const t = setTimeout(() => api.check(scenario, JSON.parse(triggersKey)).then(setReport, (e) => setReport({
       errors: [{ message: "静的チェックを実行できません: " + errorText(e) }], reads: [], sends: [], secrets: [], limits: [], output: "",
     })), 300);
     return () => clearTimeout(t);
-  }, [scenario, triggers]);
+  }, [scenario, triggersKey]);
   return [report, setReport];
 }
 

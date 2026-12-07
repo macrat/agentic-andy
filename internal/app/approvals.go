@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -110,6 +111,9 @@ func (a *App) ApprovalView(id string) (*ApprovalView, error) {
 
 // Decide は承認カードのボタンを押したときの処理。edited は、単発実行の承認で利用者がカードの上で直したシナリオ(直していなければ空)。
 func (a *App) Decide(id, decision string, edited json.RawMessage) error {
+	if string(bytes.TrimSpace(edited)) == "null" {
+		edited = nil // 画面は、直していなければ null を送る
+	}
 	ap, err := a.db.Approval(id)
 	if err != nil {
 		return err

@@ -15,10 +15,13 @@ export function App() {
   const route = useRoute();
   const [sideChat, setSideChat] = useState(false);
   const [seen, setSeen] = useState(0);
+  // セットアップは、保存のあとの接続の確かめが終わるまで出したままにする(つながらなければ、そのエラーを見せる)。
+  const [inSetup, setInSetup] = useState(false);
   const area = route[0];
   useEffect(() => { if (area === "chat" && chats?.length) setSeen(chats[chats.length - 1].id); }, [area, chats]);
+  useEffect(() => { if (state?.setupNeeded) setInSetup(true); }, [state?.setupNeeded]);
   if (!state) return null;
-  if (state.setupNeeded) return <Setup onDone={reload} />;
+  if (state.setupNeeded || inSetup) return <Setup saved={!state.setupNeeded} onDone={() => { setInSetup(false); reload(); }} />;
   const unread = (chats ?? []).filter((m) => m.id > seen && m.role === "coordinator").length;
   const showTasks = area === "tasks" || area === "runs";
   return (

@@ -82,7 +82,7 @@ func (s *Service) Settings() (*SettingsView, error) {
 func (s *Service) SaveSettings(st app.Settings, keys map[string]string) error {
 	old, err := s.a.Settings()
 	if err != nil {
-		return err
+		old = &app.Settings{} // 読めなければ、すべての接続を変えたものとして問い合わせる(読めないことは SaveSettings が返す)
 	}
 	var saved *app.SavedButError
 	saveErr := s.a.SaveSettings(&st)

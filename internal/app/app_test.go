@@ -789,3 +789,15 @@ func TestApprovalReopensWhenItCannotBeCarriedOut(t *testing.T) {
 		t.Fatalf("できなかった承認が承認待ちに戻らない: %+v %v", v, err)
 	}
 }
+
+// 画面は、直していない承認では null を送る。直していないものとして扱う。
+func TestDecideWithNullEdit(t *testing.T) {
+	a, _ := openApp(t)
+	res, err := a.SaveTask(AuthorAI, "", spec(storeSteps))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Decide(res.Approval, DecisionApprove, json.RawMessage("null")); err != nil {
+		t.Fatal(err)
+	}
+}

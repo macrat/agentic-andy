@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -48,7 +49,12 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) error {
 		BackgroundColour:   application.NewRGB(0x1f, 0x1f, 0x1f),
 		UseApplicationMenu: true,
 	})
+	// quitting は「終了」でデータフォルダを閉じ始めたか。閉じたあとは画面を出さず、二度閉じない。
+	var quitting atomic.Bool
 	show := func() {
+		if quitting.Load() {
+			return
+		}
 		win.Show()
 		win.UnMinimise()
 		win.Focus()
@@ -81,6 +87,10 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) error {
 		}
 	}
 	quit := func() {
+		if !quitting.CompareAndSwap(false, true) {
+			wa.Quit() // もう閉じたので、終わるだけ
+			return
+		}
 		win.Hide() // 閉じている間とその後に、画面からデータフォルダを使わせない
 		err := closeApp()
 		if err == nil {

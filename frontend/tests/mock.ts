@@ -72,6 +72,7 @@ export function installMock(initial: { setupNeeded?: boolean } = {}) {
       s.settings = { ...st };
       for (const k of Object.keys(keys)) if (keys[k]) s.keys[k] = true;
       emit("settings");
+      if (Object.values(keys).includes("bad")) throw new Error("保存しました。接続 openai につながりません: 401");
     },
     SetPaused: (p: boolean) => {
       if (s.failPause) throw new Error("一時停止を切り替えられません: disk full");

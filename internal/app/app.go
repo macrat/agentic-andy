@@ -167,15 +167,17 @@ func (a *App) SaveSettings(s *Settings) error {
 			return fmt.Errorf("接続 %s がありません", conn)
 		}
 	}
+	// 前の設定を読めなくても保存する(保存し直すのが、読めない設定を直す方法なので)。
+	var errs []error
 	old, err := a.Settings()
 	if err != nil {
-		return err
+		old = &Settings{}
+		errs = append(errs, fmt.Errorf("前の設定を読めないので、消した接続の API キーをキーチェーンから消せていないかもしれません: %w", err))
 	}
 	if err := a.db.SetSetting(settingsKey, s); err != nil {
 		return err
 	}
 	a.bus.Publish(TopicSettings, nil)
-	var errs []error
 	for _, c := range old.Connections {
 		if !seen[c.Name] {
 			if err := a.keys.Delete(secret.ConnectionAccount(c.Name)); err != nil {

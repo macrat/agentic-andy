@@ -19,6 +19,16 @@ test("初回セットアップを終えるとチャットへ進む", async ({ pa
   expect(keys).toEqual({ openai: "sk-test" });
 });
 
+test("初回セットアップで保存できたがつながらなければ、エラーを見せて、直すかこのまま進むかを選べる", async ({ page }) => {
+  await open(page, { setupNeeded: true });
+  await page.getByLabel("API キー").fill("bad");
+  await page.getByLabel("モデル").fill("m1");
+  await page.getByRole("button", { name: "始める" }).click();
+  await expect(page.getByText(/つながりません/)).toBeVisible();
+  await page.getByRole("button", { name: "このまま進む" }).click();
+  await expect(page.getByPlaceholder(/依頼を書く/)).toBeVisible();
+});
+
 test("チャットで依頼を送ると答えが出る", async ({ page }) => {
   await open(page);
   await page.getByPlaceholder(/依頼を書く/).fill("毎週月曜にまとめて");
