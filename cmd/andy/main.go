@@ -38,47 +38,35 @@ func main() {
 		os.Exit(2)
 	}
 	lg := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	dir := *dataDir
-	if dir == "" {
-		d, err := instance.DefaultDataDir()
-		if err != nil {
-			gui.ShowError(err.Error())
-			os.Exit(1)
-		}
-		dir = d
-	}
-	a, closeApp, err := instance.Open(dir, lg)
+	inst, err := instance.Open(*dataDir, lg)
 	if err != nil {
 		gui.ShowError(err.Error())
 		os.Exit(1)
 	}
-	if prev, err := instance.TakeExitErrors(dir); err != nil {
-		a.Alert("前回の終了のときのエラーを読めません", err)
-	} else if prev != "" {
-		a.Alert("前回の終了のときにエラーが起きました", errors.New(prev))
-	}
-	if err := a.Start(); err != nil {
-		gui.ShowError(errors.Join(err, closeApp()).Error())
+	inst.AlertExitErrors()
+	if err := inst.App.Start(); err != nil {
+		gui.ShowError(errors.Join(err, inst.Close()).Error())
 		os.Exit(1)
 	}
 	// 画面の「終了」で閉じる(閉じられなければ画面がダイアログで知らせる)。OS のログアウトなどで終わったときは、ここで閉じる。
-	closeOnce := sync.OnceValue(closeApp)
+	closeOnce := sync.OnceValue(inst.Close)
 	var closedByGUI atomic.Bool
-	err = gui.Run(a, func() error { closedByGUI.Store(true); return closeOnce() }, lg)
+	err = gui.Run(inst.App, func() error { closedByGUI.Store(true); return closeOnce() }, lg)
 	if !closedByGUI.Load() {
 		if cerr := closeOnce(); cerr != nil {
 			err = errors.Join(err, fmt.Errorf("データフォルダを正しく閉じられません: %w", cerr))
 		}
 	}
-	if err != nil && !gui.ShowError(err.Error()) {
+	if err == nil {
+		return
+	}
+	if !gui.ShowError(err.Error()) {
 		// 画面がもうないので、次に起動したときに知らせる。
-		if rerr := instance.RecordExitError(dir, err); rerr != nil {
+		if rerr := inst.RecordExitError(err); rerr != nil {
 			fmt.Fprintln(os.Stderr, "andy: 終了のときのエラーを残せません:", rerr)
 		}
 	}
-	if err != nil {
-		os.Exit(1)
-	}
+	os.Exit(1)
 }
 
 // isCLI は、引数に CLI のコマンドがあるか(-data の値は飛ばす)。

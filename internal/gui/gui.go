@@ -98,7 +98,7 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) error {
 
 	trayMenu := wa.NewMenu()
 	trayMenu.Add("開く").OnClick(func(*application.Context) { show() })
-	trayPause := trayMenu.AddCheckbox("一時停止", paused(a))
+	trayPause := trayMenu.AddCheckbox("一時停止", false)
 	trayPause.OnClick(func(*application.Context) { setPaused(trayPause.Checked()) })
 	trayMenu.AddSeparator()
 	trayMenu.Add("終了").OnClick(func(*application.Context) { quit() })
@@ -112,7 +112,10 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) error {
 	st.OnClick(show)
 
 	syncPaused = func() {
-		p := paused(a)
+		p, err := a.Paused()
+		if err != nil {
+			lg.Error("一時停止しているかを読めません", "err", err)
+		}
 		trayPause.SetChecked(p)
 		menuPause.SetChecked(p)
 	}
@@ -122,13 +125,7 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) error {
 		case app.TopicSettings:
 			syncPaused()
 		case app.TopicAlerts:
-			if text, ok := data.(string); ok {
-				if alerts.mark(text) {
-					go alerts.send(text)
-				}
-			} else {
-				alerts.dismissed()
-			}
+			alerts.published(data)
 		}
 		wa.Event.Emit("andy", map[string]any{"topic": topic, "data": data})
 	})
@@ -186,11 +183,6 @@ func role(m *application.Menu, r application.Role, label string) {
 	}
 }
 
-func paused(a *app.App) bool {
-	p, err := a.Paused()
-	return err == nil && p
-}
-
 // webviewDataDir は WebView2(Windows)のデータの置き場所。画面に残すべきデータはないので、
 // OS のキャッシュディレクトリに置き、起動のたびに前回のものを消す。
 func webviewDataDir(lg *slog.Logger) string {
@@ -199,6 +191,7 @@ func webviewDataDir(lg *slog.Logger) string {
 	}
 	dir, err := os.UserCacheDir()
 	if err != nil {
+		lg.Warn("画面のデータの置き場所を決められないので、WebView2 の既定の場所に置きます", "err", err)
 		return ""
 	}
 	dir = filepath.Join(dir, "AgenticAndy", "webview2")
@@ -206,9 +199,14 @@ func webviewDataDir(lg *slog.Logger) string {
 		lg.Warn("前回の画面のデータを片付けられません", "err", err)
 	}
 	go func() {
-		old, _ := filepath.Glob(dir + ".old-*")
+		old, err := filepath.Glob(dir + ".old-*")
+		if err != nil {
+			lg.Warn("前回の画面のデータを探せません", "err", err)
+		}
 		for _, d := range old {
-			_ = os.RemoveAll(d)
+			if err := os.RemoveAll(d); err != nil {
+				lg.Warn("前回の画面のデータを消せません", "err", err)
+			}
 		}
 	}()
 	return dir

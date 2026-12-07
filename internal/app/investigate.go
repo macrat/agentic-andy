@@ -33,18 +33,19 @@ var investigationSchema = func() map[string]any {
 func (a *App) investigate(ctx context.Context, runID string) {
 	run, err := a.db.Run(runID)
 	if err != nil {
-		a.alert(fmt.Sprintf("実行 %s が失敗しましたが、調べるために読めません", runID), err)
+		a.Alert(fmt.Sprintf("実行 %s が失敗しましたが、調べるために読めません", runID), err)
 		return
 	}
-	rec := investigationRecord{Investigation: Investigation{Cause: run.Error, Confidence: "低"}}
+	unknown := Investigation{Cause: run.Error, Confidence: "低"}
+	rec := investigationRecord{Investigation: unknown}
 	if err := a.investigateWithAI(ctx, run, &rec.Investigation); err != nil {
 		if ctx.Err() != nil {
 			return
 		}
-		rec = investigationRecord{Investigation: Investigation{Cause: run.Error, Confidence: "低"}, Unavailable: err.Error()}
+		rec = investigationRecord{Investigation: unknown, Unavailable: err.Error()}
 	}
 	if err := a.db.SetInvestigation(runID, rec); err != nil {
-		a.alert(fmt.Sprintf("タスク「%s」の実行 %s が失敗しましたが、調べた結果を保存できません", a.taskTitle(run.TaskID), runID), err)
+		a.Alert(fmt.Sprintf("タスク「%s」の実行 %s が失敗しましたが、調べた結果を保存できません", a.taskTitle(run.TaskID), runID), err)
 		return
 	}
 	run.Investigation = mustJSON(rec)
@@ -70,7 +71,7 @@ func (a *App) investigateWithAI(ctx context.Context, run *store.Run, res *Invest
 func (a *App) reportFailure(run *store.Run) {
 	var res investigationRecord
 	if err := json.Unmarshal(run.Investigation, &res); err != nil {
-		a.alert(fmt.Sprintf("実行 %s の調べた結果を読めません", run.ID), err)
+		a.Alert(fmt.Sprintf("実行 %s の調べた結果を読めません", run.ID), err)
 	}
 	title := a.taskTitle(run.TaskID)
 	a.coord.enqueue(turn{
@@ -80,7 +81,7 @@ func (a *App) reportFailure(run *store.Run) {
 			title, run.TaskID, run.ID, run.ErrorStep, findings(res)),
 		after: func() {
 			if err := a.postCard(fmt.Sprintf("タスク「%s」の実行が失敗しました。", title), store.CardFailure, run.ID); err != nil {
-				a.alert(fmt.Sprintf("タスク「%s」の実行 %s が失敗しましたが、失敗カードを出せません", title, run.ID), err)
+				a.Alert(fmt.Sprintf("タスク「%s」の実行 %s が失敗しましたが、失敗カードを出せません", title, run.ID), err)
 			}
 			a.bus.Publish(TopicRuns, run.ID)
 		},

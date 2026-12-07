@@ -268,7 +268,7 @@ func (s services) Connection(name string) (*engine.Connection, error) {
 func (a *App) cleanupLoop(ctx context.Context) {
 	for {
 		if err := a.Cleanup(); err != nil {
-			a.alert("古い記録を消せません", err)
+			a.Alert("古い記録を消せません", err)
 		}
 		select {
 		case <-ctx.Done():

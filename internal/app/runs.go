@@ -65,10 +65,13 @@ const (
 	TriggerOneShot = "oneshot" // コーディネーターが頼んだ単発実行
 )
 
-func (t RunTrigger) vars() map[string]any {
+// triggerVars は、andy.db に保存した実行のきっかけ(RunTrigger の JSON)を、シナリオの変数にする。
+func triggerVars(raw json.RawMessage) (map[string]any, error) {
 	var v map[string]any
-	_ = json.Unmarshal(mustJSON(t), &v)
-	return map[string]any{scenario.TriggerVar: v}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return nil, fmt.Errorf("実行のきっかけを読めません: %w", err)
+	}
+	return map[string]any{scenario.TriggerVar: v}, nil
 }
 
 // StartTask はタスクの有効なバージョンを実行する。file があれば作業フォルダの trigger/ に写して渡す。
@@ -100,17 +103,19 @@ func (a *App) startRun(run *store.Run, trigger RunTrigger, file string) (*store.
 	if file != "" {
 		name := filepath.Base(file)
 		if err := copyFile(file, filepath.Join(work, "trigger", name)); err != nil {
-			os.RemoveAll(work)
-			return nil, fmt.Errorf("監視フォルダのファイルを受け取れません: %w", err)
+			return nil, errors.Join(fmt.Errorf("監視フォルダのファイルを受け取れません: %w", err), os.RemoveAll(work))
 		}
 		trigger.File, trigger.Name = "trigger/"+name, name
 	}
 	run.ID, run.Trigger, run.Status, run.WorkDir = store.NewID("r"), mustJSON(trigger), store.RunRunning, work
-	if err := a.db.CreateRun(run); err != nil {
-		os.RemoveAll(work)
-		return nil, err
+	vars, err := triggerVars(run.Trigger)
+	if err != nil {
+		return nil, errors.Join(err, os.RemoveAll(work))
 	}
-	a.launch(run, s, engine.NewState(s, trigger.vars()), nil)
+	if err := a.db.CreateRun(run); err != nil {
+		return nil, errors.Join(err, os.RemoveAll(work))
+	}
+	a.launch(run, s, engine.NewState(s, vars), nil)
 	return run, nil
 }
 
@@ -128,8 +133,7 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		return err
+		return errors.Join(err, out.Close())
 	}
 	return out.Close()
 }
@@ -235,7 +239,7 @@ func (a *App) finish(ar *activeRun, run *store.Run, out engine.Outcome) {
 		run.WaitUntil = &w
 	}
 	if err := a.db.UpdateRun(run); err != nil {
-		a.alert(fmt.Sprintf("タスク「%s」の実行 %s の結果を保存できません", a.taskTitle(run.TaskID), run.ID), err)
+		a.Alert(fmt.Sprintf("タスク「%s」の実行 %s の結果を保存できません", a.taskTitle(run.TaskID), run.ID), err)
 	}
 	switch {
 	case run.Ended():
@@ -247,7 +251,7 @@ func (a *App) finish(ar *activeRun, run *store.Run, out engine.Outcome) {
 	}
 	var trig RunTrigger
 	if err := json.Unmarshal(run.Trigger, &trig); err != nil {
-		a.alert(fmt.Sprintf("実行 %s のきっかけを読めません", run.ID), err)
+		a.Alert(fmt.Sprintf("実行 %s のきっかけを読めません", run.ID), err)
 	} else if trig.Type == TriggerOneShot {
 		a.reportOneShot(run, out)
 	}
@@ -271,7 +275,7 @@ func (a *App) release(runID string, done bool) {
 		errs = append(errs, err)
 	}
 	if err := errors.Join(errs...); err != nil {
-		a.alert(fmt.Sprintf("実行 %s の後片付けができません(一時ファイルが残っている可能性があります)", runID), err)
+		a.Alert(fmt.Sprintf("実行 %s の後片付けができません(一時ファイルが残っている可能性があります)", runID), err)
 	}
 }
 
@@ -300,7 +304,7 @@ func (a *App) stillStopped(runID string) bool {
 	}
 	r, err := a.db.Run(runID)
 	if err != nil {
-		a.alert(fmt.Sprintf("実行 %s を続けられるかを確かめられません", runID), err)
+		a.Alert(fmt.Sprintf("実行 %s を続けられるかを確かめられません", runID), err)
 		return false
 	}
 	return r.EndedAt == nil
@@ -313,7 +317,7 @@ func (a *App) failToContinue(runID, msg string) {
 	}
 	run, err := a.db.Run(runID)
 	if err != nil {
-		a.alert(fmt.Sprintf("実行 %s を失敗として終えられません(%s)", runID, msg), err)
+		a.Alert(fmt.Sprintf("実行 %s を失敗として終えられません(%s)", runID, msg), err)
 		return
 	}
 	a.finish(a.activeFor(runID, true), run, engine.Outcome{Status: engine.Failed, Error: msg})
@@ -358,11 +362,11 @@ func (a *App) Resume(runID string) error {
 		}
 	}
 	if len(state.Frames) == 0 {
-		var trig RunTrigger
-		if err := json.Unmarshal(run.Trigger, &trig); err != nil {
-			return fmt.Errorf("実行のきっかけを読めません: %w", err)
+		vars, err := triggerVars(run.Trigger)
+		if err != nil {
+			return err
 		}
-		state = *engine.NewState(s, trig.vars())
+		state = *engine.NewState(s, vars)
 	} else if !bytes.Equal(raw, run.Scenario) {
 		prev, err := scenario.Parse(run.Scenario)
 		if err != nil {
@@ -466,7 +470,7 @@ func (a *App) DecideFailure(runID, decision string) error {
 func (a *App) versionActivated(taskID string) {
 	runs, err := a.db.OpenRuns(taskID)
 	if err != nil {
-		a.alert(fmt.Sprintf("タスク「%s」を直しましたが、修正を待つ実行を探せません", a.taskTitle(taskID)), err)
+		a.Alert(fmt.Sprintf("タスク「%s」を直しましたが、修正を待つ実行を探せません", a.taskTitle(taskID)), err)
 		return
 	}
 	for _, r := range runs {
@@ -505,7 +509,7 @@ func (a *App) recoverRuns() error {
 			a.log.Error("前回の実行を再開できません", "run", r.ID, "err", err)
 			r.Status, r.Error = store.RunFailed, "前回の実行を再開できません: "+err.Error()
 			if err := a.db.UpdateRun(r); err != nil {
-				a.alert(fmt.Sprintf("タスク「%s」の実行 %s を再開できず、失敗として保存することもできません", a.taskTitle(r.TaskID), r.ID), err)
+				a.Alert(fmt.Sprintf("タスク「%s」の実行 %s を再開できず、失敗として保存することもできません", a.taskTitle(r.TaskID), r.ID), err)
 			}
 		}
 	}
@@ -521,7 +525,7 @@ func (a *App) recoverRuns() error {
 			id := r.ID
 			a.goBackground(func(ctx context.Context) { a.investigate(ctx, id) })
 		} else if posted, err := a.db.HasCard(store.CardFailure, r.ID); err != nil {
-			a.alert(fmt.Sprintf("タスク「%s」の実行 %s が失敗しましたが、利用者に伝えたかを確かめられません", a.taskTitle(r.TaskID), r.ID), err)
+			a.Alert(fmt.Sprintf("タスク「%s」の実行 %s が失敗しましたが、利用者に伝えたかを確かめられません", a.taskTitle(r.TaskID), r.ID), err)
 		} else if !posted {
 			a.reportFailure(r)
 		}
@@ -586,8 +590,14 @@ func (a *App) RunView(id string) (*RunView, error) {
 	}
 	v := &RunView{Run: r, CanCancel: r.EndedAt == nil, AwaitingDecision: r.Status == store.RunFailed && r.EndedAt == nil && r.Decision == ""}
 	v.CanResume = v.CanCancel && r.Status != store.RunRunning
-	if t, err := a.db.Task(r.TaskID); err == nil {
-		v.TaskTitle = t.Title
+	if r.TaskID != "" {
+		t, err := a.db.Task(r.TaskID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) { // 消したタスクの実行は、タイトルなしで見せる
+			return nil, err
+		}
+		if t != nil {
+			v.TaskTitle = t.Title
+		}
 	}
 	v.Events, err = a.db.Events(id, 0)
 	return v, err

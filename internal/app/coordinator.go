@@ -141,9 +141,12 @@ func (c *coordinator) run(ctx context.Context, t turn) error {
 	var history []llm.Message
 	for _, r := range raw {
 		var m llm.Message
-		if json.Unmarshal(r, &m) == nil {
-			history = append(history, m)
+		if err := json.Unmarshal(r, &m); err != nil {
+			// 読めない記録は飛ばして続ける(この回の保存で会話の記録から消える)。
+			c.a.Alert("コーディネーターとの会話の記録の一部を読めないので、飛ばしました", err)
+			continue
 		}
+		history = append(history, m)
 	}
 	history = append(history, llm.Message{Role: "user", Text: t.text, Images: t.images})
 	history, answer, err := ag.Run(ctx, history)
@@ -176,15 +179,9 @@ func (a *App) saveHistory(history []llm.Message) error {
 }
 
 // post はコーディネーターの発言をチャットに出す。
-func (a *App) post(text string) error {
-	if err := a.db.AddChat(&store.ChatMessage{Role: "coordinator", Text: text}); err != nil {
-		return err
-	}
-	a.bus.Publish(TopicChat, nil)
-	return nil
-}
+func (a *App) post(text string) error { return a.postCard(text, "", "") }
 
-// postCard はカードをチャットに出す。
+// postCard はカード(kind が空ならふつうの発言)をチャットに出す。
 func (a *App) postCard(text, kind, ref string) error {
 	if err := a.db.AddChat(&store.ChatMessage{Role: "coordinator", Text: text, CardKind: kind, CardRef: ref}); err != nil {
 		return err

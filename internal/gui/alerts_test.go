@@ -25,7 +25,7 @@ func TestAlerterWithoutOSNotifications(t *testing.T) {
 	if shown != 2 {
 		t.Fatal("同じ知らせを二度出した")
 	}
-	n.dismissed()
+	n.published(nil)
 	n.alert("起動したあとの知らせ")
 	if shown != 3 {
 		t.Fatal("利用者が閉じたあとに同じトラブルが起きても出さない")

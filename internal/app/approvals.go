@@ -163,7 +163,11 @@ func (a *App) Decide(id, decision string, edited json.RawMessage) error {
 func (a *App) carryOut(ap *store.Approval, decision string, oneShot oneShotPayload) error {
 	title := a.taskTitle(ap.TaskID)
 	if decision == DecisionCancel || decision == DecisionReject {
-		if ap.Kind == store.ApprovalTask {
+		switch ap.Kind {
+		case store.ApprovalOneShot:
+			a.coord.note(fmt.Sprintf("利用者が単発実行(目的: %s)を拒否しました。", oneShot.Purpose))
+			return nil
+		case store.ApprovalTask:
 			if err := a.db.Reject(ap.TaskID, ap.Version); err != nil {
 				return err
 			}

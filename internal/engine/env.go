@@ -110,15 +110,16 @@ func (e *Env) Resource(key string, open func() (io.Closer, error)) (io.Closer, e
 	return r, nil
 }
 
-// DropResource は壊れたものを閉じて、次に使うときに開き直させる。
-func (e *Env) DropResource(key string) {
+// DropResource は壊れたものを閉じて、次に使うときに開き直させる。閉じるときのエラーを返す。
+func (e *Env) DropResource(key string) error {
 	e.mu.Lock()
 	r, ok := e.resources[key]
 	delete(e.resources, key)
 	e.mu.Unlock()
-	if ok {
-		_ = r.Close()
+	if !ok {
+		return nil
 	}
+	return r.Close()
 }
 
 // Close は開いたものをすべて、開いた順と逆に閉じる。

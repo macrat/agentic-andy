@@ -60,32 +60,54 @@ func Lock(dataDir string) (func() error, error) {
 	return l.Unlock, nil
 }
 
-// Open はデータフォルダ(空なら OS ごとの既定の場所)をロックして App を開く。返した関数で閉じてロックを外す。
-func Open(dataDir string, lg *slog.Logger) (*app.App, func() error, error) {
+// Instance はロックして開いたデータフォルダ。
+type Instance struct {
+	App    *app.App
+	Dir    string // データフォルダ
+	unlock func() error
+}
+
+// Open はデータフォルダ(空なら OS ごとの既定の場所)をロックして App を開く。
+func Open(dataDir string, lg *slog.Logger) (*Instance, error) {
 	if dataDir == "" {
 		d, err := DefaultDataDir()
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		dataDir = d
 	}
 	unlock, err := Lock(dataDir)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	a, err := app.Open(app.Options{DataDir: dataDir, Log: lg})
 	if err != nil {
-		return nil, nil, errors.Join(err, unlock())
+		return nil, errors.Join(err, unlock())
 	}
-	return a, func() error { return errors.Join(a.Close(), unlock()) }, nil
+	return &Instance{App: a, Dir: dataDir, unlock: unlock}, nil
 }
+
+// Close は App を閉じてロックを外す。
+func (i *Instance) Close() error { return errors.Join(i.App.Close(), i.unlock()) }
 
 // exitErrorFile は、画面を出したあとで知らせられなかった終了のときのエラーを、次に起動したときに知らせるために残すファイル。
 // andy.db を閉じられなかったときのものなので、andy.db には書かない。
 const exitErrorFile = "exit-errors.txt"
 
-// RecordExitError は、終了のときに知らせられなかったエラーを残す。
-func RecordExitError(dataDir string, err error) error {
+// RecordExitError は、終了のときに知らせられなかったエラーを、次に起動したときに AlertExitErrors で知らせるために残す。
+func (i *Instance) RecordExitError(err error) error { return recordExitError(i.Dir, err) }
+
+// AlertExitErrors は、前に終了したときに残したエラーを App.Alert で知らせ、消す。
+func (i *Instance) AlertExitErrors() {
+	prev, err := takeExitErrors(i.Dir)
+	if err != nil {
+		i.App.Alert("前回の終了のときのエラーを読めません", err)
+	} else if prev != "" {
+		i.App.Alert("前回の終了のときにエラーが起きました", errors.New(prev))
+	}
+}
+
+func recordExitError(dataDir string, err error) error {
 	f, ferr := os.OpenFile(filepath.Join(dataDir, exitErrorFile), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if ferr != nil {
 		return ferr
@@ -94,8 +116,8 @@ func RecordExitError(dataDir string, err error) error {
 	return errors.Join(werr, f.Close())
 }
 
-// TakeExitErrors は、前に終了したときに残したエラーを読んで消す。なければ空。
-func TakeExitErrors(dataDir string) (string, error) {
+// takeExitErrors は、前に終了したときに残したエラーを読んで消す。なければ空。
+func takeExitErrors(dataDir string) (string, error) {
 	path := filepath.Join(dataDir, exitErrorFile)
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {

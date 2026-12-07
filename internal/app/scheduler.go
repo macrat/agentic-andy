@@ -25,7 +25,11 @@ func (a *App) schedule(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-tick.C:
-			if paused, err := a.Paused(); err != nil || paused {
+			paused, err := a.Paused()
+			if err != nil {
+				a.Alert("一時停止しているかを読めないので、スケジュールと監視フォルダによる起動を止めています", err)
+			}
+			if err != nil || paused {
 				last = now
 				continue
 			}
@@ -46,13 +50,13 @@ func (a *App) schedule(ctx context.Context) {
 func (a *App) tick(last, now time.Time, sizes, next folderFiles) {
 	active, err := a.db.ActiveTriggers()
 	if err != nil {
-		a.alert("スケジュールと監視フォルダのタスクを読めません", err)
+		a.Alert("スケジュールと監視フォルダのタスクを読めません", err)
 		return
 	}
 	for taskID, raw := range active {
 		triggers, err := parseTriggers(raw)
 		if err != nil {
-			a.alert(fmt.Sprintf("タスク「%s」を起動できません", a.taskTitle(taskID)), err)
+			a.Alert(fmt.Sprintf("タスク「%s」を起動できません", a.taskTitle(taskID)), err)
 			continue
 		}
 		for _, tr := range triggers {
@@ -80,11 +84,10 @@ func (a *App) start(taskID string, trigger RunTrigger, file string) {
 // notify は、アプリが利用者に知らせることをチャットに出す。出せなければ andy.db を通さずに知らせる。
 func (a *App) notify(text string) {
 	if err := a.post(text); err != nil {
-		a.alert(text+"(チャットに出せません)", err)
+		a.Alert(text+"(チャットに出せません)", err)
 	}
 }
 
-// scanFolder は監視フォルダの、まだ渡していないファイルを 1 つずつ渡して起動する。
 // folderFiles は監視フォルダで前回見たファイル(タスクとパスごと)。
 // 書き込み中のファイルを渡さないように、大きさが変わらなくなってから渡す。渡したものは andy.db に問い合わせ直さない。
 type folderFiles map[string]folderFile
@@ -95,6 +98,7 @@ type folderFile struct {
 	unreadable  bool // 監視フォルダを読めず、利用者に知らせた
 }
 
+// scanFolder は監視フォルダの、まだ渡していないファイルを 1 つずつ渡して起動する。
 func (a *App) scanFolder(taskID string, tr Trigger, sizes, next folderFiles) {
 	folder := tr.Folder
 	entries, err := os.ReadDir(folder)
@@ -114,7 +118,7 @@ func (a *App) scanFolder(taskID string, tr Trigger, sizes, next folderFiles) {
 		info, err := e.Info()
 		if err != nil {
 			if !errors.Is(err, fs.ErrNotExist) { // 見ている間に消えたファイルは渡さない
-				a.alert(fmt.Sprintf("タスク「%s」の監視フォルダのファイル %s を読めません", a.taskTitle(taskID), e.Name()), err)
+				a.Alert(fmt.Sprintf("タスク「%s」の監視フォルダのファイル %s を読めません", a.taskTitle(taskID), e.Name()), err)
 			}
 			continue
 		}
@@ -131,7 +135,7 @@ func (a *App) scanFolder(taskID string, tr Trigger, sizes, next folderFiles) {
 		}
 		seen, err := a.db.FolderSeen(taskID, path, cur.size, cur.mtime)
 		if err != nil {
-			a.alert(fmt.Sprintf("タスク「%s」の監視フォルダのファイル %s を渡せません", a.taskTitle(taskID), path), err)
+			a.Alert(fmt.Sprintf("タスク「%s」の監視フォルダのファイル %s を渡せません", a.taskTitle(taskID), path), err)
 			continue
 		}
 		cur.handled = true

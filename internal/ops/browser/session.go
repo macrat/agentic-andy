@@ -91,8 +91,11 @@ func FindBrowser() (string, error) {
 				filepath.Join(base, `Microsoft\Edge\Application\msedge.exe`))
 		}
 	case "darwin":
-		home, _ := os.UserHomeDir()
-		for _, base := range []string{"/Applications", filepath.Join(home, "Applications")} {
+		bases := []string{"/Applications"}
+		if home, err := os.UserHomeDir(); err == nil { // ホームが分からなければ、/Applications だけを探す
+			bases = append(bases, filepath.Join(home, "Applications"))
+		}
+		for _, base := range bases {
 			candidates = append(candidates,
 				filepath.Join(base, "Google Chrome.app/Contents/MacOS/Google Chrome"),
 				filepath.Join(base, "Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
@@ -125,8 +128,7 @@ func start(visible bool) (*session, error) {
 	}
 	downloads, err := os.MkdirTemp("", "andy-download-")
 	if err != nil {
-		os.RemoveAll(profile)
-		return nil, err
+		return nil, errors.Join(err, os.RemoveAll(profile))
 	}
 	opts := append(chromedp.DefaultExecAllocatorOptions[:], chromedp.ExecPath(path), chromedp.UserDataDir(profile),
 		// 戻るでキャッシュからページを出すと読み込みが起きず、browser.back が読み込みを待ち続ける。
@@ -145,8 +147,7 @@ func start(visible bool) (*session, error) {
 	ctx, cancel := chromedp.NewContext(allocCtx)
 	s := &session{ctx: ctx, cancel: cancel, allocCancel: allocCancel, profile: profile, downloads: downloads}
 	if err := s.init(); err != nil {
-		s.Close()
-		return nil, fmt.Errorf("ブラウザを起動できません: %w", err)
+		return nil, errors.Join(fmt.Errorf("ブラウザを起動できません: %w", err), s.Close())
 	}
 	return s, nil
 }
@@ -270,11 +271,16 @@ func (s *session) run(ctx context.Context, steps ...chromedp.Action[chromedp.Voi
 
 // do は、時間の上限を付けてブラウザの操作をする。エラーの説明はしない(explain)。
 func (s *session) do(ctx context.Context, steps ...chromedp.Action[chromedp.Void]) error {
-	tctx, cancel := context.WithTimeout(s.ctx, opTimeout)
+	tctx, cancel := s.opContext(ctx)
 	defer cancel()
-	stop := context.AfterFunc(ctx, cancel)
-	defer stop()
 	return chromedp.Do(tctx, steps...)
+}
+
+// opContext は、ブラウザの操作に使う文脈。時間の上限を付け、操作の呼び出しの ctx が終わったら操作を止める。
+func (s *session) opContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	tctx, cancel := context.WithTimeout(s.ctx, opTimeout)
+	stop := context.AfterFunc(ctx, cancel)
+	return tctx, func() { stop(); cancel() }
 }
 
 // answerDialogs は、ダイアログへの答えを決め、それまでに出たダイアログを忘れる。
@@ -367,10 +373,8 @@ func runValue[T any](ctx context.Context, s *session, a chromedp.Action[T]) (T, 
 		var zero T
 		return zero, err
 	}
-	tctx, cancel := context.WithTimeout(s.ctx, opTimeout)
+	tctx, cancel := s.opContext(ctx)
 	defer cancel()
-	stop := context.AfterFunc(ctx, cancel)
-	defer stop()
 	v, err := chromedp.Run(tctx, a)
 	return v, s.explain(err)
 }

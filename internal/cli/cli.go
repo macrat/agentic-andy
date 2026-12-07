@@ -107,12 +107,13 @@ func run(ctx context.Context, dataDir string, args []string, io IO) (err error) 
 	default:
 		return usageError("コマンド " + cmd + " はありません")
 	}
-	a, closeApp, err := instance.Open(dataDir, slog.New(slog.NewTextHandler(io.Err, nil)))
+	inst, err := instance.Open(dataDir, slog.New(slog.NewTextHandler(io.Err, nil)))
 	if err != nil {
 		return err
 	}
+	a := inst.App
 	defer func() {
-		if cerr := closeApp(); cerr != nil {
+		if cerr := inst.Close(); cerr != nil {
 			err = errors.Join(err, fmt.Errorf("データフォルダを正しく閉じられません: %w", cerr))
 		}
 	}()

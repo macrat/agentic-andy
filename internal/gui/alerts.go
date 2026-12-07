@@ -31,7 +31,9 @@ func (n *alerter) ServiceStartup(ctx context.Context, opts application.ServiceOp
 		n.lg.Warn("OS の通知を使えません", "err", err)
 	} else if ok, err := n.ns.RequestNotificationAuthorization(); !ok {
 		n.lg.Warn("OS の通知が許可されていません", "err", err)
-		_ = n.ns.ServiceShutdown()
+		if err := n.ns.ServiceShutdown(); err != nil {
+			n.lg.Warn("OS の通知を片付けられません", "err", err)
+		}
 	} else {
 		usable = true
 	}
@@ -87,11 +89,20 @@ func (n *alerter) alert(text string) {
 	}
 }
 
-// dismissed は、利用者が知らせを閉じたときに呼ぶ。閉じたあとに同じトラブルが起きたら、また出す。
-func (n *alerter) dismissed() {
-	n.mu.Lock()
-	n.shown = nil
-	n.mu.Unlock()
+// published は app.TopicAlerts を受け取ったときに呼ぶ。増えた知らせ(data が文字列)は出し、
+// 利用者が閉じたとき(data が nil)は、閉じたあとに同じトラブルが起きたらまた出すようにする。
+// 知らせを出すかはその場で決め(閉じたことと順番が入れ替わらないように)、出すのは別の goroutine でする。
+func (n *alerter) published(data any) {
+	text, ok := data.(string)
+	if !ok {
+		n.mu.Lock()
+		n.shown = nil
+		n.mu.Unlock()
+		return
+	}
+	if n.mark(text) {
+		go n.send(text)
+	}
 }
 
 // ready は、アプリが起動したときに呼び、起動する前から残っている知らせ(alerts が返すもの)を出す。

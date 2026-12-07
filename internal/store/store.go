@@ -88,7 +88,7 @@ func (d *DB) Close() error { return d.db.Close() }
 // NewID はランダムな ID を作る。
 func NewID(prefix string) string {
 	b := make([]byte, 8)
-	_, _ = rand.Read(b)
+	rand.Read(b) // crypto/rand.Read はエラーを返さない
 	return prefix + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b))
 }
 
@@ -97,9 +97,9 @@ func now() int64 { return time.Now().UnixMilli() }
 // Time は保存した時刻(ミリ秒)を time.Time にする。
 func Time(ms int64) time.Time { return time.UnixMilli(ms) }
 
-func toJSON(v any) string {
-	b, _ := json.Marshal(v)
-	return string(b)
+func toJSON(v any) (string, error) {
+	b, err := json.Marshal(v)
+	return string(b), err
 }
 
 func fromJSON[T any](s sql.NullString) (T, error) {
@@ -139,6 +139,10 @@ func (d *DB) GetSetting(key string, v any) (bool, error) {
 }
 
 func (d *DB) SetSetting(key string, v any) error {
-	_, err := d.db.Exec(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, toJSON(v))
+	s, err := toJSON(v)
+	if err != nil {
+		return err
+	}
+	_, err = d.db.Exec(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, s)
 	return err
 }

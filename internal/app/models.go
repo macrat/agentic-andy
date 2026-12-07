@@ -34,7 +34,7 @@ func (a *App) Models(ctx context.Context, query string) ([]string, error) {
 		wg.Go(func() {
 			names, err := a.connectionModels(ctx, c.Name)
 			if err != nil {
-				// 接続先の設定の誤りは、設定を保存したときに利用者に示している(CheckConnections)。
+				// 接続先につながらないことは、設定を保存したときに利用者に示している(CheckConnections)。
 				a.log.Warn("接続先のモデルの一覧を読めません", "connection", c.Name, "err", err)
 				return
 			}
@@ -61,7 +61,7 @@ func (a *App) connectionModels(ctx context.Context, name string) ([]string, erro
 }
 
 // CheckConnections は、LLM の接続先 names に問い合わせて、つながらないものをエラーにする。
-// 設定を保存したときに、URL や API キーの誤りを利用者に示すのに使う。
+// 設定を保存したときに、URL や API キーがまちがっていることを利用者に示すのに使う。
 func (a *App) CheckConnections(ctx context.Context, names []string) error {
 	s, err := a.Settings()
 	if err != nil {

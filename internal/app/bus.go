@@ -10,6 +10,7 @@ const (
 	TopicChat     = "chat"
 	TopicSettings = "settings"
 	TopicThinking = "thinking"
+	TopicAlerts   = "alerts" // チャットに出せない知らせが増えた(data は増えた知らせ)か、閉じた(data は nil)
 )
 
 // Bus は変化を画面に伝える。
@@ -36,6 +37,7 @@ func (b *Bus) Subscribe(fn func(topic string, data any)) func() {
 	}
 }
 
+// Publish は変化を、登録したすべての関数に伝える。
 func (b *Bus) Publish(topic string, data any) {
 	b.mu.Lock()
 	fns := make([]func(string, any), 0, len(b.subs))

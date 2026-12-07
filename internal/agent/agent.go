@@ -137,8 +137,7 @@ func (a *Agent) loadTools(history []llm.Message, args json.RawMessage) string {
 			guides = append(guides, t.Guide)
 		}
 	}
-	b, _ := json.Marshal(map[string]any{"loaded": out, "unknown": unknown})
-	return strings.Join(append([]string{string(b)}, guides...), "\n\n")
+	return strings.Join(append([]string{JSON(map[string]any{"loaded": out, "unknown": unknown})}, guides...), "\n\n")
 }
 
 // RunStructured はツールを使い終えたあと、schema の形の JSON で答え直させる。答えの JSON を返す。

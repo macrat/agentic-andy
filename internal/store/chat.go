@@ -49,8 +49,11 @@ func (d *DB) Approval(id string) (*Approval, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
+	if err != nil {
+		return nil, err
+	}
 	a.TaskID, a.Payload, a.CreatedAt = task.String, json.RawMessage(payload), Time(c)
-	return &a, err
+	return &a, nil
 }
 
 // DecideApproval は承認待ちのものを決める。すでに決まっていたら false。
@@ -100,7 +103,11 @@ func (d *DB) AddChat(m *ChatMessage) error {
 	m.At = Time(now())
 	var att any
 	if len(m.Attachments) > 0 {
-		att = toJSON(m.Attachments)
+		s, err := toJSON(m.Attachments)
+		if err != nil {
+			return err
+		}
+		att = s
 	}
 	res, err := d.db.Exec(`INSERT INTO chat (at, role, text, card_kind, card_ref, attachments) VALUES (?, ?, ?, ?, ?, ?)`,
 		m.At.UnixMilli(), m.Role, m.Text, m.CardKind, m.CardRef, att)
@@ -200,8 +207,10 @@ func (d *DB) SecretRequest(id string) (*SecretRequest, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.Done, err = d.HasSecretRef(SecretRef{r.Origin, r.Name})
-	return &r, err
+	if r.Done, err = d.HasSecretRef(SecretRef{r.Origin, r.Name}); err != nil {
+		return nil, err
+	}
+	return &r, nil
 }
 
 // PendingApproval はタスクの種類 kind の承認待ちの ID。なければ空。
@@ -215,6 +224,10 @@ func (d *DB) PendingApproval(taskID, kind string) (string, error) {
 }
 
 func (d *DB) SetChatAttachments(id int64, names []string) error {
-	_, err := d.db.Exec(`UPDATE chat SET attachments = ? WHERE id = ?`, toJSON(names), id)
+	s, err := toJSON(names)
+	if err != nil {
+		return err
+	}
+	_, err = d.db.Exec(`UPDATE chat SET attachments = ? WHERE id = ?`, s, id)
 	return err
 }

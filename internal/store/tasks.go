@@ -19,7 +19,7 @@ type Task struct {
 	UpdatedAt      time.Time `json:"updatedAt"`
 }
 
-// Version はタスクのシナリオと起動条件の 1 つの版。
+// Version はタスクのシナリオと起動条件の 1 つのバージョン。
 type Version struct {
 	TaskID    string          `json:"taskId"`
 	Version   int             `json:"version"`
@@ -48,8 +48,11 @@ func scanTask(row interface{ Scan(...any) error }) (*Task, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
+	if err != nil {
+		return nil, err
+	}
 	t.CreatedAt, t.UpdatedAt = Time(c), Time(u)
-	return &t, err
+	return &t, nil
 }
 
 func (d *DB) Task(id string) (*Task, error) {
@@ -129,8 +132,11 @@ func (d *DB) Version(taskID string, version int) (*Version, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
+	if err != nil {
+		return nil, err
+	}
 	v.Scenario, v.Triggers, v.Report, v.CreatedAt = json.RawMessage(scen), json.RawMessage(trig), json.RawMessage(rep), Time(c)
-	return &v, err
+	return &v, nil
 }
 
 // PendingVersion は承認待ちのバージョン。なければ nil。

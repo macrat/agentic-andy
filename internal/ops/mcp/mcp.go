@@ -144,8 +144,7 @@ var call = &engine.Op{
 		// 返事がなくても、相手に届いているかもしれないので送ったものとして残す。
 		c.Sent(DestMCP(server), "ツール "+tool+" を呼び出しました")
 		if err != nil {
-			dropIfBroken(c, server, err)
-			return nil, fmt.Errorf("MCP サーバー %s のツール %s を呼べませんでした: %w", server, tool, err)
+			return nil, dropIfBroken(c, server, fmt.Errorf("MCP サーバー %s のツール %s を呼べませんでした: %w", server, tool, err))
 		}
 		v, err := result(res)
 		if err != nil {
@@ -242,8 +241,7 @@ func ListTools(ctx context.Context, c *engine.Call, server string) ([]ToolInfo, 
 	var tools []ToolInfo
 	for t, err := range cs.Tools(lctx, nil) {
 		if err != nil {
-			dropIfBroken(c, server, err)
-			return nil, fmt.Errorf("MCP サーバー %s のツールの一覧を読めませんでした: %w", server, err)
+			return nil, dropIfBroken(c, server, fmt.Errorf("MCP サーバー %s のツールの一覧を読めませんでした: %w", server, err))
 		}
 		schema, err := plain(t.InputSchema)
 		if err != nil {
@@ -262,11 +260,14 @@ func ListTools(ctx context.Context, c *engine.Call, server string) ([]ToolInfo, 
 
 func resourceKey(server string) string { return "mcp:" + server }
 
-// dropIfBroken は、接続が切れていたら閉じて、次の呼び出しで開き直させる。
-func dropIfBroken(c *engine.Call, server string, err error) {
+// dropIfBroken は、接続が切れていたら閉じて、次の呼び出しで開き直させる。err に閉じるときのエラーをつないで返す。
+func dropIfBroken(c *engine.Call, server string, err error) error {
 	if errors.Is(err, mcp.ErrConnectionClosed) || errors.Is(err, mcp.ErrSessionMissing) {
-		c.Env.DropResource(resourceKey(server))
+		if cerr := c.Env.DropResource(resourceKey(server)); cerr != nil {
+			return errors.Join(err, fmt.Errorf("切れた接続を閉じられません: %w", cerr))
+		}
 	}
+	return err
 }
 
 // session は MCP サーバーとの接続を返す。1 つの実行の間は同じ接続を使い、実行の終わりに閉じる。

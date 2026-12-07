@@ -187,7 +187,11 @@ func (d *DB) UpdateRun(r *Run) error {
 }
 
 func (d *DB) SetInvestigation(id string, v any) error {
-	_, err := d.db.Exec(`UPDATE runs SET investigation = ? WHERE id = ?`, toJSON(v), id)
+	s, err := toJSON(v)
+	if err != nil {
+		return err
+	}
+	_, err = d.db.Exec(`UPDATE runs SET investigation = ? WHERE id = ?`, s, id)
 	return err
 }
 
