@@ -57,9 +57,9 @@ func newClient(svc engine.Services, conn string, hc *http.Client) (llm.Client, e
 	return llm.New(c.Provider, c.BaseURL, c.APIKey, hc)
 }
 
-// onDelivered は、要求を書き終えたか返事が来た要求ごとに delivered を呼ぶ HTTP クライアント。書き終えたなら、
-// 返事が来なくても(時間切れや中止でも)相手にデータが届いているかもしれない。delivered は要求を終えるときに呼ぶ
-// (書き終えた知らせは別の goroutine から遅れて来ることがあり、ステップを終えたあとに記録しないため)。
+// onDelivered は、相手につないだ要求ごとに、要求を終えるときに delivered を呼ぶ HTTP クライアント。
+// つないだなら、返事が来なくても(時間切れや中止でも)相手にデータが届いているかもしれない。
+// つないだことは RoundTrip の中で分かる(書き終えた知らせは別の goroutine から遅れて来ることがあるので使わない)。
 func onDelivered(base *http.Client, delivered func()) *http.Client {
 	hc := *base
 	rt := hc.Transport
@@ -67,14 +67,10 @@ func onDelivered(base *http.Client, delivered func()) *http.Client {
 		rt = http.DefaultTransport
 	}
 	hc.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		var wrote atomic.Bool
-		trace := &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
-			if info.Err == nil {
-				wrote.Store(true)
-			}
-		}}
+		var connected atomic.Bool
+		trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}
 		res, err := rt.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
-		if err == nil || wrote.Load() {
+		if err == nil || connected.Load() {
 			delivered()
 		}
 		return res, err

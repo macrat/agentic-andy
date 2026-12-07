@@ -780,7 +780,6 @@ func setTempDir(t *testing.T, dir string) {
 
 // andy.db に書けない・読めないときは、チャットに出せないので、andy.db を通さずに知らせる。
 // 同じ知らせは、利用者が閉じるまで重ねない。
-
 func TestAlertWhenAndyDBFails(t *testing.T) {
 	a, _ := openApp(t)
 	var mu sync.Mutex

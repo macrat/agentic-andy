@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"sync/atomic"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -80,7 +81,11 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) (closeShown bool, e
 
 	var syncPaused func()
 	var showPaused func(bool)
+	// closing は、一時停止の切り替えと「終了」を重ねないためのロック(閉じ始めたあとに andy.db に書かない)。
+	var closing sync.Mutex
 	setPaused := func(on bool) {
+		closing.Lock()
+		defer closing.Unlock()
 		if quitting.Load() {
 			showPaused(!on) // データフォルダを閉じているので切り替えない。押して変わったチェックを戻す
 			return
@@ -93,7 +98,10 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) (closeShown bool, e
 	}
 	var shown atomic.Bool
 	quit := func() {
-		if !quitting.CompareAndSwap(false, true) {
+		closing.Lock()
+		first := quitting.CompareAndSwap(false, true)
+		closing.Unlock()
+		if !first {
 			// もう閉じ始めたので、終わるだけ。閉じられなかったことをまだ見せていなければ、Run を呼んだ側が知らせる。
 			wa.Quit()
 			return

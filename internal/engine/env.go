@@ -145,7 +145,8 @@ type Call struct {
 	Scenario *scenario.Scenario
 	machine  *Machine
 	sent     bool
-	pending  bool // ツールのシナリオが送り始めたので、このステップを送信の途中として保存した
+	pending  bool // ツールのシナリオが送り始めたので、このステップの送信の途中を保存した
+	inflight int  // 送っている途中のツールのシナリオの数
 
 	sharedMu sync.Mutex
 	shared   map[string]bool
@@ -156,7 +157,9 @@ type Call struct {
 func (c *Call) Sent(dest, what string) {
 	// LLM のツールのシナリオで送ったものは、それを呼んだステップが送ったものでもある。
 	for p := c; p != nil; p = p.machine.parent {
+		p.machine.pendingMu.Lock()
 		p.sent = true
+		p.machine.pendingMu.Unlock()
 	}
 	c.machine.log(Event{Step: c.Step, Kind: EventSent, Message: what, Data: map[string]string{"dest": dest}})
 }
@@ -179,18 +182,32 @@ func (c *Call) Shared(dest, what string) {
 	}
 }
 
-// markPending は、このステップを送信の途中として保存する(ツールのシナリオが送り始めるとき)。
-// LLM のツールのシナリオから呼ばれるので、呼び出しが重なってもよい。
-func (c *Call) markPending() error {
+// sending は、ツールのシナリオが送り始めたとき(started)と、その送信を終えたときに呼ぶ。送っている途中か、
+// 送ったものがあれば、このステップを送信の途中として保存する。どちらでもなくなれば、送信の途中を外す。
+// 保存できなければ、何も変えずにエラーを返す。LLM のツールのシナリオから呼ばれるので、呼び出しが重なってもよい。
+func (c *Call) sending(started bool) error {
 	m := c.machine
 	m.pendingMu.Lock()
 	defer m.pendingMu.Unlock()
-	c.pending = true
-	if m.State.Pending == c.Step {
-		return nil
+	inflight := c.inflight - 1
+	if started {
+		inflight = c.inflight + 1
 	}
-	m.State.Pending = c.Step
-	return m.Journal.Save(m.State)
+	want := ""
+	if inflight > 0 || c.sent {
+		want = c.Step
+	}
+	if m.State.Pending != want {
+		prev := m.State.Pending
+		m.State.Pending = want
+		if err := m.Journal.Save(m.State); err != nil {
+			m.State.Pending = prev
+			return err
+		}
+	}
+	c.inflight = inflight
+	c.pending = true
+	return nil
 }
 
 // Log はステップの記録を残す。
@@ -224,15 +241,21 @@ func (c *Call) RunScenario(ctx context.Context, s *scenario.Scenario, ops Catalo
 // subJournal は、LLM のツールのシナリオの記録を、呼んだステップの記録として残す。状態は保存しないが、
 // ツールのシナリオが送り始めたら、呼んだステップを送信の途中として保存する(再開で二重に送らないため)。
 type subJournal struct {
-	call   *Call
-	prefix string
+	call    *Call
+	prefix  string
+	sending bool // このツールのシナリオが送っている途中か
 }
 
 func (j *subJournal) Save(st *State) error {
-	if st.Pending == "" {
+	sending := st.Pending != ""
+	if sending == j.sending {
 		return nil
 	}
-	return j.call.markPending()
+	if err := j.call.sending(sending); err != nil {
+		return err
+	}
+	j.sending = sending
+	return nil
 }
 
 func (j *subJournal) Log(e Event) error {

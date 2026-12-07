@@ -482,6 +482,31 @@ func TestToolScenarioSendMarksTheCallerPending(t *testing.T) {
 	if out := m2.Run(context.Background()); out.Status != engine.Succeeded || out.Output != "answer" || asks != 2 {
 		t.Fatalf("問い合わせをやり直していません: asks=%d %+v", asks, out)
 	}
+
+	// ツールのシナリオが送る前に失敗してから止まったときも、何も送っていないので再開でやり直す。
+	failing := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.send"}, Sends: true,
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+			return nil, errors.New("要素が見つかりません")
+		}}
+	asks = 0
+	ctx, stop = context.WithCancel(context.Background())
+	failThenStop := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.ask"},
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+			asks++
+			if asks == 1 {
+				c.RunScenario(ctx, sub, catalog(failing))
+				stop()
+				return nil, ctx.Err()
+			}
+			return "answer", nil
+		}}
+	m, j = newMachine(t, s, catalog(failThenStop))
+	if out := m.Run(ctx); out.Status != engine.Canceled {
+		t.Fatalf("%+v", out)
+	}
+	if p := j.Restore(t).Pending; p != "" {
+		t.Fatalf("ツールのシナリオが何も送らずに失敗したのに送信の途中になっています: %q", p)
+	}
 }
 
 // brokenLog は、記録(Log)だけが書けない Journal。
