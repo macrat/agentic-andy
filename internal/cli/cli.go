@@ -89,7 +89,7 @@ func readLine(ctx context.Context, r io.Reader) (string, error) {
 
 const usage = `使い方: andy [-data フォルダ] <コマンド> [引数]
 
-  check <ファイル>                  シナリオかタスクのファイルを静的チェックする
+  check <ファイル>                  シナリオかタスクのファイルを静的チェックする(画面の起動中も使える)
   run <ファイル>                    シナリオ(タスクのファイルならそのシナリオ)を 1 回実行し、出力を表示する
   task list                         タスクの一覧
   task get <ID>                     タスクの詳細
@@ -149,7 +149,9 @@ func (e usageError) Error() string { return string(e) + "(andy help で使い方
 func run(ctx context.Context, dataDir string, args []string, io IO) (err error) {
 	cmd, args := args[0], args[1:]
 	switch cmd {
-	case "check", "run", "task", "secret", "serve":
+	case "check":
+		return check(args, io) // データフォルダを開かない(画面が起動していても使える)
+	case "run", "task", "secret", "serve":
 	default:
 		return usageError("コマンド " + cmd + " はありません")
 	}
@@ -165,8 +167,6 @@ func run(ctx context.Context, dataDir string, args []string, io IO) (err error) 
 	}()
 	c := &cmdCtx{ctx: ctx, a: a, io: io}
 	switch cmd {
-	case "check":
-		return c.check(args)
 	case "run":
 		return c.run(args)
 	case "task":
@@ -221,7 +221,7 @@ func readTaskFile(path string) (app.TaskSpec, bool, error) {
 	return spec, true, nil
 }
 
-func (c *cmdCtx) check(args []string) error {
+func check(args []string, io IO) error {
 	if err := need(args, 1, "check にはファイルを 1 つ渡してください"); err != nil {
 		return err
 	}
@@ -229,11 +229,11 @@ func (c *cmdCtx) check(args []string) error {
 	if err != nil {
 		return err
 	}
-	_, rep := c.a.Check(spec.Scenario, spec.Triggers)
+	_, rep := app.Check(app.Catalog(), spec.Scenario, spec.Triggers)
 	if !rep.OK() {
 		return &app.ProblemsError{Report: rep}
 	}
-	printJSON(c.io.Out, rep)
+	printJSON(io.Out, rep)
 	return nil
 }
 

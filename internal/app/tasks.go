@@ -12,6 +12,7 @@ import (
 
 	"github.com/robfig/cron/v3"
 
+	"github.com/macrat/agentic-andy/internal/engine"
 	"github.com/macrat/agentic-andy/internal/scenario"
 	"github.com/macrat/agentic-andy/internal/store"
 )
@@ -136,6 +137,11 @@ type TaskSpec struct {
 
 // Check はシナリオと起動のきっかけを確かめ、読むもの・送るものを洗い出す。エラーは Report.Errors に入る。
 func (a *App) Check(raw json.RawMessage, triggers []Trigger) (*scenario.Scenario, *scenario.Report) {
+	return Check(a.ops, raw, triggers)
+}
+
+// Check は、操作の一覧 ops でシナリオと起動のきっかけを確かめる(データフォルダを開かずに使える)。
+func Check(ops engine.Catalog, raw json.RawMessage, triggers []Trigger) (*scenario.Scenario, *scenario.Report) {
 	s, err := scenario.Parse(raw)
 	if err != nil {
 		return nil, scenario.ProblemReport(scenario.Problem{Message: err.Error()})
@@ -147,7 +153,7 @@ func (a *App) Check(raw json.RawMessage, triggers []Trigger) (*scenario.Scenario
 		}
 	}
 	trig := scenario.Value{Type: triggerType, Sources: append([]string{scenario.SrcTrigger}, folders...)}
-	r := scenario.Check(s, a.ops, scenario.CheckOptions{Vars: map[string]scenario.Value{scenario.TriggerVar: trig}, Files: folders})
+	r := scenario.Check(s, ops, scenario.CheckOptions{Vars: map[string]scenario.Value{scenario.TriggerVar: trig}, Files: folders})
 	for _, t := range triggers {
 		if err := t.validate(); err != nil {
 			r.Errors = append(r.Errors, scenario.Problem{Message: err.Error()})

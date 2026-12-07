@@ -136,7 +136,9 @@ func TestPromptIsCanceled(t *testing.T) {
 	r, w, _ := os.Pipe()
 	defer w.Close()
 	done := make(chan int)
-	go func() { done <- Run(ctx, []string{"-data", dir, "task", "add", f}, IO{In: r, Out: &bytes.Buffer{}, Err: &bytes.Buffer{}}) }()
+	go func() {
+		done <- Run(ctx, []string{"-data", dir, "task", "add", f}, IO{In: r, Out: &bytes.Buffer{}, Err: &bytes.Buffer{}})
+	}()
 	time.Sleep(200 * time.Millisecond)
 	cancel()
 	select {
@@ -211,6 +213,11 @@ func TestDoubleLaunch(t *testing.T) {
 	}
 	defer unlock()
 	if r := andy(t, dir, "", "task", "list"); r.code != 1 || !strings.Contains(r.err, "すでに起動") {
+		t.Fatal(r)
+	}
+	// 静的チェックはデータフォルダを開かないので、起動している間も使える。
+	f := write(t, "s.json", `{"steps": [{"id": "a", "set": {"x": "1"}}]}`)
+	if r := andy(t, dir, "", "check", f); r.code != 0 {
 		t.Fatal(r)
 	}
 }
