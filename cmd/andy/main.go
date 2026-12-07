@@ -59,6 +59,7 @@ func main() {
 		clear, rerr := inst.RecordPendingExitError(err)
 		if rerr != nil {
 			fmt.Fprintln(os.Stderr, "andy: 終了のときのエラーを残せません:", rerr)
+			return nil
 		}
 		return func() {
 			if err := clear(); err != nil {

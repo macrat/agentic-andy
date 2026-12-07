@@ -31,7 +31,7 @@ var icon []byte
 // (ログアウト、macOS の Dock の「終了」、終了のシグナル)は、応える前に quitTimeout まで閉じ終えるのを待ち、
 // 閉じられなかったことは exit.Record で次の起動に知らせる(macOS では Run から戻らずに終わるため)。
 // closed は閉じ終えたか(閉じ終わらなければ、ロックを外さずにプロセスを終えてよい。仮の記録が次の起動で知らせる)。
-// closeFailed は、閉じ終えて、閉じられなかったか(そのエラーは知らせてある)。
+// closeFailed は、閉じ終えて、閉じられなかったか(そのエラーは、見せたか残したか、残せなかったことを記録に書いてある)。
 func Run(a *app.App, exit Exit, lg *slog.Logger) (closed, closeFailed bool, err error) {
 	c := newCloser(exit, lg)
 	assets, err := fs.Sub(frontend.Dist, "dist")
@@ -197,7 +197,7 @@ func Run(a *app.App, exit Exit, lg *slog.Logger) (closed, closeFailed bool, err 
 	started := make(chan struct{})
 	start := sync.OnceFunc(func() { close(started) })
 	wa.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) { start() })
-	stop := quitOnSignals(wa, started, func() { c.end(0) })
+	stop := quitOnSignals(wa, started, c.interrupt)
 	err = wa.Run()
 	stop()
 	// 画面が閉じずに終わったときも閉じる。閉じ終わらなければ、仮の記録を残して呼んだ側に任せる。

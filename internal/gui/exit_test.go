@@ -3,6 +3,7 @@ package gui
 import (
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -119,21 +120,80 @@ func TestCloserPendingUntilClosed(t *testing.T) {
 	}
 }
 
-// 結果のエラーを残せなければ、仮の記録を消さない。
+// 結果のエラーを Record で残せなければ、結果を仮の記録として残す。それも残せなければ、前の仮の記録を消さない。
 func TestCloserKeepsPendingWhenRecordFails(t *testing.T) {
-	var cleared bool
-	release := make(chan struct{})
-	c := newCloser(Exit{
-		Close:   func() error { <-release; return errors.New("disk full") },
-		Record:  func(error) error { return errors.New("read-only") },
-		Pending: func(error) func() { return func() { cleared = true } },
-	}, slog.New(slog.DiscardHandler))
-	c.end(10 * time.Millisecond)
-	close(release)
-	if !c.wait(time.Second) {
-		t.Fatal("閉じ終わりません")
+	for _, pendingWorks := range []bool{true, false} {
+		var mu sync.Mutex
+		kept := map[string]bool{}
+		calls := 0
+		release := make(chan struct{})
+		c := newCloser(Exit{
+			Close:  func() error { <-release; return errors.New("disk full") },
+			Record: func(error) error { return errors.New("read-only") },
+			Pending: func(err error) func() {
+				mu.Lock()
+				defer mu.Unlock()
+				calls++
+				if calls > 1 && !pendingWorks {
+					return nil
+				}
+				msg := err.Error()
+				kept[msg] = true
+				return func() {
+					mu.Lock()
+					defer mu.Unlock()
+					delete(kept, msg)
+				}
+			},
+		}, slog.New(slog.DiscardHandler))
+		c.end(10 * time.Millisecond)
+		close(release)
+		if !c.wait(time.Second) {
+			t.Fatal("閉じ終わりません")
+		}
+		mu.Lock()
+		var real, generic bool
+		for msg := range kept {
+			if strings.Contains(msg, "disk full") {
+				real = true
+			} else {
+				generic = true
+			}
+		}
+		mu.Unlock()
+		if pendingWorks && (!real || generic) || !pendingWorks && (real || !generic) {
+			t.Fatalf("pendingWorks=%v: %v", pendingWorks, kept)
+		}
 	}
-	if cleared {
-		t.Fatal("結果を残せないのに仮の記録を消しました")
+}
+
+// 待たずに終わる前には、閉じている途中なら仮の記録を残す。閉じ始めていなければ、閉じ終えていれば残さない。
+func TestCloserInterrupt(t *testing.T) {
+	var l exitLog
+	release := make(chan struct{})
+	c := newCloser(l.exit(release, nil), slog.New(slog.DiscardHandler))
+	c.interrupt()
+	if _, p, _ := l.state(); p != 0 {
+		t.Fatal("閉じ始める前に仮の記録を残しました")
+	}
+	c.start()
+	c.interrupt()
+	c.interrupt()
+	if _, p, _ := l.state(); p != 1 {
+		t.Fatalf("仮の記録 %d", p)
+	}
+	close(release)
+	c.wait(time.Second)
+	c.end(time.Second)
+	if r, p, cleared := l.state(); len(r) != 0 || p != 1 || cleared != 1 {
+		t.Fatalf("%q %d %d", r, p, cleared)
+	}
+
+	var l2 exitLog
+	c = newCloser(l2.exit(released(), nil), slog.New(slog.DiscardHandler))
+	c.wait(time.Second)
+	c.interrupt()
+	if _, p, _ := l2.state(); p != 0 {
+		t.Fatal("閉じ終えたのに仮の記録を残しました")
 	}
 }

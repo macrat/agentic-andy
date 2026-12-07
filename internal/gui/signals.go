@@ -6,14 +6,15 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 // quitOnSignals は、OS からシグナルで終了を求められたとき(Linux のログアウトなど)も「終了」と同じく終わらせる
 // (ShouldQuit がデータフォルダを閉じ終えるのを待つ)。起動する前に届いたものは、起動してから(started)終わらせる。
-// 終わる途中にもう一度 Ctrl+C(os.Interrupt)が届いたら、force で後始末を残してから待たずに終わる
-// (ログアウトで続けて届くほかのシグナルでは終わらない)。返す関数で受けるのをやめ、ふつうに終わるように戻す。
+// 終わる途中にもう一度 Ctrl+C(os.Interrupt)が届くか、シグナルが 3 度届いたら、force で仮の記録を残してから
+// 待たずに終わる(ログアウトで続けて届く SIGTERM と SIGHUP では終わらない)。返す関数で受けるのをやめ、ふつうに終わるように戻す。
 func quitOnSignals(wa *application.App, started <-chan struct{}, force func()) (stop func()) {
 	sigs := []os.Signal{os.Interrupt, syscall.SIGTERM}
 	if !signal.Ignored(syscall.SIGHUP) { // nohup で起動したときは、端末を閉じても終わらない
@@ -23,13 +24,22 @@ func quitOnSignals(wa *application.App, started <-chan struct{}, force func()) (
 	signal.Notify(ch, sigs...)
 	done := make(chan struct{})
 	go func() {
-		quitting := false
+		quitting, interrupts, all := false, 0, 0
 		for {
 			select {
 			case sig := <-ch:
+				all++
+				if sig == os.Interrupt {
+					interrupts++
+				}
 				if quitting {
-					if sig == os.Interrupt {
-						force()
+					if interrupts >= 2 || all >= 3 {
+						forced := make(chan struct{})
+						go func() { force(); close(forced) }()
+						select { // 仮の記録を書けずに止まっていても、待ちすぎない
+						case <-forced:
+						case <-time.After(time.Second):
+						}
 						os.Exit(1)
 					}
 					continue
