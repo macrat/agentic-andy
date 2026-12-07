@@ -3,6 +3,7 @@ package engine_test
 import (
 	"context"
 	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -1129,5 +1130,138 @@ func TestRebaseRefusesToChangeTheKindOfTheCurrentLoop(t *testing.T) {
 	]}`)
 	if err := j.Restore(t).Rebase(prev, fixed); err == nil || !strings.Contains(err.Error(), "同じ種類の繰り返し") {
 		t.Fatalf("for を while に変えたのに続けます: %v", err)
+	}
+}
+
+type closeCounter struct{ n *int }
+
+func (c closeCounter) Close() error { *c.n++; return nil }
+
+// 壊れて閉じたものを開き直しても、終わるときに一度だけ閉じる。
+func TestReopenedResourceIsClosedOnce(t *testing.T) {
+	env := &engine.Env{}
+	var first, second int
+	if _, err := env.Resource("k", func() (io.Closer, error) { return closeCounter{&first}, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.DropResource("k"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Resource("k", func() (io.Closer, error) { return closeCounter{&second}, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if first != 1 || second != 1 {
+		t.Fatalf("閉じた回数: %d, %d", first, second)
+	}
+}
+
+// 送ったステップを終えたことは、結果を変数に入れて先へ進めてから残す(すぐ落ちても、結果のあるステップを
+// 送ったか分からないものとして止めない)。
+func TestFinishedSendIsSavedWithResult(t *testing.T) {
+	calls := 0
+	send := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.send"}, Sends: true,
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+			calls++
+			c.Sent("https://example.com", "送信")
+			return "ok", nil
+		}}
+	s := parse(t, `{"steps": [{"id": "s", "op": "test.send", "as": "r"}, {"id": "t", "set": {"n": "$r"}}], "output": "$n"}`)
+	m, j := newMachine(t, s, catalog(send))
+	m.Journal = &crashAfterOp{Journal: j}
+	if out := m.Run(context.Background()); out.Status != engine.Failed {
+		t.Fatalf("%+v", out)
+	}
+	m2 := &engine.Machine{Scenario: s, Ops: catalog(send), State: j.Restore(t), Journal: j, Env: m.Env}
+	if out := m2.Run(context.Background()); out.Status != engine.Succeeded || out.Output != "ok" || calls != 1 {
+		t.Fatalf("calls=%d %+v", calls, out)
+	}
+	if n, _ := j.CountSince("s", time.Time{}); n != 1 {
+		t.Fatalf("上限の回数に %d 回数えました", n)
+	}
+}
+
+// crashAfterOp は、上限の回数に数える記録のあとで状態を一度だけ保存でき、そのあとは保存できない(落ちたのと同じ)Journal。
+type crashAfterOp struct {
+	*testutil.Journal
+	logged, saved bool
+}
+
+func (j *crashAfterOp) Log(e engine.Event) error {
+	j.logged = j.logged || e.Kind == engine.EventOp
+	return j.Journal.Log(e)
+}
+
+func (j *crashAfterOp) Save(st *engine.State) error {
+	if j.saved {
+		return errors.New("落ちました")
+	}
+	j.saved = j.logged
+	return j.Journal.Save(st)
+}
+
+// 送らない操作も、上限の回数に数える記録を残せなければ、再開で数える。
+func TestUncountedQueryIsCountedOnResume(t *testing.T) {
+	query := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.query"},
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) { return "ok", nil }}
+	s := parse(t, `{"steps": [{"id": "q", "op": "test.query", "limit": {"max": 5, "per": "day"}}]}`)
+	m, j := newMachine(t, s, catalog(query))
+	m.Journal = &opLogFailsOnce{Journal: j}
+	if out := m.Run(context.Background()); out.Status != engine.Failed {
+		t.Fatalf("%+v", out)
+	}
+	m2 := &engine.Machine{Scenario: s, Ops: catalog(query), State: j.Restore(t), Journal: j, Env: m.Env}
+	if out := m2.Run(context.Background()); out.Status != engine.Succeeded {
+		t.Fatalf("%+v", out)
+	}
+	if n, _ := j.CountSince("q", time.Time{}); n != 1 {
+		t.Fatalf("上限の回数に %d 回数えました", n)
+	}
+}
+
+// 数えられなかったステップを直したシナリオで消しても、再開で数える。
+func TestUncountedRemovedStepIsCounted(t *testing.T) {
+	s := parse(t, `{"steps": [{"id": "t", "set": {"n": "1"}}]}`)
+	m, j := newMachine(t, s, catalog())
+	m.State.Uncounted = []engine.Uncounted{{Step: "s", Op: "test.send"}}
+	if out := m.Run(context.Background()); out.Status != engine.Succeeded {
+		t.Fatalf("%+v", out)
+	}
+	if n, _ := j.CountSince("s", time.Time{}); n != 1 {
+		t.Fatalf("上限の回数に %d 回数えました", n)
+	}
+}
+
+// LLM のツールのシナリオで送ったステップも、上限の回数に数える記録を残せなければ、再開で数える。
+func TestUncountedToolSendIsCountedOnResume(t *testing.T) {
+	calls := 0
+	send := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.send"}, Sends: true,
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+			calls++
+			c.Sent("https://example.com", "送信")
+			return "ok", nil
+		}}
+	tool := parse(t, `{"steps": [{"id": "n", "op": "test.send"}]}`)
+	ai := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.ai"},
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+			if out := c.RunScenario(ctx, tool, catalog(send)); out.Status != engine.Succeeded {
+				return nil, errors.New(out.Error)
+			}
+			return "done", nil
+		}}
+	s := parse(t, `{"steps": [{"id": "a", "op": "test.ai"}]}`)
+	m, j := newMachine(t, s, catalog(ai))
+	m.Journal = &opLogFailsOnce{Journal: j}
+	if out := m.Run(context.Background()); out.Status != engine.Failed {
+		t.Fatalf("%+v", out)
+	}
+	m2 := &engine.Machine{Scenario: s, Ops: catalog(ai), State: j.Restore(t), Journal: j, Env: m.Env}
+	if out := m2.Run(context.Background()); out.Status != engine.Succeeded || calls != 1 {
+		t.Fatalf("calls=%d %+v", calls, out)
+	}
+	if n, _ := j.CountSince("a>n", time.Time{}); n != 1 {
+		t.Fatalf("上限の回数に %d 回数えました", n)
 	}
 }

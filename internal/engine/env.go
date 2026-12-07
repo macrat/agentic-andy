@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -120,6 +121,7 @@ func (e *Env) DropResource(key string) error {
 	e.mu.Lock()
 	r, ok := e.resources[key]
 	delete(e.resources, key)
+	e.order = slices.DeleteFunc(e.order, func(k string) bool { return k == key }) // 開き直したら、開いた順の最後に入れ直す
 	e.mu.Unlock()
 	if !ok {
 		return nil

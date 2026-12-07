@@ -26,8 +26,15 @@ type State struct {
 	Pending string `json:"pending,omitempty"`
 	// Counted は、Pending のステップを上限の回数にもう数えたか(再開で二度数えないため)。
 	Counted bool `json:"counted,omitempty"`
-	// Uncounted は、送り終えたのに記録を残せず、上限の回数に数えられなかったステップの id(再開で数える)。
-	Uncounted string `json:"uncounted,omitempty"`
+	// Uncounted は、実行したのに記録を残せず、上限の回数に数えられなかったもの(再開で数える)。
+	Uncounted []Uncounted `json:"uncountedOps,omitempty"`
+}
+
+// Uncounted は、上限の回数に数えられなかった 1 回の実行。Step は LLM のツールのシナリオなら呼んだステップの id を
+// 前に付けた id で、直したシナリオでステップがなくなっていても数えられるよう、操作の名前も持つ。
+type Uncounted struct {
+	Step string `json:"step"`
+	Op   string `json:"op"`
 }
 
 type Frame struct {
@@ -351,6 +358,8 @@ type Machine struct {
 
 	// parent は、このシナリオを LLM のツールとして実行しているステップの呼び出し。
 	parent *Call
+	// sentUnsaved は、送ったステップを終えたことを、まだ保存していないか。
+	sentUnsaved bool
 
 	index  map[string]loc
 	blocks map[string]scenario.Block
@@ -452,16 +461,15 @@ func (m *Machine) Run(ctx context.Context) Outcome {
 	if err := m.prepare(); err != nil {
 		return Outcome{Status: Failed, Step: m.State.Position(), Error: err.Error()}
 	}
-	if u := m.State.Uncounted; u != "" {
-		if ix, ok := m.index[u]; ok {
-			m.log(Event{Step: u, Kind: EventOp, Message: ix.step.Op})
+	if us := m.State.Uncounted; len(us) > 0 {
+		for _, u := range us {
+			if err := m.Journal.Log(Event{Step: u.Step, Kind: EventOp, Message: u.Op}); err != nil {
+				return Outcome{Status: Failed, Step: u.Step, Error: "実行の記録を保存できません: " + err.Error()}
+			}
 		}
-		if err := m.takeLogErr(); err != nil {
-			return Outcome{Status: Failed, Step: u, Error: err.Err.Error()}
-		}
-		m.State.Uncounted = ""
+		m.State.Uncounted = nil
 		if err := m.Journal.Save(m.State); err != nil { // 数えたことを残す(次の再開で二度数えない)
-			return m.fail(u, "実行の状態を保存できません: "+err.Error())
+			return m.fail(us[0].Step, "実行の状態を保存できません: "+err.Error())
 		}
 	}
 	if p := m.State.Pending; p != "" {
@@ -750,6 +758,13 @@ func (m *Machine) step(ctx context.Context) (bool, any, error) {
 			fr.Vars[s.As] = v
 		}
 		cur.Next = next
+		if m.sentUnsaved {
+			// 次のステップの前の保存を待たない(シナリオの終わりなら、output の失敗で保存せずに終わることがある)。
+			m.sentUnsaved = false
+			if err := m.Journal.Save(m.State); err != nil {
+				return false, nil, wrap(fmt.Errorf("送ったことを保存できません: %w", err))
+			}
+		}
 	}
 	return false, nil, nil
 }
@@ -858,44 +873,39 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 		sent := x.sent.Load()
 		if sent || x.wasShared() {
 			// 送ってから(問い合わせで外へ渡してから)失敗したものも、上限の回数に数える。
-			if m.log(Event{Step: s.ID, Kind: EventOp, Message: s.Op}) {
-				if op.Sends || sent {
-					m.counted(s.ID)
-				}
-			} else if sent && m.parent == nil {
-				m.State.Pending = s.ID // 保存してある送信の途中のまま、再開で数える
-			}
+			m.countOp(s.ID, s.Op, nil)
 		}
-		if !sent && (op.Sends || x.unsaved) {
-			// 何も送らずに失敗したので、再開したらこのステップをやり直す。
+		if m.parent == nil {
+			// 送ったなら送信の途中のまま残し、再開で送信済みとみなす(もう数えたので、再開では数えない)。
+			// 何も送らなかったなら、再開でこのステップをやり直す。
+			if sent {
+				m.State.Pending, m.State.Counted = s.ID, true
+			}
 			if serr := m.Journal.Save(m.State); serr != nil {
 				return nil, errors.Join(err, fmt.Errorf("実行の状態を保存できません: %w", serr))
 			}
 		}
 		return nil, err
 	}
-	logged := m.log(Event{Step: s.ID, Kind: EventOp, Message: s.Op, Data: summarize(v)})
-	if op.Sends || x.sent.Load() {
-		if logged {
-			m.counted(s.ID)
-		} else if m.parent == nil {
-			// 上限の回数に数えられなかったので、再開で数える(記録を残せないので、この実行はこのあと失敗にする。Run)。
-			m.State.Uncounted = s.ID
-		}
+	m.countOp(s.ID, s.Op, summarize(v))
+	if m.parent == nil && (op.Sends || x.sent.Load()) {
+		m.sentUnsaved = true // 送信の途中を外したことを、結果を変数に入れて次へ進めてから保存する(step)
 	}
 	return v, nil
 }
 
-// counted は、送信の途中として保存してあるステップ id を、上限の回数に数えたことを保存する(次の保存までに止まって
-// 再開しても、二度数えないため)。保存できなければ再開で数え直すだけで、上限を超えて送ることはないので、
-// この操作の失敗にはしない(保存できないことは、次の保存がエラーにする)。
-func (m *Machine) counted(id string) {
-	if m.parent != nil {
-		return // ツールのシナリオの状態は保存しない
+// countOp は、上限の回数に数える記録を残す。残せなければ、再開で数えるよう、いちばん外のシナリオの実行の状態に
+// 入れる(保存はそのステップを終えるときにする。記録を残せない実行は、そのあと失敗にする。Run)。
+func (m *Machine) countOp(step, op string, data any) {
+	if m.log(Event{Step: step, Kind: EventOp, Message: op, Data: data}) {
+		return
 	}
-	m.State.Pending, m.State.Counted = id, true
-	_ = m.Journal.Save(m.State)
-	m.State.Pending, m.State.Counted = "", false
+	root := m
+	for root.parent != nil {
+		step = root.parent.Step + ">" + step // subJournal と同じ id
+		root = root.caller()
+	}
+	root.State.Uncounted = append(root.State.Uncounted, Uncounted{Step: step, Op: op})
 }
 
 // summarize は記録に残す値を、大きすぎない形にする。
