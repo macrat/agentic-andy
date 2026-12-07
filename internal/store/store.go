@@ -69,7 +69,8 @@ func Open(dir string) (*DB, error) {
 		return nil, err
 	}
 	path := filepath.Join(dir, "andy.db")
-	dsn := "file:" + filepath.ToSlash(path) + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)&_pragma=synchronous(NORMAL)"
+	// 行を書いたら、電源が落ちても残るまで待つ(送る前の記録や、アーティファクトの前の中身を消すのは、行が残ったあと)。
+	dsn := "file:" + filepath.ToSlash(path) + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)&_pragma=synchronous(FULL)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -83,11 +84,16 @@ func Open(dir string) (*DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("andy.db を今のバージョンに合わせられません: %w", err)
 	}
+	d := &DB{db: db, dir: dir}
+	if err := d.moveNamedArtifacts(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("前のバージョンのアーティファクトを移せません: %w", err)
+	}
 	if err := private(path); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("andy.db をほかの利用者から読めないようにできません: %w", err)
 	}
-	return &DB{db: db, dir: dir}, nil
+	return d, nil
 }
 
 // migrate は、前のバージョンで作った andy.db の表を今の形にする。

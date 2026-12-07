@@ -214,9 +214,8 @@ func TestRefailedRunIsInvestigatedAgain(t *testing.T) {
 	}
 }
 
-// artifacts の表に file の列がなく、中身が artifacts/<名前> にある andy.db も読め、置き換えられる。
-// 古くなって消すときは、その中身と空になったフォルダも消す。
-func TestArtifactsInNamedFiles(t *testing.T) {
+// 前のバージョンが artifacts/<名前> に置いた中身は、開くときに新しい置き方へ移る。中身がもうない行は消える。
+func TestArtifactsInNamedFilesAreMoved(t *testing.T) {
 	dir := t.TempDir()
 	d := openAt(t, dir)
 	must := func(err error) {
@@ -228,30 +227,33 @@ func TestArtifactsInNamedFiles(t *testing.T) {
 	exec := func(q string, args ...any) { t.Helper(); _, err := d.db.Exec(q, args...); must(err) }
 	exec(`DROP TABLE artifacts`)
 	exec(`CREATE TABLE artifacts (name TEXT PRIMARY KEY, size INTEGER NOT NULL, task_id TEXT NOT NULL, saved_at INTEGER NOT NULL)`)
-	exec(`INSERT INTO artifacts VALUES ('old/a.txt', 3, 't', ?)`, now())
-	exec(`INSERT INTO artifacts VALUES ('old/sub/b.txt', 3, 't', ?)`, now())
-	for name, body := range map[string]string{"old/a.txt": "old", "old/sub/b.txt": "old"} {
+	for _, name := range []string{"old/a.txt", "old/sub/b.txt", "gone.txt"} {
+		exec(`INSERT INTO artifacts VALUES (?, 3, 't', ?)`, name, now())
+	}
+	for _, name := range []string{"old/a.txt", "old/sub/b.txt"} {
 		must(os.MkdirAll(filepath.Join(dir, "artifacts", filepath.Dir(name)), 0o700))
-		must(os.WriteFile(filepath.Join(dir, "artifacts", name), []byte(body), 0o600))
+		must(os.WriteFile(filepath.Join(dir, "artifacts", name), []byte("old"), 0o600))
 	}
 	must(d.Close())
 
 	d = openAt(t, dir)
-	if b, err := d.ArtifactRead("old/a.txt"); err != nil || string(b) != "old" {
-		t.Fatal(string(b), err)
+	for _, name := range []string{"old/a.txt", "old/sub/b.txt"} {
+		if b, err := d.ArtifactRead(name); err != nil || string(b) != "old" {
+			t.Fatal(name, string(b), err)
+		}
+	}
+	if l, err := d.ArtifactList(""); err != nil || len(l) != 2 {
+		t.Fatal(l, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "artifacts")); !os.IsNotExist(err) {
+		t.Fatal("前の置き場所が残っています", err)
 	}
 	must(d.ArtifactSave("old/a.txt", []byte("new")))
 	if b, _ := d.ArtifactRead("old/a.txt"); string(b) != "new" {
 		t.Fatal(string(b))
 	}
-	if _, err := os.Stat(filepath.Join(dir, "artifacts", "old", "a.txt")); !os.IsNotExist(err) {
-		t.Fatal("前の中身が残っています")
-	}
 	if n, err := d.DeleteArtifactsBefore(time.Now().Add(time.Second)); err != nil || n != 2 {
 		t.Fatal(n, err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "artifacts", "old")); !os.IsNotExist(err) {
-		t.Fatal("消したアーティファクトのフォルダが残っています")
 	}
 	if files, _ := filepath.Glob(filepath.Join(dir, contentDir, "*")); len(files) != 0 {
 		t.Fatal(files)
