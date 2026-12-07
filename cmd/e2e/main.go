@@ -99,14 +99,13 @@ func run(dataDir string, setup bool) error {
 	if err := a.Start(); err != nil {
 		return err
 	}
-	var cerr error
-	closed, err := gui.Run(a, gui.Exit{
+	closed, closeFailed, err := gui.Run(a, gui.Exit{
 		Close:   a.Close,
-		Record:  func(err error) { cerr = err },
-		Pending: func(err error) func() { return func() {} },
+		Record:  func(err error) { lg.Error("終了のときのエラー", "err", err) },
+		Pending: func(error) func() { return func() {} },
 	}, lg)
-	if !closed {
-		cerr = errors.New("データフォルダを閉じ終わりません")
+	if !closed || closeFailed {
+		err = errors.Join(err, errors.New("データフォルダを正しく閉じられません"))
 	}
-	return errors.Join(err, cerr)
+	return err
 }

@@ -29,7 +29,7 @@ type closer struct {
 
 	mu      sync.Mutex
 	ending  bool   // 終わりかけ(結果を見せられない)
-	handled bool   // 結果のエラーを届けたか、届ける役を引き受けたか
+	handled bool   // 結果のエラーを届けたか(残したか、利用者がダイアログで見たか)
 	clear   func() // 仮の記録を消す
 }
 
@@ -41,10 +41,11 @@ func newCloser(exit Exit, lg *slog.Logger) *closer {
 func (c *closer) start() {
 	c.once.Do(func() {
 		go func() {
-			c.err = c.exit.Close()
-			close(c.done)
+			err := c.exit.Close()
+			// 仮の記録を消して結果を届けてから、閉じ終えたことにする(閉じ終えたのを見てプロセスを終えても失わないよう)。
 			c.mu.Lock()
 			defer c.mu.Unlock()
+			c.err = err
 			if c.clear != nil {
 				c.clear()
 				c.clear = nil
@@ -52,6 +53,7 @@ func (c *closer) start() {
 			if c.ending {
 				c.deliver()
 			}
+			close(c.done)
 		}()
 	})
 }
@@ -67,32 +69,50 @@ func (c *closer) wait(d time.Duration) bool {
 	}
 }
 
-// claim は、閉じ終えた結果のエラーを利用者に見せる役を引き受ける。引き受けたら(まだ誰も届けていなければ)エラーを返す。
-func (c *closer) claim() error {
+// result は、閉じ終えた結果のうち、まだ届けていないエラー(閉じ終えるまで待つ)。利用者にダイアログで見せたら ack を呼ぶ。
+func (c *closer) result() error {
 	<-c.done
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.handled || c.err == nil {
+	if c.handled {
 		return nil
 	}
-	c.handled = true
 	return c.err
 }
 
-// settle は、終わりかけたときに呼ぶ。閉じ終えていれば結果のエラーを残し、閉じ終わっていなければ仮の記録を残す
-// (閉じ終えたら、仮の記録を消して結果のエラーを残す)。
-func (c *closer) settle() {
+// ack は、結果のエラーを利用者が見たことにする(残さない)。
+func (c *closer) ack() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.handled = true
+}
+
+// failed は、閉じ終えて、閉じられなかったか。
+func (c *closer) failed() bool {
+	select {
+	case <-c.done:
+		return c.err != nil
+	default:
+		return false
+	}
+}
+
+// end は、終わりかけたときに呼び、閉じ終えるのを d まで待って、閉じ終えたかを返す。結果のエラーは残し、
+// 閉じ終わらないうちは仮の記録を残す(待っている間に止められても失わないよう、待つ前に残す。閉じ終えたら消す)。
+func (c *closer) end(d time.Duration) bool {
+	c.start()
+	c.mu.Lock()
 	c.ending = true
 	select {
 	case <-c.done:
 		c.deliver()
 	default:
-		if c.clear == nil && !c.handled {
+		if c.clear == nil {
 			c.clear = c.exit.Pending(fmt.Errorf("データフォルダを閉じ終わらないうちに終了を求められました"))
 		}
 	}
+	c.mu.Unlock()
+	return c.wait(d)
 }
 
 // deliver は結果のエラーを残す(mu を持って呼ぶ)。

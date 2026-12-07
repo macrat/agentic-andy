@@ -30,14 +30,16 @@ var icon []byte
 // 「終了」では閉じてからウィンドウを閉じ、閉じられなければダイアログで知らせる。OS から終了を求められたとき
 // (ログアウト、macOS の Dock の「終了」、終了のシグナル)は、応える前に quitTimeout まで閉じ終えるのを待ち、
 // 閉じられなかったことは exit.Record で次の起動に知らせる(macOS では Run から戻らずに終わるため)。
-// closed は、閉じ終えたか(閉じ終わらなければ、プロセスを終えてよい。仮の記録が次の起動で知らせる)。
-func Run(a *app.App, exit Exit, lg *slog.Logger) (closed bool, err error) {
+// closed は閉じ終えたか(閉じ終わらなければ、ロックを外さずにプロセスを終えてよい。仮の記録が次の起動で知らせる)。
+// closeFailed は、閉じ終えて、閉じられなかったか(そのエラーは知らせてある)。
+func Run(a *app.App, exit Exit, lg *slog.Logger) (closed, closeFailed bool, err error) {
+	c := newCloser(exit, lg)
 	assets, err := fs.Sub(frontend.Dist, "dist")
 	if err != nil {
-		return false, err
+		closed = c.end(closeTimeout)
+		return closed, c.failed(), err
 	}
 	svc := &Service{a: a}
-	c := newCloser(exit, lg)
 	// quitting はデータフォルダを閉じ始めたか。閉じ始めたあとは画面を出さない。
 	// ended は ShouldQuit に応えたか(Windows では 2 度呼ばれる)。
 	var quitting, ended atomic.Bool
@@ -55,8 +57,7 @@ func Run(a *app.App, exit Exit, lg *slog.Logger) (closed bool, err error) {
 			}
 			// closing は取らない(一時停止の切り替えが、ロックを持ったままメインスレッドでメニューを直すのを待ち合わせないため)。
 			quitting.Store(true)
-			c.wait(quitTimeout)
-			c.settle()
+			c.end(quitTimeout)
 			return true
 		},
 	})
@@ -128,18 +129,21 @@ func Run(a *app.App, exit Exit, lg *slog.Logger) (closed bool, err error) {
 			wa.Quit() // 閉じ終わらないまま残り続けない(ShouldQuit が仮の記録を残す)
 			return
 		}
-		err := c.claim()
+		err := c.result()
 		if err == nil {
 			wa.Quit()
 			return
 		}
 		lg.Error("データフォルダを正しく閉じられません", "err", err)
+		// 見る前に OS から終了を求められたら、ShouldQuit が次の起動で知らせるよう残す。
 		d := wa.Dialog.Error().SetTitle("Agentic Andy").SetMessage("データフォルダを正しく閉じられません: " + err.Error())
-		end := d.AddButton("終了").OnClick(func() { wa.Quit() })
+		end := d.AddButton("終了").OnClick(func() { c.ack(); wa.Quit() })
 		d.SetDefaultButton(end).SetCancelButton(end) // どう閉じても終わる
 		d.Show()
 		if runtime.GOOS == "windows" {
-			wa.Quit() // Windows のダイアログは閉じるまで戻らず、ボタンの OnClick を呼ばない
+			// Windows のダイアログは閉じるまで戻らず、ボタンの OnClick を呼ばない
+			c.ack()
+			wa.Quit()
 		}
 	}
 	appMenu, menuPause := applicationMenu(setPaused, quit)
@@ -199,9 +203,8 @@ func Run(a *app.App, exit Exit, lg *slog.Logger) (closed bool, err error) {
 	close(runDone)
 	// 画面が閉じずに終わったときも閉じる。閉じ終わらなければ、仮の記録を残して呼んだ側に任せる。
 	quitting.Store(true)
-	closed = c.wait(closeTimeout)
-	c.settle()
-	return closed, err
+	closed = c.end(closeTimeout)
+	return closed, c.failed(), err
 }
 
 // serial は、渡した関数を渡した順に、呼んだ側を待たせずに別の goroutine で実行する。

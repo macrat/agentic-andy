@@ -3,6 +3,7 @@
 package instance
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -110,12 +111,12 @@ func (i *Instance) Unlock() error {
 // exitErrorFile は、画面を出したあとで知らせられなかった終了のときのエラーを、次に起動したときに知らせるために残すファイル。
 // andy.db を閉じられなかったときのものなので、andy.db には書かない。知らせるときに exitErrorShownFile へ移し、
 // 利用者が知らせを閉じたら消す(知らせている間に残したエラーは、exitErrorFile に残って次の起動で知らせる)。
-// exitPendingFile は、閉じ終わらないうちに終わるかもしれないときに仮に残すエラー。閉じ終えたら消し、
-// 残っていれば(閉じ終わらないうちに終わったので)次の起動で exitErrorFile に移して知らせる。
+// exitPendingPattern は、閉じ終わらないうちに終わるかもしれないときに仮に残すエラー(起動ごとに別のファイル)。
+// 閉じ終えたら消し、残っていれば(閉じ終わらないうちに終わったので)次の起動で exitErrorFile に移して知らせる。
 const (
 	exitErrorFile      = "exit-errors.txt"
 	exitErrorShownFile = "exit-errors-shown.txt"
-	exitPendingFile    = "exit-pending.txt"
+	exitPendingPattern = "exit-pending-*.txt"
 )
 
 // RecordExitError は、終了のときに知らせられなかったエラーを、次に起動したときに AlertExitErrors で知らせるために残す。
@@ -125,7 +126,7 @@ func (i *Instance) RecordExitError(err error) error {
 
 // RecordPendingExitError は、閉じ終わらないうちに終わるかもしれないことを仮に残す。返す関数で消す。
 func (i *Instance) RecordPendingExitError(err error) (clear func() error, rerr error) {
-	path := filepath.Join(i.Dir, exitPendingFile)
+	path := filepath.Join(i.Dir, strings.Replace(exitPendingPattern, "*", rand.Text(), 1))
 	clear = func() error {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
@@ -141,10 +142,10 @@ func (i *Instance) AlertExitErrors() { i.alertsOnce.Do(i.alertExitErrors) }
 
 func (i *Instance) alertExitErrors() {
 	shown, records := filepath.Join(i.Dir, exitErrorShownFile), filepath.Join(i.Dir, exitErrorFile)
-	// 前回、閉じ終わらないうちに終わったなら、仮に残したものも知らせる。
-	perr := appendFile(filepath.Join(i.Dir, exitPendingFile), records)
-	if errors.Is(perr, fs.ErrNotExist) {
-		perr = nil
+	// 前回までに、閉じ終わらないうちに終わったなら、仮に残したものも知らせる。
+	pendings, perr := filepath.Glob(filepath.Join(i.Dir, exitPendingPattern))
+	for _, p := range pendings {
+		perr = errors.Join(perr, appendFile(p, records))
 	}
 	b, moved, err := takeExitErrors(records, shown)
 	err = errors.Join(perr, err)

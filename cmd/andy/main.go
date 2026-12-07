@@ -65,7 +65,7 @@ func main() {
 		}
 	}
 	// 画面が、終わる前にデータフォルダを閉じ、閉じた結果を知らせる。
-	closed, err := gui.Run(inst.App, gui.Exit{Close: inst.App.Close, Record: record, Pending: pending}, lg)
+	closed, closeFailed, err := gui.Run(inst.App, gui.Exit{Close: inst.App.Close, Record: record, Pending: pending}, lg)
 	if err != nil && !gui.ShowError(err.Error()) {
 		record(err) // 画面がもうないので、次に起動したときに知らせる
 	}
@@ -80,7 +80,7 @@ func main() {
 		err = errors.Join(err, uerr)
 		record(fmt.Errorf("データフォルダのロックを外せません: %w", uerr))
 	}
-	if err != nil {
+	if err != nil || closeFailed {
 		os.Exit(1)
 	}
 }

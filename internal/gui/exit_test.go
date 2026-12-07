@@ -54,12 +54,11 @@ func released() chan struct{} {
 func TestCloserClosedWithoutError(t *testing.T) {
 	var l exitLog
 	c := newCloser(l.exit(released(), nil), slog.New(slog.DiscardHandler))
-	if !c.wait(time.Second) {
+	if !c.end(time.Second) || c.failed() {
 		t.Fatal("閉じ終わりません")
 	}
-	c.settle()
-	if r, p, _ := l.state(); len(r) != 0 || p != 0 {
-		t.Fatalf("%q %d", r, p)
+	if r, p, cleared := l.state(); len(r) != 0 || p != cleared {
+		t.Fatalf("%q %d %d", r, p, cleared)
 	}
 }
 
@@ -68,20 +67,25 @@ func TestCloserDeliversTheErrorOnce(t *testing.T) {
 	var l exitLog
 	c := newCloser(l.exit(released(), errors.New("disk full")), slog.New(slog.DiscardHandler))
 	c.wait(time.Second)
-	if err := c.claim(); err == nil {
+	if err := c.result(); err == nil {
 		t.Fatal("見せるエラーがありません")
 	}
-	c.settle()
-	if r, _, _ := l.state(); len(r) != 0 {
+	c.ack()
+	c.end(time.Second)
+	if r, _, _ := l.state(); len(r) != 0 || !c.failed() {
 		t.Fatalf("見せたエラーを残しました: %q", r)
 	}
 
+	// 見せている間に終わったら残す。
 	var l2 exitLog
 	c = newCloser(l2.exit(released(), errors.New("disk full")), slog.New(slog.DiscardHandler))
 	c.wait(time.Second)
-	c.settle()
-	c.settle()
-	if err := c.claim(); err != nil {
+	if err := c.result(); err == nil {
+		t.Fatal("見せるエラーがありません")
+	}
+	c.end(time.Second)
+	c.end(time.Second)
+	if err := c.result(); err != nil {
 		t.Fatal("残したエラーをまた見せます")
 	}
 	if r, _, _ := l2.state(); len(r) != 1 {
@@ -95,27 +99,21 @@ func TestCloserPendingUntilClosed(t *testing.T) {
 		var l exitLog
 		release := make(chan struct{})
 		c := newCloser(l.exit(release, result), slog.New(slog.DiscardHandler))
-		if c.wait(10 * time.Millisecond) {
+		if c.end(10 * time.Millisecond) {
 			t.Fatal("閉じ終えたことになっています")
 		}
-		c.settle()
-		c.settle()
+		c.end(10 * time.Millisecond)
 		if _, p, _ := l.state(); p != 1 {
 			t.Fatalf("仮の記録 %d", p)
 		}
 		close(release)
-		c.wait(time.Second)
-		for deadline := time.Now().Add(time.Second); ; time.Sleep(time.Millisecond) {
-			r, _, cleared := l.state()
-			if cleared == 1 && (result == nil || len(r) == 1) {
-				if result == nil && len(r) != 0 {
-					t.Fatalf("閉じられたのにエラーを残しました: %q", r)
-				}
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%v: %q cleared=%d", result, r, cleared)
-			}
+		// 閉じ終えたのを見たときには、仮の記録を消して結果を残してある。
+		if !c.wait(time.Second) {
+			t.Fatal("閉じ終わりません")
+		}
+		r, _, cleared := l.state()
+		if cleared != 1 || (result == nil) != (len(r) == 0) {
+			t.Fatalf("%v: %q cleared=%d", result, r, cleared)
 		}
 	}
 }
