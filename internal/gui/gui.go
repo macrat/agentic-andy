@@ -115,6 +115,7 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) error {
 		p, err := a.Paused()
 		if err != nil {
 			lg.Error("一時停止しているかを読めません", "err", err)
+			p = true // スケジュールも止まっている
 		}
 		trayPause.SetChecked(p)
 		menuPause.SetChecked(p)

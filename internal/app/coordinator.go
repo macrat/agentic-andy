@@ -142,9 +142,13 @@ func (c *coordinator) run(ctx context.Context, t turn) error {
 	for _, r := range raw {
 		var m llm.Message
 		if err := json.Unmarshal(r, &m); err != nil {
-			// 読めない記録は飛ばして続ける(この回の保存で会話の記録から消える)。
-			c.a.Alert("コーディネーターとの会話の記録の一部を読めないので、飛ばしました", err)
+			// ツールの呼び出しと結果の組を壊さないよう、読めない記録より前の会話を捨てる(この回の保存で記録からも消える)。
+			c.a.Alert("コーディネーターとの会話の記録を読めないところがあったので、そこまでの会話を捨てました", err)
+			history = history[:0]
 			continue
+		}
+		if len(history) == 0 && m.Role != "user" {
+			continue // 会話は利用者の発言から始める
 		}
 		history = append(history, m)
 	}

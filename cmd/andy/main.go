@@ -43,30 +43,29 @@ func main() {
 		gui.ShowError(err.Error())
 		os.Exit(1)
 	}
-	inst.AlertExitErrors()
 	if err := inst.App.Start(); err != nil {
 		gui.ShowError(errors.Join(err, inst.Close()).Error())
 		os.Exit(1)
 	}
+	inst.AlertExitErrors()
 	// 画面の「終了」で閉じる(閉じられなければ画面がダイアログで知らせる)。OS のログアウトなどで終わったときは、ここで閉じる。
 	closeOnce := sync.OnceValue(inst.Close)
 	var closedByGUI atomic.Bool
 	err = gui.Run(inst.App, func() error { closedByGUI.Store(true); return closeOnce() }, lg)
-	if !closedByGUI.Load() {
-		if cerr := closeOnce(); cerr != nil {
-			err = errors.Join(err, fmt.Errorf("データフォルダを正しく閉じられません: %w", cerr))
-		}
+	cerr := closeOnce()
+	report := err // 画面の「終了」で閉じられなかったときは、画面がもうダイアログで知らせている
+	if cerr != nil && !closedByGUI.Load() {
+		report = errors.Join(report, fmt.Errorf("データフォルダを正しく閉じられません: %w", cerr))
 	}
-	if err == nil {
-		return
-	}
-	if !gui.ShowError(err.Error()) {
+	if report != nil && !gui.ShowError(report.Error()) {
 		// 画面がもうないので、次に起動したときに知らせる。
-		if rerr := inst.RecordExitError(err); rerr != nil {
+		if rerr := inst.RecordExitError(report); rerr != nil {
 			fmt.Fprintln(os.Stderr, "andy: 終了のときのエラーを残せません:", rerr)
 		}
 	}
-	os.Exit(1)
+	if err != nil || cerr != nil {
+		os.Exit(1)
+	}
 }
 
 // isCLI は、引数に CLI のコマンドがあるか(-data の値は飛ばす)。

@@ -2,6 +2,7 @@ package instance
 
 import (
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 )
@@ -27,22 +28,34 @@ func TestLock(t *testing.T) {
 	}
 }
 
-// 終了のときに知らせられなかったエラーは、次に起動したときに一度だけ読める。
+// 終了のときに知らせられなかったエラーは、次に起動したときに一度だけ知らせる。
 func TestExitErrors(t *testing.T) {
-	dir := t.TempDir()
-	if got, err := takeExitErrors(dir); got != "" || err != nil {
-		t.Fatalf("残していないのに読めた: %q %v", got, err)
+	inst, err := Open(t.TempDir(), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := inst.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	inst.AlertExitErrors()
+	if got := inst.App.Alerts(); len(got) != 0 {
+		t.Fatalf("残していないのに知らせた: %q", got)
 	}
 	for _, e := range []error{errors.New("一つめ"), errors.New("二つめ")} {
-		if err := recordExitError(dir, e); err != nil {
+		if err := inst.RecordExitError(e); err != nil {
 			t.Fatal(err)
 		}
 	}
-	got, err := takeExitErrors(dir)
-	if err != nil || !strings.Contains(got, "一つめ") || !strings.Contains(got, "二つめ") {
-		t.Fatalf("%q %v", got, err)
+	inst.AlertExitErrors()
+	got := inst.App.Alerts()
+	if len(got) != 1 || !strings.Contains(got[0], "一つめ") || !strings.Contains(got[0], "二つめ") {
+		t.Fatalf("%q", got)
 	}
-	if got, _ := takeExitErrors(dir); got != "" {
-		t.Fatalf("二度読めた: %q", got)
+	inst.App.DismissAlerts()
+	inst.AlertExitErrors()
+	if got := inst.App.Alerts(); len(got) != 0 {
+		t.Fatalf("二度知らせた: %q", got)
 	}
 }

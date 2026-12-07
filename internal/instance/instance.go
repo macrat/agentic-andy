@@ -97,13 +97,23 @@ const exitErrorFile = "exit-errors.txt"
 // RecordExitError は、終了のときに知らせられなかったエラーを、次に起動したときに AlertExitErrors で知らせるために残す。
 func (i *Instance) RecordExitError(err error) error { return recordExitError(i.Dir, err) }
 
-// AlertExitErrors は、前に終了したときに残したエラーを App.Alert で知らせ、消す。
+// AlertExitErrors は、前に終了したときに残したエラーを App.Alert で知らせてから消す。
+// 起動できたあとに呼ぶ(起動できなければ、残したまま次に起動したときに知らせる)。
 func (i *Instance) AlertExitErrors() {
-	prev, err := takeExitErrors(i.Dir)
-	if err != nil {
+	path := filepath.Join(i.Dir, exitErrorFile)
+	b, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return
+	case err != nil:
 		i.App.Alert("前回の終了のときのエラーを読めません", err)
-	} else if prev != "" {
+		return
+	}
+	if prev := strings.TrimSpace(string(b)); prev != "" {
 		i.App.Alert("前回の終了のときにエラーが起きました", errors.New(prev))
+	}
+	if err := os.Remove(path); err != nil {
+		i.App.Alert("前回の終了のときのエラーを知らせましたが、記録を消せません(次の起動でもう一度知らせます)", err)
 	}
 }
 
@@ -114,17 +124,4 @@ func recordExitError(dataDir string, err error) error {
 	}
 	_, werr := fmt.Fprintf(f, "%s %s\n", time.Now().Format(time.DateTime), err)
 	return errors.Join(werr, f.Close())
-}
-
-// takeExitErrors は、前に終了したときに残したエラーを読んで消す。なければ空。
-func takeExitErrors(dataDir string) (string, error) {
-	path := filepath.Join(dataDir, exitErrorFile)
-	b, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(b)), os.Remove(path)
 }
