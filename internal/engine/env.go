@@ -180,6 +180,13 @@ func (c *Call) Shared(dest, what string) {
 	}
 }
 
+// wasShared は、Shared で外へデータを渡したか。
+func (c *Call) wasShared() bool {
+	c.sharedMu.Lock()
+	defer c.sharedMu.Unlock()
+	return len(c.shared) > 0
+}
+
 // sending は、LLM のツールのシナリオで送る操作を始めるとき(started)と終えたときに呼ぶ。送っている途中か、
 // 送ったものがあれば、このステップを送信の途中として保存し、どちらでもなくなれば外す(再開でやり直せる)。
 // 始めるときに保存できなければ、何も変えずにエラーを返す(送らせない)。終えたときに保存できなければ、

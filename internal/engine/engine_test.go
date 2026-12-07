@@ -822,6 +822,24 @@ func TestLimitCountsSendsThatFailed(t *testing.T) {
 	}
 }
 
+// 問い合わせで外へ渡してから失敗したもの(LLM が答えを返さなかったなど)も、上限の回数に数える。
+func TestLimitCountsQueriesThatFailed(t *testing.T) {
+	calls := 0
+	ask := &engine.Op{OpSpec: &scenario.OpSpec{Name: "test.ask"},
+		Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+			calls++
+			c.Shared("llm:x", "LLM に渡しました")
+			return nil, errors.New("500 Internal Server Error")
+		}}
+	s := parse(t, `{"steps": [{"id": "s", "op": "test.ask", "limit": {"max": 1, "per": "day"}}]}`)
+	m, j := newMachine(t, s, catalog(ask))
+	m.Run(context.Background())
+	m2 := &engine.Machine{Scenario: s, Ops: catalog(ask), State: engine.NewState(s, nil), Journal: j, Env: m.Env}
+	if out := m2.Run(context.Background()); out.Status != engine.Failed || !strings.Contains(out.Error, "上限") || calls != 1 {
+		t.Fatalf("calls=%d %+v", calls, out)
+	}
+}
+
 // subLogBroken は、LLM のツールとして実行するシナリオの記録だけが書けない Journal。
 type subLogBroken struct{ *testutil.Journal }
 

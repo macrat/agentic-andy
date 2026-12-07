@@ -175,7 +175,8 @@ func (c *openAIClient) Models(ctx context.Context) ([]string, error) {
 	// OpenAI 互換のサーバーには、一覧の API がないものがある。URL のまちがいと見分けるため、答えを作る API があるかを確かめる。
 	if c.compatible && notFound(it.Err()) {
 		_, err := c.client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{}) // 空の要求なので、API があれば要求のエラーが返る
-		if notFound(err) {
+		// モデルがないという 404 を返すサーバーもある(Ollama など)。それは API があるということ。
+		if notFound(err) && !aboutModel(err) {
 			return nil, explainOpenAI(it.Err())
 		}
 		if apierr := (*openai.Error)(nil); errors.As(err, &apierr) && (apierr.StatusCode == http.StatusUnauthorized || apierr.StatusCode == http.StatusForbidden) {
@@ -187,6 +188,12 @@ func (c *openAIClient) Models(ctx context.Context) ([]string, error) {
 		return nil, ErrNoModelList
 	}
 	return names, explainOpenAI(it.Err())
+}
+
+// aboutModel は、モデルについてのエラーか(モデルがない、など)。
+func aboutModel(err error) bool {
+	apierr := (*openai.Error)(nil)
+	return errors.As(err, &apierr) && strings.Contains(strings.ToLower(apierr.RawJSON()+apierr.Message), "model")
 }
 
 // notFound は、API がない(404・405)という返事か。

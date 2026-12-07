@@ -186,7 +186,8 @@ const TriggerVar = "trigger"
 // Check はシナリオのエラーを探し、読むもの・送るものを洗い出す。
 func Check(s *Scenario, cat Catalog, opts CheckOptions) *Report {
 	c := &checker{s: s, cat: cat, opts: opts, report: &Report{}, reads: map[string]*Type{}, sends: map[string][]Value{},
-		secrets: map[SecretUse]bool{}, exprs: map[string]*Expr{}, calls: map[string]*assumption{}, limits: map[string]LimitUse{}}
+		secrets: map[SecretUse]bool{}, exprs: map[string]*Expr{}, calls: map[string]*assumption{}, limits: map[string]LimitUse{},
+		yields: map[Problem]bool{}}
 	c.structure()
 	if !c.report.OK() {
 		return c.finish()
@@ -225,6 +226,10 @@ type checker struct {
 	// fixing は、型が固まるまで調べ直している繰り返しと関数の数。
 	deferred []Problem
 	fixing   int
+	// nevers は値を返さなかった式(ステップと式)、yields は値を返したことがある式。関数は呼び出しごとの引数の型で
+	// 調べるので、型で分けた分岐の中の式は、ある呼び出しでは値を返さなくてもよい。どの呼び出しでも返さなければエラーにする。
+	nevers []Problem
+	yields map[Problem]bool
 }
 
 type state struct {
@@ -281,6 +286,10 @@ type frame struct {
 // errorf はエラーを記録する。繰り返しや再帰で同じステップを何度も調べるので、同じエラーは 1 つにまとめる。
 func (c *checker) errorf(step, format string, args ...any) {
 	p := Problem{Step: step, Message: fmt.Sprintf(format, args...)}
+	if c.fixing > 0 {
+		c.deferred = append(c.deferred, p)
+		return
+	}
 	if !slices.Contains(c.report.Errors, p) {
 		c.report.Errors = append(c.report.Errors, p)
 	}
@@ -519,13 +528,11 @@ func (c *checker) eval(step string, e *Expr, st *state) Value {
 		srcs = unionSources(srcs, st.vars[name].Sources)
 	}
 	t := e.Infer(env)
-	if !t.Unknown && t.Kinds == 0 {
-		p := Problem{Step: step, Message: fmt.Sprintf("式 %s は値を返しません(実行するといつも失敗します)", e.Src)}
-		if c.fixing > 0 {
-			c.deferred = append(c.deferred, p)
-		} else {
-			c.errorf(p.Step, "%s", p.Message)
-		}
+	key := Problem{Step: step, Message: e.Src}
+	if t.Unknown || t.Kinds != 0 {
+		c.yields[key] = true
+	} else if !slices.Contains(c.nevers, key) {
+		c.nevers = append(c.nevers, key)
 	}
 	return Value{Type: t, Sources: srcs}
 }
@@ -638,10 +645,11 @@ func (c *checker) loop(s *Step, st *state, fr *frame, enter func(*state) *state)
 func (c *checker) settled() {
 	c.fixing--
 	if c.fixing == 0 {
-		for _, p := range c.deferred {
+		deferred := c.deferred
+		c.deferred = nil
+		for _, p := range deferred {
 			c.errorf(p.Step, "%s", p.Message)
 		}
-		c.deferred = nil
 	}
 }
 
@@ -880,6 +888,11 @@ func ProblemReport(p ...Problem) *Report {
 }
 
 func (c *checker) finish() *Report {
+	for _, p := range c.nevers {
+		if !c.yields[p] {
+			c.errorf(p.Step, "式 %s は値を返しません(実行するといつも失敗します)", p.Message)
+		}
+	}
 	r := c.report
 	for _, k := range sortedKeys(c.reads) {
 		r.Reads = append(r.Reads, Read{Source: k, Type: c.reads[k]})

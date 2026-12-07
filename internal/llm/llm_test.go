@@ -3,6 +3,7 @@ package llm_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -178,8 +179,12 @@ func TestBadMessages(t *testing.T) {
 // エラーの文に API キーが入らないこと。
 func TestErrorHidesKey(t *testing.T) {
 	for _, p := range llm.Providers {
-		rec, url := newRecorder(t, `{}`)
-		rec.reset(401)
+		// 接続先がエラーの文に受け取ったキーを入れて返すこともある(OpenAI 互換の中継サーバーなど)。
+		url := newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			io.WriteString(w, `{"error": {"message": "invalid key very-secret-key", "type": "invalid_request_error", "code": 401, "status": "UNAUTHENTICATED"}}`)
+		}))
 		c, err := llm.New(p, url+"/v1", "very-secret-key", nil)
 		if err != nil {
 			t.Fatal(err)
@@ -257,6 +262,40 @@ func TestNoToolCalls(t *testing.T) {
 			expect(t, b, c.path, c.want)
 			if tools, _ := b["tools"].([]any); len(tools) == 0 {
 				t.Error("ツールの定義を渡しません")
+			}
+		})
+	}
+}
+
+// 一覧の API がない OpenAI 互換のサーバーは、答えを作る API があれば ErrNoModelList(つながっている)とし、
+// どちらもなければ URL のまちがいとしてエラーにする。
+func TestCompatibleWithoutModelList(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		status int
+		body   string
+		noList bool
+	}{
+		{"要求のエラー", http.StatusBadRequest, `{"error": {"message": "messages is required"}}`, true},
+		{"モデルがないという 404", http.StatusNotFound, `{"error": {"message": "model \"\" not found, try pulling it first", "type": "api_error"}}`, true},
+		{"API がない", http.StatusNotFound, `404 page not found`, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			url := newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/models") {
+					http.NotFound(w, r)
+					return
+				}
+				w.WriteHeader(c.status)
+				io.WriteString(w, c.body)
+			}))
+			cl, err := llm.New(llm.ProviderOpenAICompatible, url+"/v1", "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = cl.Models(context.Background())
+			if errors.Is(err, llm.ErrNoModelList) != c.noList || err == nil {
+				t.Fatalf("%v", err)
 			}
 		})
 	}

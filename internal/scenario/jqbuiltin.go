@@ -128,16 +128,10 @@ func (in *inferer) builtin(f *gojq.Func, input *Type) *Type {
 		return fixpoint(input, func(x *Type) *Type { return in.arg(f, 0, x) })
 	case "repeat", "while", "until":
 		return fixpoint(input, func(x *Type) *Type { return in.arg(f, n-1, x) })
-	case "sort", "unique", "sort_by", "unique_by":
+	case "sort", "unique", "sort_by", "unique_by", "reverse": // gojq の reverse は配列だけを受け付ける
 		return narrow(input, KArray)
 	case "group_by":
 		return TArray(narrow(input, KArray))
-	case "reverse":
-		r := without(input, KNull|KBool|KNumber|KObject)
-		if input.Has(KNull) {
-			r = Union(r, TArray(nil))
-		}
-		return r
 	case "min", "max", "min_by", "max_by":
 		return Union(input.elems(), TNull)
 	case "first", "last", "nth":

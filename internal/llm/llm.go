@@ -84,6 +84,45 @@ const maxRetries = 2
 // New はプロバイダーのクライアントを作る。
 // baseURL は openai-compatible では必須、ほかは空なら公式の URL を使う。httpClient が nil なら既定のものを使う。
 func New(provider, baseURL, apiKey string, httpClient *http.Client) (Client, error) {
+	c, err := newClient(provider, baseURL, apiKey, httpClient)
+	if err != nil || apiKey == "" {
+		return c, err
+	}
+	return hideKey{c, apiKey}, nil
+}
+
+// hideKey は、接続先がエラーの文に API キーを入れて返しても、キーを伏せる(エラーは実行の記録や画面に出るため)。
+type hideKey struct {
+	Client
+	key string
+}
+
+func (h hideKey) Chat(ctx context.Context, req Request) (*Response, error) {
+	res, err := h.Client.Chat(ctx, req)
+	return res, h.hide(err)
+}
+
+func (h hideKey) Models(ctx context.Context) ([]string, error) {
+	names, err := h.Client.Models(ctx)
+	return names, h.hide(err)
+}
+
+func (h hideKey) hide(err error) error {
+	if err == nil || !strings.Contains(err.Error(), h.key) {
+		return err
+	}
+	return keyHidden{err, strings.ReplaceAll(err.Error(), h.key, "(API キー)")}
+}
+
+type keyHidden struct {
+	err error
+	msg string
+}
+
+func (e keyHidden) Error() string { return e.msg }
+func (e keyHidden) Unwrap() error { return e.err }
+
+func newClient(provider, baseURL, apiKey string, httpClient *http.Client) (Client, error) {
 	switch provider {
 	case ProviderOpenAI:
 		return newOpenAI(baseURL, apiKey, httpClient, false), nil

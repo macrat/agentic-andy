@@ -805,8 +805,8 @@ func (m *Machine) op(ctx context.Context, fr *Frame, s *scenario.Step) (any, err
 		m.parent.sending(false)
 	}
 	if err != nil {
-		if x.sent.Load() {
-			// 送ってから失敗したものも、上限の回数に数える。
+		if x.sent.Load() || x.wasShared() {
+			// 送ってから(問い合わせで外へ渡してから)失敗したものも、上限の回数に数える。
 			m.log(Event{Step: s.ID, Kind: EventOp, Message: s.Op})
 		} else if op.Sends || x.unsaved {
 			// 何も送らずに失敗したので、再開したらこのステップをやり直す。

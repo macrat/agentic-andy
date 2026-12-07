@@ -242,6 +242,7 @@ func TestStructuralErrors(t *testing.T) {
 		`{"steps": [{"id": "a", "set": {"x": "\"s\""}}, {"id": "b", "op": "file.write", "args": {"content": "c"}, "with": {"path": "$x.name"}}]}`: "値を返しません",
 		`{"steps": [{"id": "a", "set": {"n": "1"}}, {"id": "b", "for": "x", "in": "$n[]", "do": []}]}`:                                            "値を返しません",
 		`{"steps": [{"id": "a", "set": {"x": "empty"}}]}`:                                                                                         "値を返しません",
+		`{"steps": [{"id": "a", "set": {"x": "\"abc\" | reverse"}}]}`:                                                                             "値を返しません",
 		`{"functions": {"f": {"steps": [{"id": "r", "return": "1 | error(\"x\")"}]}}, "steps": [{"id": "a", "call": "f", "as": "y"}]}`:            "値を返しません",
 	}
 	for src, want := range cases {
@@ -249,6 +250,27 @@ func TestStructuralErrors(t *testing.T) {
 		if r.OK() || !strings.Contains(r.Err().Error(), want) {
 			t.Errorf("%s: %q を含むエラーを期待しましたが %v", src, want, r.Err())
 		}
+	}
+}
+
+// 型で分けた分岐の中の式は、呼び出しによっては値を返さなくても、どれかの呼び出しで返せばエラーにしない。
+func TestTypeGuardedBranchInFunction(t *testing.T) {
+	r := check(t, `{"functions": {"label": {"params": ["v"], "steps": [
+			{"id": "o", "if": "($v | type) == \"object\"", "then": [{"id": "r1", "return": "$v.name"}]},
+			{"id": "r2", "return": "$v"}]}},
+		"steps": [{"id": "a", "call": "label", "with": {"v": "\"plain\""}, "as": "x"},
+			{"id": "b", "call": "label", "with": {"v": "{name: \"n\"}"}, "as": "y"}]}`)
+	if !r.OK() {
+		t.Fatal(r.Err())
+	}
+}
+
+// 繰り返しで型が固まるまで調べ直しても、同じ誤りを途中の型ごとに重ねて出さない。
+func TestLoopReportsAnErrorOnce(t *testing.T) {
+	r := check(t, `{"steps": [{"id": "a", "set": {"x": "1"}},
+		{"id": "w", "while": "true", "do": [{"id": "f", "for": "y", "in": "$x", "do": []}, {"id": "s", "set": {"x": "\"s\""}}]}]}`)
+	if len(r.Errors) != 1 || !strings.Contains(r.Errors[0].Message, "number | string") {
+		t.Fatalf("%+v", r.Errors)
 	}
 }
 
