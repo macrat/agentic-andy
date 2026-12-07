@@ -70,7 +70,7 @@ const decided: Record<Approval["status"], string> = {
 function ApprovalCard({ id, text }: { id: string; text: string }) {
   const [live, setLive] = useState(true);
   // 決まった承認はもう変わらないので、読み直さない。
-  const [ap, loadError] = useLive(() => api.approval(id), live ? ["chat", "tasks"] : [], [id]);
+  const [ap, loadError, reload] = useLive(() => api.approval(id), live ? ["chat", "tasks"] : [], [id]);
   // 決まったら、直しかけのシナリオも捨てる(新しいバージョンを古いものから直した内容で上書きしない)。
   useEffect(() => { if (ap && ap.status !== "pending") { setLive(false); setDraft(undefined); } }, [ap?.status]);
   const [error, busy, act] = useAction();
@@ -79,14 +79,17 @@ function ApprovalCard({ id, text }: { id: string; text: string }) {
   const [draftReport, setDraftReport] = useCheck(draft, ap?.version?.triggers);
   if (!ap) return <div class="card">{text}{loadError && <div class="error-text">{loadError}</div>}</div>;
   const pending = ap.status === "pending";
-  const decide = (d: string) => act(() => api.decide(id, d, ap.kind === "oneshot" ? draft : undefined));
+  // できなかったときは承認待ちに戻っていることがあるので、読み直して押し直せるようにする。
+  const decide = (d: string) => act(() => api.decide(id, d, ap.kind === "oneshot" ? draft : undefined))
+    .then((ok) => { if (!ok) { setLive(true); reload(); } });
   const original = ap.oneShot?.scenario ?? ap.version?.scenario;
   const scenario = draft ?? original;
   // 直しているときは、直したシナリオを確かめ終えるまで、データの流れを出さない(元のシナリオのものと取り違えない)。
   const report = draft ? draftReport : ap.oneShot?.report ?? ap.version?.report;
   const draftUnchecked = !!draft && (!draftReport || !!draftReport.errors?.length);
   const marks = errorMarks(draft ? draftReport?.errors : undefined);
-  const editable = pending && (ap.kind === "oneshot" || (ap.kind === "task" && !!ap.task && !!ap.version));
+  // 読めないところのあるバージョン(トリガーを読めないなど)は、直して保存すると読めなかったものを失うので直させない。
+  const editable = pending && (ap.kind === "oneshot" || (ap.kind === "task" && !!ap.task && !!ap.version && !ap.version.problem));
   const saveTask = () => act(async () => {
     const res = await api.saveTask(ap.task!.id, {
       title: ap.task!.title, description: ap.task!.description, scenario: draft!, triggers: ap.version!.triggers, browserVisible: ap.task!.browserVisible,

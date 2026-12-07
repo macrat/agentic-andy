@@ -64,7 +64,10 @@ export function installMock(initial: { setupNeeded?: boolean } = {}) {
     return { ...r, events: [...r.events], taskTitle: "応募の送信", canCancel: open, canResume: open && r.status !== "running", awaitingDecision: open && r.status === "failed" && !r.decision };
   };
   const andy: Record<string, (...a: Any[]) => unknown> = {
-    State: () => ({ setupNeeded: s.settings.coordinator === "", paused: s.paused, thinking: s.thinking }),
+    State: () => {
+      if (s.failState) throw new Error("一時停止しているかを読めません: database is locked");
+      return { setupNeeded: s.settings.coordinator === "", paused: s.paused, thinking: s.thinking };
+    },
     Settings: () => ({ ...s.settings, keys: s.keys, providers: ["openai", "anthropic", "google", "openai-compatible", "typesafe"],
       llmProviders: ["openai", "anthropic", "google", "openai-compatible"] }),
     SaveSettings: (st: Any, keys: Record<string, string>) => {

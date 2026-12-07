@@ -34,14 +34,24 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) (closeShown bool, e
 		return false, err
 	}
 	svc := &Service{a: a}
+	// quitting は「終了」でデータフォルダを閉じ始めたか。閉じたあとは画面を出さず、二度閉じない。
+	var quitting atomic.Bool
+	var quit func()
 	wa := application.New(application.Options{
 		Name:     "Agentic Andy",
 		Logger:   lg,
 		Services: []application.Service{application.NewService(svc)},
 		Assets:   application.AssetOptions{Handler: application.AssetFileServerFS(assets)},
 		Windows:  application.WindowsOptions{WebviewUserDataPath: webviewDataDir(lg)},
-		// 画面のウィンドウを閉じても止めない。止めるのはメニューかトレイの「終了」だけ。
-		ShouldQuit: func() bool { return true },
+		// 画面のウィンドウを閉じても止めない。OS から終了を求められたとき(macOS の Dock の「終了」など)も、
+		// メニューやトレイの「終了」と同じく、データフォルダを閉じてから終わる(閉じたら quit が終了させる)。
+		ShouldQuit: func() bool {
+			if quitting.Load() {
+				return true
+			}
+			go quit()
+			return false
+		},
 	})
 	svc.files = dialogs{wa}
 	win := wa.Window.NewWithOptions(application.WebviewWindowOptions{
@@ -49,8 +59,6 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) (closeShown bool, e
 		BackgroundColour:   application.NewRGB(0x1f, 0x1f, 0x1f),
 		UseApplicationMenu: true,
 	})
-	// quitting は「終了」でデータフォルダを閉じ始めたか。閉じたあとは画面を出さず、二度閉じない。
-	var quitting atomic.Bool
 	show := func() {
 		if quitting.Load() {
 			return
@@ -96,7 +104,7 @@ func Run(a *app.App, closeApp func() error, lg *slog.Logger) (closeShown bool, e
 		}
 	}
 	var shown atomic.Bool
-	quit := func() {
+	quit = func() {
 		closing.Lock()
 		first := quitting.CompareAndSwap(false, true)
 		closing.Unlock()

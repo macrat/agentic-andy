@@ -231,3 +231,16 @@ test("一時停止を切り替えられなければ、ステータスバーに�
   await expect(bar).toContainText("一時停止を切り替えられません: disk full");
   await expect(bar.getByRole("button", { name: "自動実行中" })).toBeVisible();
 });
+
+test("起動したときに状態を読めなければ、エラーを出し、読み直せたら画面に進む", async ({ page }) => {
+  await page.addInitScript(installMock, {});
+  await page.addInitScript(() => {
+    const s = (window as any).__mock; // eslint-disable-line @typescript-eslint/no-explicit-any
+    s.failState = true;
+  });
+  await page.goto("/");
+  await expect(page.getByText(/database is locked/)).toBeVisible();
+  await page.evaluate(() => { (window as any).__mock.failState = false; }); // eslint-disable-line @typescript-eslint/no-explicit-any
+  await page.getByRole("button", { name: "読み直す" }).click();
+  await expect(page.getByPlaceholder(/依頼を書く/)).toBeVisible();
+});
