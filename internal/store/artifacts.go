@@ -17,10 +17,14 @@ import (
 )
 
 // アーティファクトは andy.db の artifacts の表が正。中身は、保存のたびにデータフォルダの contentDir に新しい名前の
-// ファイルとして置き(置いたファイルは書き換えない)、行の file で指す。保存は、ファイルをディスクに届くまで書いてから
+// ファイルとして置き(置いたファイルは書き換えない)、行の file で指す。file が空の行は前のバージョンで保存したもので、
+// 中身は namedDir/<名前> にあり、MoveOldArtifacts で contentDir へ移す。保存は、ファイルをディスクに届くまで書いてから
 // 行を変えるので、途中で失敗しても電源が落ちても、前のものか新しいもののどちらかになる。
 // どの行も指していないファイルは sweepContent で消す。
-const contentDir = "artifact-files"
+const (
+	contentDir = "artifact-files"
+	namedDir   = "artifacts"
+)
 
 // artifactName はアーティファクトの名前を確かめる。name は作業フォルダと同じ規則の相対パス。
 func artifactName(name string) (string, error) {
@@ -33,7 +37,13 @@ func artifactName(name string) (string, error) {
 
 func (d *DB) contentRoot() (*os.Root, error) {
 	p := filepath.Join(d.dir, contentDir)
-	if err := os.MkdirAll(p, 0o700); err != nil {
+	err := os.Mkdir(p, 0o700)
+	if err == nil {
+		err = syncDir(d.dir) // 作ったフォルダも電源断で消えないように
+	} else if errors.Is(err, os.ErrExist) {
+		err = nil
+	}
+	if err != nil {
 		return nil, err
 	}
 	return os.OpenRoot(p)
@@ -86,7 +96,7 @@ func writeContent(root *os.Root, data []byte) (string, error) {
 	}
 	err = errors.Join(err, f.Close())
 	if err == nil {
-		err = syncDir(root)
+		err = syncDir(root.Name())
 	}
 	if err != nil {
 		return "", errors.Join(err, removeIfExists(root, file))
@@ -95,11 +105,11 @@ func writeContent(root *os.Root, data []byte) (string, error) {
 }
 
 // syncDir は、フォルダの中のファイルの作成がディスクに届くまで待つ。
-func syncDir(root *os.Root) error {
+func syncDir(dir string) error {
 	if runtime.GOOS == "windows" { // NTFS はフォルダの変更をジャーナルに残し、フォルダは Sync できない
 		return nil
 	}
-	f, err := root.Open(".")
+	f, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
@@ -134,7 +144,7 @@ func (d *DB) ArtifactRead(name string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		b, err := root.ReadFile(file)
+		b, err := d.readContent(root, name, file)
 		if !errors.Is(err, os.ErrNotExist) {
 			return b, err
 		}
@@ -143,6 +153,18 @@ func (d *DB) ArtifactRead(name string) ([]byte, error) {
 		}
 		missing = file
 	}
+}
+
+func (d *DB) readContent(root *os.Root, name, file string) ([]byte, error) {
+	if file != "" {
+		return root.ReadFile(file)
+	}
+	named, err := os.OpenRoot(filepath.Join(d.dir, namedDir))
+	if err != nil {
+		return nil, err
+	}
+	defer named.Close()
+	return named.ReadFile(name)
 }
 
 // ArtifactList は、名前が prefix で始まるアーティファクトを名前の順に返す。
@@ -204,58 +226,60 @@ func (d *DB) sweepContent(root *os.Root) error {
 		if used[e.Name()] {
 			continue
 		}
-		err := root.RemoveAll(e.Name())
-		if runtime.GOOS == "windows" && errors.Is(err, fs.ErrPermission) {
-			continue // ほかのプログラムが開いている。次に消す
-		}
-		errs = append(errs, err)
+		errs = append(errs, inUseLater(root.RemoveAll(e.Name())))
 	}
 	return errors.Join(errs...)
 }
 
-// moveNamedArtifacts は、前のバージョンが artifacts/<名前> に置いた中身を contentDir へ移し、artifacts を消す。
-// 中身がもうない行は、読めないので消す。
-func (d *DB) moveNamedArtifacts() error {
-	old := filepath.Join(d.dir, "artifacts")
-	names, err := queryStrings(d.db, `SELECT name FROM artifacts WHERE file = ''`)
-	if err != nil {
-		return err
+// inUseLater は、Windows でほかのプログラムが開いているために消せなかったエラーを外す(次の片付けで消す)。
+func inUseLater(err error) error {
+	if runtime.GOOS == "windows" && errors.Is(err, fs.ErrPermission) {
+		return nil
 	}
-	if len(names) > 0 {
-		if err := d.moveNamed(old, names); err != nil {
-			return err
-		}
-	}
-	return os.RemoveAll(old)
+	return err
 }
 
-func (d *DB) moveNamed(old string, names []string) error {
+// MoveOldArtifacts は、前のバージョンが namedDir/<名前> に置いた中身を contentDir へ移し、すべて移したら namedDir を消す。
+// 中身がもうない行は、読めないので消す。移せなかった行はそのまま読め、次に呼んだときにまた移す。
+func (d *DB) MoveOldArtifacts() error {
+	old := filepath.Join(d.dir, namedDir)
+	if _, err := os.Stat(old); errors.Is(err, os.ErrNotExist) {
+		_, err = d.db.Exec(`DELETE FROM artifacts WHERE file = ''`)
+		return err
+	}
 	to, err := d.contentRoot()
 	if err != nil {
 		return err
 	}
 	defer to.Close()
 	from, err := os.OpenRoot(old)
-	if errors.Is(err, os.ErrNotExist) {
-		_, err = d.db.Exec(`DELETE FROM artifacts WHERE file = ''`)
-		return err
-	}
 	if err != nil {
 		return err
 	}
 	defer from.Close()
+	d.artifactMu.Lock() // 移した中身を、行を変える前に片付けられないように
+	defer d.artifactMu.Unlock()
+	names, err := queryStrings(d.db, `SELECT name FROM artifacts WHERE file = ''`)
+	if err != nil {
+		return err
+	}
+	var errs []error
 	for _, name := range names {
 		if err := d.moveOne(from, to, name); err != nil {
-			return fmt.Errorf("アーティファクト %s: %w", name, err)
+			errs = append(errs, fmt.Errorf("アーティファクト %s: %w", name, err))
 		}
 	}
-	return nil
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	return inUseLater(os.RemoveAll(old))
 }
 
+// moveOne は、まだ移していない行の中身を移す。
 func (d *DB) moveOne(from, to *os.Root, name string) error {
 	data, err := from.ReadFile(name)
 	if errors.Is(err, os.ErrNotExist) {
-		_, err = d.db.Exec(`DELETE FROM artifacts WHERE name = ?`, name)
+		_, err = d.db.Exec(`DELETE FROM artifacts WHERE name = ? AND file = ''`, name)
 		return err
 	}
 	if err != nil {
@@ -265,6 +289,6 @@ func (d *DB) moveOne(from, to *os.Root, name string) error {
 	if err != nil {
 		return err
 	}
-	_, err = d.db.Exec(`UPDATE artifacts SET file = ?, size = ? WHERE name = ?`, file, len(data), name)
+	_, err = d.db.Exec(`UPDATE artifacts SET file = ?, size = ? WHERE name = ? AND file = ''`, file, len(data), name)
 	return err
 }

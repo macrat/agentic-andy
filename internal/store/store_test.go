@@ -214,7 +214,8 @@ func TestRefailedRunIsInvestigatedAgain(t *testing.T) {
 	}
 }
 
-// 前のバージョンが artifacts/<名前> に置いた中身は、開くときに新しい置き方へ移る。中身がもうない行は消える。
+// 前のバージョンが artifacts/<名前> に置いた中身は、移す前も読め、MoveOldArtifacts で新しい置き方へ移る。
+// 中身がもうない行は消える。
 func TestArtifactsInNamedFilesAreMoved(t *testing.T) {
 	dir := t.TempDir()
 	d := openAt(t, dir)
@@ -237,6 +238,10 @@ func TestArtifactsInNamedFilesAreMoved(t *testing.T) {
 	must(d.Close())
 
 	d = openAt(t, dir)
+	if b, err := d.ArtifactRead("old/a.txt"); err != nil || string(b) != "old" {
+		t.Fatal(string(b), err)
+	}
+	must(d.MoveOldArtifacts())
 	for _, name := range []string{"old/a.txt", "old/sub/b.txt"} {
 		if b, err := d.ArtifactRead(name); err != nil || string(b) != "old" {
 			t.Fatal(name, string(b), err)
@@ -248,6 +253,7 @@ func TestArtifactsInNamedFilesAreMoved(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "artifacts")); !os.IsNotExist(err) {
 		t.Fatal("前の置き場所が残っています", err)
 	}
+	must(d.MoveOldArtifacts()) // 移し終えたあとに呼んでも何も変わらない
 	must(d.ArtifactSave("old/a.txt", []byte("new")))
 	if b, _ := d.ArtifactRead("old/a.txt"); string(b) != "new" {
 		t.Fatal(string(b))

@@ -290,7 +290,7 @@ func (s services) Connection(name string) (*engine.Connection, error) {
 func (a *App) cleanupLoop(ctx context.Context) {
 	for {
 		if err := a.Cleanup(); err != nil {
-			a.Alert("古い記録を消せません", err)
+			a.Alert("古い記録を片付けられません", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -300,16 +300,20 @@ func (a *App) cleanupLoop(ctx context.Context) {
 	}
 }
 
-// Cleanup は保存期間を過ぎた実行の記録とアーティファクトを消す。
+// Cleanup は前のバージョンのアーティファクトを今の置き方へ移し、保存期間を過ぎた実行の記録とアーティファクトを消す。
 func (a *App) Cleanup() error {
+	var moveErr error
+	if err := a.db.MoveOldArtifacts(); err != nil {
+		moveErr = fmt.Errorf("前のバージョンのアーティファクトを移せません: %w", err)
+	}
 	s, err := a.Settings()
 	if err != nil {
-		return err
+		return errors.Join(moveErr, err)
 	}
 	now := time.Now()
 	if _, err := a.db.DeleteRunsBefore(now.AddDate(0, 0, -s.RunDays)); err != nil {
-		return err
+		return errors.Join(moveErr, err)
 	}
 	_, err = a.db.DeleteArtifactsBefore(now.AddDate(0, 0, -s.ArtifactDays))
-	return err
+	return errors.Join(moveErr, err)
 }
