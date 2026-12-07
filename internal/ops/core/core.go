@@ -2,14 +2,17 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/csv"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -20,7 +23,7 @@ import (
 
 // Ops はこのパッケージの操作。
 func Ops() []*engine.Op {
-	return []*engine.Op{fileRead, fileWrite, fileList, fileDelete, storeGet, storeSet, storeDelete, storeList,
+	return []*engine.Op{fileRead, fileWrite, fileList, fileDelete, csvRead, storeGet, storeSet, storeDelete, storeList,
 		artifactSave, artifactRead, artifactList, sleep, chatSend}
 }
 
@@ -119,6 +122,85 @@ var fileRead = &engine.Op{
 		enc, _ := engine.ArgString(args, "encoding")
 		return decode(data, enc)
 	},
+}
+
+var (
+	csvRows    = TArray(TMap(TString))
+	csvRecords = TArray(TArray(TString))
+)
+
+var csvRead = &engine.Op{
+	OpSpec: &OpSpec{
+		Name:    "csv.read",
+		Summary: "作業フォルダの CSV ファイル(UTF-8)を読む。既定では 1 行目を見出しとして、見出しをキーにしたオブジェクトの配列を返す",
+		Doc: `header を false にすると、1 行目も含めて、行ごとの文字列の配列を返す。引用符で囲んだ値(カンマや改行を含む値)も読める。` +
+			`先頭の BOM は除く。見出しのある CSV で、列の数が見出しと違う行があれば失敗する。CSV を書くときは、jq の @csv で行を作って file.write か artifact.save で書く。`,
+		Args: []ArgSpec{{Name: "path", Type: TString, Required: true, Doc: "作業フォルダの中の相対パス"},
+			{Name: "header", Type: TBool, Literal: true, Doc: "1 行目を見出しにするか(既定 true)"}},
+		Output:    Union(csvRows, csvRecords),
+		OutputDoc: "header が true(既定)なら見出しをキーにしたオブジェクトの配列、false なら文字列の配列の配列",
+		Analyze: func(c *OpCheck) *Type {
+			c.From(c.Pool(PoolFile)...)
+			c.From(c.Arg("path").Sources...)
+			if h, ok := c.Lit("header").(bool); ok && !h {
+				return csvRecords
+			}
+			return csvRows
+		},
+	},
+	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+		p, err := pathArg(args)
+		if err != nil {
+			return nil, err
+		}
+		data, err := ReadWork(c, p)
+		if err != nil {
+			return nil, err
+		}
+		header, ok := args["header"].(bool)
+		return parseCSV(data, header || !ok)
+	},
+}
+
+// parseCSV は CSV を読む。header なら 1 行目を見出しにしたオブジェクトの配列、でなければ文字列の配列の配列。
+func parseCSV(data []byte, header bool) (any, error) {
+	r := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(data, []byte("\uFEFF"))))
+	r.FieldsPerRecord = -1
+	records, err := r.ReadAll()
+	if err != nil {
+		return nil, fmt.Errorf("CSV を読めません: %w", err)
+	}
+	out := []any{}
+	if !header {
+		for _, rec := range records {
+			row := make([]any, len(rec))
+			for i, v := range rec {
+				row[i] = v
+			}
+			out = append(out, row)
+		}
+		return out, nil
+	}
+	if len(records) == 0 {
+		return out, nil
+	}
+	head := records[0]
+	for i, h := range head {
+		if slices.Contains(head[:i], h) {
+			return nil, fmt.Errorf("CSV の見出し %q が重複しています", h)
+		}
+	}
+	for n, rec := range records[1:] {
+		if len(rec) != len(head) {
+			return nil, fmt.Errorf("CSV の %d 行目の列の数(%d)が、見出しの列の数(%d)と違います", n+2, len(rec), len(head))
+		}
+		row := map[string]any{}
+		for i, v := range rec {
+			row[head[i]] = v
+		}
+		out = append(out, row)
+	}
+	return out, nil
 }
 
 func pathArg(args map[string]any) (string, error) {

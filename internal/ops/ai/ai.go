@@ -57,7 +57,7 @@ var chat = &engine.Op{
 		Summary:   "LLM に文章を作らせる・判断させる。schema を渡すとその形の JSON で答える",
 		Output:    TUnknown,
 		OutputDoc: "schema がなければ答えの文字列。schema があれば、その形の値",
-		Doc: "model は \"接続先の名前/モデル名\"(使える組み合わせは list_models で調べる)。images は作業フォルダの PNG/JPEG のパスの配列。" +
+		Doc: "model は \"接続先の名前/モデル名\"(使える組み合わせは、コーディネーターの list_models で調べられる)。images は作業フォルダの PNG/JPEG のパスの配列。" +
 			"tools に送り先の一覧(オリジン、* を使える。\"jev\" や \"mcp:サーバー名\"、\"store\"、\"artifact\" も書ける)を渡すと、" +
 			"LLM はツールで単発のシナリオを書いて実行できる(送り先は tools の中だけ)。tools の中に \"jev\" があれば Jev も呼べる。LLM はツールとして LLM を呼べない。",
 		Args: []ArgSpec{{Name: "model", Type: TString, Required: true, Literal: true},

@@ -176,6 +176,10 @@ func TestOperationExpenseReport(t *testing.T) {
 			{"id": "csv", "op": "file.write", "with": {"path": "\"expense.csv\"", "content": "(\"品目,金額\" + \"\\n\" + ($rows | join(\"\\n\")))"}},
 			{"id": "pdfs", "op": "file.list", "args": {"pattern": "downloads/*.pdf"}, "as": "pdfs"},
 			{"id": "check", "op": "file.read", "args": {"path": "expense.csv"}, "as": "written"},
+			{"id": "lines", "op": "csv.read", "args": {"path": "expense.csv"}, "as": "lines"},
+			{"id": "same", "if": "($lines | length) != ($invs | length) or ($lines | any(.[\"金額\"] == \"0\"))", "then": [
+				{"id": "wrong", "fail": "\"書いた CSV が請求書と合いません\""}
+			]},
 			{"id": "form", "op": "browser.open", "args": {"url": "%[1]s/expense"}},
 			{"id": "attach", "op": "browser.upload", "args": {"selector": "#file", "path": "expense.csv"}},
 			{"id": "submit", "op": "browser.click", "args": {"selector": "#submit"}, "limit": {"max": 1, "per": "day"}},
