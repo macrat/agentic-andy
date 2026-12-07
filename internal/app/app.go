@@ -42,9 +42,10 @@ type App struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	mu     sync.Mutex
-	active map[string]*activeRun
-	alerts []string
+	mu       sync.Mutex
+	active   map[string]*activeRun
+	resuming sync.Mutex
+	alerts   []string
 
 	coord *coordinator
 }

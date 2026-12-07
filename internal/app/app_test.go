@@ -280,11 +280,11 @@ func TestOneShotApproval(t *testing.T) {
 	a, e := openApp(t)
 	e.llm.Push(fakeai.Reply{Text: ""})
 	raw := json.RawMessage(`{"steps": ` + storeSteps + `, "output": "1"}`)
-	msg, err := a.requestOneShot(raw, "試す", true)
+	msg, err := a.requestOneShot(raw, "試す")
 	if err != nil || !strings.Contains(msg, "承認カード") {
 		t.Fatal(msg, err)
 	}
-	if _, err := a.requestOneShot(raw, "試す", false); err == nil {
+	if _, err := a.tryOneShot(t.Context(), raw); err == nil {
 		t.Fatal("調査セッションが承認の要る単発実行をできる")
 	}
 	msgs, _ := a.db.Chat(0, 10)
@@ -293,11 +293,12 @@ func TestOneShotApproval(t *testing.T) {
 	}
 	waitFor(t, "単発実行が終わらない", func() bool { v, _, _ := a.db.StoreGet("k"); return v != nil })
 	// 「常に承認」したオリジンだけなら、次からは承認なしで動く。
-	if msg, err := a.requestOneShot(raw, "試す", true); err != nil || !strings.Contains(msg, "始めました") {
+	if msg, err := a.requestOneShot(raw, "試す"); err != nil || !strings.Contains(msg, "始めました") {
 		t.Fatal(msg, err)
 	}
 	// 外とつながらないものは承認なしで動く。
-	if msg, err := a.requestOneShot(json.RawMessage(`{"steps": [], "output": "1"}`), "試す", false); err != nil || !strings.Contains(msg, "始めました") {
+	// 調査セッションは、承認の要らないものを終わるまで待って結果を受け取る。
+	if msg, err := a.tryOneShot(t.Context(), json.RawMessage(`{"steps": [], "output": "1"}`)); err != nil || !strings.Contains(msg, "出力: 1") {
 		t.Fatal(msg, err)
 	}
 }
@@ -571,7 +572,7 @@ func TestOneShotApprovalWithEditedScenario(t *testing.T) {
 	a, e := openApp(t)
 	e.llm.Push(fakeai.Reply{Text: ""})
 	raw := json.RawMessage(`{"steps": [{"id": "s", "op": "store.set", "args": {"key": "k", "value": "AI"}}]}`)
-	if _, err := a.requestOneShot(raw, "試す", true); err != nil {
+	if _, err := a.requestOneShot(raw, "試す"); err != nil {
 		t.Fatal(err)
 	}
 	msgs, _ := a.db.Chat(0, 10)
@@ -664,7 +665,7 @@ func TestScenarioPostsToChat(t *testing.T) {
 	if ds := testutil.Dests(rep); len(ds) != 0 {
 		t.Fatalf("送り先: %v", ds)
 	}
-	if msg, err := a.requestOneShot(json.RawMessage(`{"steps": `+chat+`}`), "報告", true); err != nil || !strings.HasPrefix(msg, "実行 ") {
+	if msg, err := a.requestOneShot(json.RawMessage(`{"steps": `+chat+`}`), "報告"); err != nil || !strings.HasPrefix(msg, "実行 ") {
 		t.Fatalf("承認なしで始まらない: %q %v", msg, err)
 	}
 	res, err := a.SaveTask(AuthorHuman, "", spec(chat))

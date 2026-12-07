@@ -12,6 +12,7 @@ import (
 	"github.com/macrat/agentic-andy/internal/opdoc"
 	"github.com/macrat/agentic-andy/internal/scenario"
 	"github.com/macrat/agentic-andy/internal/store"
+	"github.com/macrat/agentic-andy/internal/text"
 )
 
 // ツールの引数。コーディネーターのツールと MCP サーバーで共通のものは公開する。
@@ -134,9 +135,13 @@ func (a *App) tools(r role) []*agent.Tool {
 				return agent.JSON(v), err
 			}),
 		scenarioTool(agent.NewTool("run_scenario",
-			"タスクにしないシナリオを 1 回実行する。purpose に目的を書く。外とつながる・データを変える操作があれば承認カードを出し、承認されると実行する。結果は終わったら [お知らせ] で届く。",
+			"タスクにしないシナリオを 1 回実行する。purpose に目的を書く。外とつながる・データを変える操作があれば承認カードを出し、承認されると実行する。"+
+				"結果は終わったら [お知らせ] で届く(調査では、承認の要らないものだけを実行し、終わるまで待って結果を返す)。",
 			func(ctx context.Context, in oneShotArgs) (string, error) {
-				return a.requestOneShot(in.Scenario, in.Purpose, !investigating)
+				if investigating {
+					return a.tryOneShot(ctx, in.Scenario)
+				}
+				return a.requestOneShot(in.Scenario, in.Purpose)
 			})),
 		agent.NewTool("cancel_run", "run_id の実行を中止する。",
 			func(ctx context.Context, in RunIDArgs) (string, error) {
@@ -179,22 +184,11 @@ func (a *App) tools(r role) []*agent.Tool {
 	)
 }
 
-// requestOneShot は単発実行を始めるか、外とつながるものなら承認カードを出す。mayAsk が偽なら承認の要るものを断る。
-func (a *App) requestOneShot(raw json.RawMessage, purpose string, mayAsk bool) (string, error) {
-	_, rep := a.Check(raw, nil)
-	if !rep.OK() {
-		return "", &ProblemsError{rep}
-	}
-	always, err := a.db.AlwaysApproved()
+// requestOneShot は単発実行を始めるか、外とつながるものなら承認カードを出す。結果はコーディネーターに届く。
+func (a *App) requestOneShot(raw json.RawMessage, purpose string) (string, error) {
+	rep, eps, need, err := a.oneShotNeeds(raw)
 	if err != nil {
 		return "", err
-	}
-	var need []string
-	eps := endpoints(rep)
-	for _, e := range eps {
-		if !slices.Contains(always, e) {
-			need = append(need, e)
-		}
 	}
 	if len(need) == 0 {
 		run, err := a.startOneShot(raw, purpose)
@@ -203,11 +197,46 @@ func (a *App) requestOneShot(raw json.RawMessage, purpose string, mayAsk bool) (
 		}
 		return "実行 " + run.ID + " を始めました。結果は終わったら [お知らせ] で届きます。", nil
 	}
-	if !mayAsk {
-		return "", fmt.Errorf("%w(承認が要る相手: %s)", errRefused, strings.Join(need, ", "))
-	}
 	if _, err := a.requestApproval(store.ApprovalOneShot, "", 0, oneShotPayload{Scenario: raw, Report: mustJSON(rep), Purpose: purpose, Endpoints: eps}); err != nil {
 		return "", err
 	}
 	return "承認カードを出しました(承認が要る相手: " + strings.Join(need, ", ") + ")。承認されると実行し、結果は [お知らせ] で届きます。", nil
+}
+
+// tryOneShot は、調査セッションが確かめるための単発実行。承認の要るものは断り、終わるまで待って結果を返す。
+func (a *App) tryOneShot(ctx context.Context, raw json.RawMessage) (string, error) {
+	_, _, need, err := a.oneShotNeeds(raw)
+	if err != nil {
+		return "", err
+	}
+	if len(need) > 0 {
+		return "", fmt.Errorf("%w(承認が要る相手: %s)", errRefused, strings.Join(need, ", "))
+	}
+	run, err := a.RunScenario(ctx, raw)
+	if err != nil {
+		return "", err
+	}
+	if run.Status == store.RunSucceeded {
+		return fmt.Sprintf("実行 %s が終わりました。出力: %s", run.ID, text.Truncate(string(run.Output), 20000)), nil
+	}
+	return fmt.Sprintf("実行 %s はステップ %s で止まりました(%s): %s", run.ID, run.ErrorStep, run.Status, run.Error), nil
+}
+
+// oneShotNeeds は単発実行のシナリオを確かめ、外とつながる相手(eps)と、そのうち承認の要る相手(need)を返す。
+func (a *App) oneShotNeeds(raw json.RawMessage) (rep *scenario.Report, eps, need []string, err error) {
+	_, rep = a.Check(raw, nil)
+	if !rep.OK() {
+		return nil, nil, nil, &ProblemsError{rep}
+	}
+	always, err := a.db.AlwaysApproved()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	eps = endpoints(rep)
+	for _, e := range eps {
+		if !slices.Contains(always, e) {
+			need = append(need, e)
+		}
+	}
+	return rep, eps, need, nil
 }

@@ -80,6 +80,7 @@ func (a *App) reportFailure(run *store.Run) {
 	var res investigationRecord
 	if err := json.Unmarshal(run.Investigation, &res); err != nil {
 		a.Alert(fmt.Sprintf("実行 %s の調べた結果を読めません", run.ID), err)
+		res = investigationRecord{Investigation: Investigation{Cause: run.Error, Confidence: "低"}, Unavailable: "調べた結果を読めません: " + err.Error()}
 	}
 	title := a.taskTitle(run.TaskID)
 	a.coord.enqueue(turn{

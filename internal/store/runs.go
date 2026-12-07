@@ -168,7 +168,7 @@ func (r *Run) Ended() bool {
 	return r.Status == RunSucceeded || r.Status == RunCanceled || (r.Status == RunFailed && r.TaskID == "")
 }
 
-// UpdateRun は実行の結果と状態を保存する。終わったなら終了時刻も入れる。
+// UpdateRun は実行の結果と状態を保存する(State が空なら状態はそのまま)。終わったなら終了時刻も入れる。
 // 動き始めた実行と、前と違うエラーで失敗した実行は、前の失敗の調べた結果を消す(新しい失敗を調べ直す)。
 func (d *DB) UpdateRun(r *Run) error {
 	var ended, wait any
@@ -185,12 +185,17 @@ func (d *DB) UpdateRun(r *Run) error {
 	if r.Status == RunRunning {
 		r.Investigation = nil
 	}
-	// SET の右辺の列は、書き換える前の値。
+	var state any // 一覧で読んだ実行は状態を持たないので、そのときは書き換えない
+	if len(r.State) > 0 {
+		state = string(r.State)
+	}
+	// SET の右辺の列は、書き換える前の値。シナリオと状態は一緒に書く(直したシナリオと、それに合わせた状態)。
 	_, err := d.db.Exec(`UPDATE runs SET
 		investigation = CASE WHEN ?1 = ?2 OR (?1 = ?3 AND (error_step IS NOT ?4 OR error IS NOT ?5)) THEN NULL ELSE investigation END,
-		status = ?1, output = ?6, error_step = ?4, error = ?5, wait_until = ?7, ended_at = ?8, version = ?9, scenario = ?10, decision = ?11
+		status = ?1, output = ?6, error_step = ?4, error = ?5, wait_until = ?7, ended_at = ?8, version = ?9, scenario = ?10, decision = ?11,
+		state = COALESCE(?13, state)
 		WHERE id = ?12`,
-		r.Status, RunRunning, RunFailed, r.ErrorStep, r.Error, out, wait, ended, r.Version, string(r.Scenario), r.Decision, r.ID)
+		r.Status, RunRunning, RunFailed, r.ErrorStep, r.Error, out, wait, ended, r.Version, string(r.Scenario), r.Decision, r.ID, state)
 	return err
 }
 

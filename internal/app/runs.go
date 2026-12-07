@@ -320,11 +320,20 @@ func (a *App) failToContinue(runID, msg string) {
 		a.Alert(fmt.Sprintf("実行 %s を失敗として終えられません(%s)", runID, msg), err)
 		return
 	}
-	a.finish(a.activeFor(runID, true), run, engine.Outcome{Status: engine.Failed, Error: msg})
+	step := run.ErrorStep
+	if step == "" && len(run.State) > 0 { // 待機していた実行は、止まっている位置で失敗にする
+		var st engine.State
+		if err := json.Unmarshal(run.State, &st); err == nil {
+			step = st.Position()
+		}
+	}
+	a.finish(a.activeFor(runID, true), run, engine.Outcome{Status: engine.Failed, Step: step, Error: msg})
 }
 
 // Resume は止まった実行を、止まった位置から続ける。タスクの実行は、いま有効なバージョンのシナリオで続ける。
 func (a *App) Resume(runID string) error {
+	a.resuming.Lock() // 同じ実行を二つ同時に始めない(launch で動いている印が付くまで)
+	defer a.resuming.Unlock()
 	if a.ctx.Err() != nil {
 		return errors.New("終了しています")
 	}
@@ -373,6 +382,9 @@ func (a *App) Resume(runID string) error {
 			return err
 		}
 		if err := state.Rebase(prev, s); err != nil {
+			return err
+		}
+		if run.State, err = json.Marshal(&state); err != nil {
 			return err
 		}
 	}
@@ -448,7 +460,8 @@ func (a *App) DecideFailure(runID, decision string) error {
 		// 失敗のあとにタスクがもう直っていれば(調査セッションや人が直したとき)、そのバージョンですぐ続ける。
 		if t.ActiveVersion != run.Version {
 			if err := a.Resume(runID); err != nil {
-				a.failToContinue(runID, "直したバージョンで続けられません: "+err.Error())
+				// 今のバージョンでは続けられないので、コーディネーターに直してもらう。
+				a.coord.wake(fixRequest(run) + fmt.Sprintf("\nいま有効なバージョン %d では続けられません: %s", t.ActiveVersion, err))
 				return nil
 			}
 			a.coord.note(fmt.Sprintf("利用者が実行 %s の失敗に「修正」を選び、タスク「%s」はすでに直っていたので、バージョン %d で続けました。", runID, t.Title, t.ActiveVersion))
@@ -502,22 +515,19 @@ func (a *App) cancelTaskRuns(taskID string) error {
 // recoverRuns は起動したときに、前回止まった実行を続け、前回利用者に伝える前に終了した失敗を、
 // 調べ終えていなければ調べ直し、調べ終えていれば伝え直す。
 func (a *App) recoverRuns() error {
+	// 失敗していた実行は、再開してすぐ失敗した実行と分けて先に読む(同じ失敗を二度調べない)。
+	open, err := a.db.OpenRuns("")
+	if err != nil {
+		return err
+	}
 	running, err := a.db.RunsByStatus(store.RunRunning)
 	if err != nil {
 		return err
 	}
 	for _, r := range running {
 		if err := a.Resume(r.ID); err != nil {
-			a.log.Error("前回の実行を再開できません", "run", r.ID, "err", err)
-			r.Status, r.Error = store.RunFailed, "前回の実行を再開できません: "+err.Error()
-			if err := a.db.UpdateRun(r); err != nil {
-				a.Alert(fmt.Sprintf("タスク「%s」の実行 %s を再開できず、失敗として保存することもできません", a.taskTitle(r.TaskID), r.ID), err)
-			}
+			a.failToContinue(r.ID, "前回の実行を再開できません: "+err.Error())
 		}
-	}
-	open, err := a.db.OpenRuns("")
-	if err != nil {
-		return err
 	}
 	for _, r := range open {
 		if r.Status != store.RunFailed || r.Decision != "" {
