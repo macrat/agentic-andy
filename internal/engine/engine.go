@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/macrat/agentic-andy/internal/scenario"
+	"github.com/macrat/agentic-andy/internal/text"
 )
 
 // State は再開に必要な実行の状態。JSON で保存する。
@@ -735,5 +736,5 @@ func summarize(v any) any {
 	if len(b) <= max {
 		return v
 	}
-	return string(b[:max]) + "…"
+	return text.Truncate(string(b), max)
 }

@@ -13,11 +13,11 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/macrat/agentic-andy/internal/llm"
+	"github.com/macrat/agentic-andy/internal/text"
 )
 
 // Tool はエージェントが使えるツール。
@@ -195,18 +195,7 @@ func (a *Agent) call(ctx context.Context, history []llm.Message, call llm.ToolCa
 		}
 		out = "エラー: " + err.Error()
 	}
-	return truncate(out, maxToolResult)
-}
-
-// truncate は s を、文字の途中で切らずに n バイトまでにする。
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n] + "\n…(長いので省略しました)"
+	return text.Truncate(out, maxToolResult)
 }
 
 // NewTool は、引数を In の形で受け取るツールを作る。引数の JSON Schema は In から作る

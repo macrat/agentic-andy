@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/macrat/agentic-andy/internal/llm"
 )
@@ -103,15 +102,5 @@ func TestSchemaForLLMIsPlain(t *testing.T) {
 	}
 	if got := string(b); strings.Contains(got, "true") || strings.Contains(got, `"null"`) {
 		t.Fatalf("%s", got)
-	}
-}
-
-func TestTruncateKeepsCharacters(t *testing.T) {
-	got := truncate(strings.Repeat("あ", 10), 4) // 「あ」は 3 バイト
-	if !utf8.ValidString(got) || !strings.HasPrefix(got, "あ\n") {
-		t.Fatalf("%q", got)
-	}
-	if got := truncate("abc", 3); got != "abc" {
-		t.Fatalf("%q", got)
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/macrat/agentic-andy/internal/llm"
 	"github.com/macrat/agentic-andy/internal/ops/ai"
 	"github.com/macrat/agentic-andy/internal/store"
+	"github.com/macrat/agentic-andy/internal/text"
 )
 
 // coordinator は画面のチャットの相手。会話は 1 本だけで、順番に 1 つずつ答える。
@@ -255,19 +256,12 @@ func fixRequest(run *store.Run) string {
 func (a *App) reportOneShot(run *store.Run, out engine.Outcome) {
 	switch out.Status {
 	case engine.Succeeded:
-		a.coord.wake(fmt.Sprintf("単発実行 %s が終わりました。出力: %s", run.ID, truncate(string(run.Output), 20000)))
+		a.coord.wake(fmt.Sprintf("単発実行 %s が終わりました。出力: %s", run.ID, text.Truncate(string(run.Output), 20000)))
 	case engine.Failed:
 		a.coord.wake(fmt.Sprintf("単発実行 %s がステップ %s で失敗しました: %s", run.ID, out.Step, out.Error))
 	case engine.Canceled:
 		a.coord.note(fmt.Sprintf("単発実行 %s は中止されました。", run.ID))
 	}
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…(長いので省略しました)"
 }
 
 // Thinking はコーディネーターが考えている途中か。
