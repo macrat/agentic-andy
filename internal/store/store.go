@@ -68,7 +68,6 @@ func Open(dir string) (*DB, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-
 	path := filepath.Join(dir, "andy.db")
 	// 行を書いたら、電源が落ちても残るまで待つ(macOS ではドライブのキャッシュからも書き出す。送る前の記録や、アーティファクトの前の中身を消すのは、行が残ったあと)。
 	dsn := "file:" + filepath.ToSlash(path) + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)&_pragma=synchronous(FULL)&_pragma=fullfsync(1)&_pragma=checkpoint_fullfsync(1)"

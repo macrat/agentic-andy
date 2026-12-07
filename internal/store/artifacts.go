@@ -35,10 +35,29 @@ func artifactName(name string) (string, error) {
 	return clean, nil
 }
 
-func (d *DB) contentRoot() (*os.Root, error) {
+// openContent は contentDir を開く。まだなければ nil を返す。
+func (d *DB) openContent() (*os.Root, error) {
+	r, err := os.OpenRoot(filepath.Join(d.dir, contentDir))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return r, err
+}
+
+// makeContent は contentDir を開き、なければ作る。artifactMu を持って呼ぶ。
+func (d *DB) makeContent() (*os.Root, error) {
 	p := filepath.Join(d.dir, contentDir)
-	if err := os.MkdirAll(p, 0o700); err != nil {
-		return nil, err
+	err := os.Mkdir(p, 0o700)
+	if err == nil {
+		// 作ったフォルダも電源断で消えないように。できなければ消して、次に作るときにまた Sync する
+		if err = syncDir(func() (*os.File, error) { return os.Open(d.dir) }); err != nil {
+			err = errors.Join(err, os.Remove(p))
+		}
+	} else if errors.Is(err, os.ErrExist) {
+		err = nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("アーティファクトのフォルダを作れません: %w", err)
 	}
 	return os.OpenRoot(p)
 }
@@ -49,14 +68,14 @@ func (d *DB) ArtifactSave(name string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	root, err := d.contentRoot()
+	d.artifactMu.Lock() // 使われていないファイルを消すのと重ねない
+	defer d.artifactMu.Unlock()
+	root, err := d.makeContent()
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	d.artifactMu.Lock() // 使われていないファイルを消すのと重ねない
-	defer d.artifactMu.Unlock()
-	file, err := d.writeContent(root, data)
+	file, err := writeContent(root, data)
 	if err != nil {
 		return err
 	}
@@ -78,7 +97,7 @@ func (d *DB) ArtifactSave(name string, data []byte) error {
 }
 
 // writeContent は中身を新しい名前のファイルに書き、ファイルとその名前がディスクに届くまで待って、名前を返す。
-func (d *DB) writeContent(root *os.Root, data []byte) (string, error) {
+func writeContent(root *os.Root, data []byte) (string, error) {
 	file := strings.ToLower(rand.Text())
 	f, err := root.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -89,9 +108,8 @@ func (d *DB) writeContent(root *os.Root, data []byte) (string, error) {
 		err = f.Sync()
 	}
 	err = errors.Join(err, f.Close())
-	if err == nil { // ファイルの名前と、contentDir そのものも残るように
-		err = errors.Join(syncDir(func() (*os.File, error) { return root.Open(".") }),
-			syncDir(func() (*os.File, error) { return os.Open(d.dir) }))
+	if err == nil { // ファイルの名前も残るように
+		err = syncDir(func() (*os.File, error) { return root.Open(".") })
 	}
 	if err != nil {
 		return "", errors.Join(err, removeIfExists(root, file))
@@ -123,11 +141,13 @@ func (d *DB) ArtifactRead(name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	root, err := d.contentRoot()
+	root, err := d.openContent()
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
+	if root != nil {
+		defer root.Close()
+	}
 	// 読む前に置き換えられたり移されたりして前の中身が消えたら、新しい中身を読み直す。
 	tried, missing := false, ""
 	for range 10 {
@@ -153,6 +173,9 @@ func (d *DB) ArtifactRead(name string) ([]byte, error) {
 
 func (d *DB) readContent(root *os.Root, name, file string) ([]byte, error) {
 	if file != "" {
+		if root == nil {
+			return nil, os.ErrNotExist
+		}
 		return root.ReadFile(file)
 	}
 	named, err := os.OpenRoot(filepath.Join(d.dir, namedDir))
@@ -185,11 +208,6 @@ func (d *DB) ArtifactList(prefix string) ([]engine.ArtifactInfo, error) {
 
 // DeleteArtifactsBefore は t より前に保存したアーティファクトを消し、どの行も指していない中身のファイルを片付ける。
 func (d *DB) DeleteArtifactsBefore(t time.Time) (int, error) {
-	root, err := d.contentRoot()
-	if err != nil {
-		return 0, err
-	}
-	defer root.Close()
 	d.artifactMu.Lock() // 保存と重ねない
 	defer d.artifactMu.Unlock()
 	res, err := d.db.Exec(`DELETE FROM artifacts WHERE saved_at < ?`, t.UnixMilli())
@@ -200,11 +218,16 @@ func (d *DB) DeleteArtifactsBefore(t time.Time) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return int(n), d.sweepContent(root)
+	return int(n), d.sweepContent()
 }
 
 // sweepContent は、どの行も指していない中身のファイルを消す。
-func (d *DB) sweepContent(root *os.Root) error {
+func (d *DB) sweepContent() error {
+	root, err := d.openContent()
+	if root == nil {
+		return err
+	}
+	defer root.Close()
 	used := map[string]bool{}
 	files, err := queryStrings(d.db, `SELECT file FROM artifacts`)
 	if err != nil {
@@ -243,7 +266,9 @@ func (d *DB) MoveOldArtifacts() error {
 		_, err = d.db.Exec(`DELETE FROM artifacts WHERE file = ''`)
 		return err
 	}
-	to, err := d.contentRoot()
+	d.artifactMu.Lock()
+	to, err := d.makeContent()
+	d.artifactMu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -281,7 +306,7 @@ func (d *DB) moveOne(from, to *os.Root, name string) error {
 	if err != nil {
 		return err
 	}
-	file, err := d.writeContent(to, data)
+	file, err := writeContent(to, data)
 	if err != nil {
 		return err
 	}
