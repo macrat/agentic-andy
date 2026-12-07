@@ -14,6 +14,7 @@ import (
 )
 
 // serve はタスクをスケジュールに沿って実行し、標準入出力で MCP サーバーとして CLI と同じ機能を出す。
+// MCP の接続が閉じても(標準入力がない常駐のサービスでも)、止められるまでタスクを実行し続ける。
 // MCP の操作は利用者が CLI で行うのと同じ扱いで、承認を求めない。秘密情報の値は出さない。
 func serve(ctx context.Context, a *app.App, io IO) error {
 	if err := a.Start(); err != nil {
@@ -21,10 +22,11 @@ func serve(ctx context.Context, a *app.App, io IO) error {
 	}
 	s := NewMCPServer(a)
 	err := s.Run(ctx, &mcp.IOTransport{Reader: goio.NopCloser(io.In), Writer: nopWriteCloser{io.Out}})
-	if errors.Is(err, context.Canceled) {
-		return nil
+	if err != nil && !errors.Is(err, goio.EOF) && !errors.Is(err, context.Canceled) {
+		return err
 	}
-	return err
+	<-ctx.Done()
+	return nil
 }
 
 // nopWriteCloser は、MCP の接続が閉じても標準出力を閉じない。
@@ -34,7 +36,11 @@ func (nopWriteCloser) Close() error { return nil }
 
 type scenarioArg struct {
 	Scenario json.RawMessage `json:"scenario" jsonschema:"シナリオ"`
-	Triggers []app.Trigger   `json:"triggers,omitempty"`
+}
+
+type checkArg struct {
+	scenarioArg
+	Triggers []app.Trigger `json:"triggers,omitempty"`
 }
 
 type secretArg struct {
@@ -77,7 +83,7 @@ func tool[In any](s *mcp.Server, name, desc string, fn func(context.Context, In)
 // NewMCPServer は CLI と同じ機能を持つ MCP サーバー。
 func NewMCPServer(a *app.App) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "agentic-andy", Version: "1"}, nil)
-	tool(s, "check_scenario", "シナリオ(と起動のきっかけ)を静的チェックし、エラー・読むもの・送るものを返す", func(ctx context.Context, in scenarioArg) (any, error) {
+	tool(s, "check_scenario", "シナリオ(と起動のきっかけ)を静的チェックし、エラー・読むもの・送るものを返す", func(ctx context.Context, in checkArg) (any, error) {
 		_, rep := a.Check(in.Scenario, in.Triggers)
 		return rep, nil
 	})

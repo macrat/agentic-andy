@@ -26,13 +26,13 @@ import (
 //go:embed icon.png
 var icon []byte
 
-// Run は画面を出し、終わるまで戻らない。終わる前に exit.Close でデータフォルダを閉じる。
+// Run は画面を出し、終わるまで戻らない。relaunch は、OS の通知を押してアプリを起動し直すときに付ける引数。終わる前に exit.Close でデータフォルダを閉じる。
 // 「終了」では閉じてからウィンドウを閉じ、閉じられなければダイアログで知らせる。OS から終了を求められたとき
 // (ログアウト、macOS の Dock の「終了」、終了のシグナル)は、応える前に quitTimeout まで閉じ終えるのを待ち、
 // 閉じられなかったことは exit.Record で次の起動に知らせる(macOS では Run から戻らずに終わるため)。
 // closed は閉じ終えたか(閉じ終わらなければ、ロックを外さずにプロセスを終えてよい。仮の記録が次の起動で知らせる)。
 // closeFailed は、閉じ終えて、閉じられなかったか(そのエラーは、見せたか残したか、残せなかったことを記録に書いてある)。
-func Run(a *app.App, exit Exit, lg *slog.Logger) (closed, closeFailed bool, err error) {
+func Run(a *app.App, relaunch []string, exit Exit, lg *slog.Logger) (closed, closeFailed bool, err error) {
 	c := newCloser(exit, lg)
 	assets, err := fs.Sub(frontend.Dist, "dist")
 	if err != nil {
@@ -85,7 +85,7 @@ func Run(a *app.App, exit Exit, lg *slog.Logger) (closed, closeFailed bool, err 
 		}
 	})
 
-	alerts := &alerter{ns: notifications.New(), show: show, lg: lg}
+	alerts := &alerter{ns: notifications.New(), show: show, relaunch: relaunch, lg: lg}
 	wa.RegisterService(application.NewService(alerts))
 	wa.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		go alerts.ready(a.Alerts)

@@ -14,9 +14,10 @@ import (
 // 通知を使えない(macOS で .app に入っていない、Linux で通知のデーモンがないなど)か、出せなかったときは、
 // ウィンドウを前に出して、画面の上端の知らせを見せる。
 type alerter struct {
-	ns   *notifications.NotificationService
-	show func()
-	lg   *slog.Logger
+	ns       *notifications.NotificationService
+	show     func()
+	relaunch []string // OS の通知を押してアプリを起動し直すときに付ける引数
+	lg       *slog.Logger
 
 	mu       sync.Mutex
 	started  bool            // アプリが起動したか(起動する前の知らせは、起動したときに ready でまとめて出す)
@@ -31,6 +32,8 @@ func (n *alerter) ServiceStartup(ctx context.Context, opts application.ServiceOp
 	err := n.ns.ServiceStartup(ctx, opts)
 	if err != nil {
 		n.lg.Warn("OS の通知を使えません", "err", err)
+	} else if err := relaunchWith(application.Get().Config().Name, n.relaunch); err != nil {
+		n.lg.Warn("OS の通知を押したときに開くデータフォルダを設定できません", "err", err)
 	}
 	// 通知を押したら、知らせの全文を見られるようウィンドウを出す。
 	n.ns.OnNotificationResponse(func(r notifications.NotificationResult) {

@@ -133,7 +133,11 @@ func (i *Instance) RecordPendingExitError(err error) (clear func() error, rerr e
 		}
 		return nil
 	}
-	return clear, appendLine(path, err)
+	if err := appendLine(path, err); err != nil {
+		// 書きかけのものを残すと、閉じ終えても次の起動で閉じ終わらなかったと知らせてしまう。
+		return nil, errors.Join(err, clear())
+	}
+	return clear, nil
 }
 
 // AlertExitErrors は、前に終了したときに残したエラーを App.Alert で知らせ、利用者が知らせを閉じたら消す

@@ -331,6 +331,9 @@ func (c *cmdCtx) secret(args []string) error {
 		printJSON(c.io.Out, s)
 		return nil
 	}
+	if sub != "add" && sub != "update" && sub != "delete" {
+		return usageError("secret " + sub + " はありません")
+	}
 	if err := need(args, 2, "secret "+sub+" にはオリジンと名前を渡してください"); err != nil {
 		return err
 	}
@@ -352,10 +355,9 @@ func (c *cmdCtx) secret(args []string) error {
 			return err
 		}
 		return c.a.SetSecret(origin, name, v)
-	case "delete":
+	default: // delete
 		return c.a.DeleteSecret(origin, name)
 	}
-	return usageError("secret " + sub + " はありません")
 }
 
 // readSecret は秘密情報の値を読む。値はコマンドの引数に載せない(ほかのプロセスから見えるため)。

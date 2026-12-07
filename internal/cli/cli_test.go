@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -119,6 +120,35 @@ func TestSecretCommands(t *testing.T) {
 	}
 	if r := andy(t, dir, "", "secret", "delete", "https://example.com", "password"); r.code != 0 {
 		t.Fatal(r)
+	}
+	if r := andy(t, dir, "", "secret", "updte"); r.code == 0 || !strings.Contains(r.err, "secret updte はありません") {
+		t.Fatal(r)
+	}
+}
+
+// serve は、標準入力がなくても(MCP の接続が閉じても)、止められるまで動き続ける。
+func TestServeKeepsRunningWithoutStdin(t *testing.T) {
+	keyringMock(t)
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan int)
+	go func() {
+		var out, errb bytes.Buffer
+		done <- Run(ctx, []string{"-data", dir, "serve"}, IO{In: strings.NewReader(""), Out: &out, Err: &errb})
+	}()
+	select {
+	case code := <-done:
+		t.Fatalf("標準入力が閉じたら終わりました: %d", code)
+	case <-time.After(300 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("終了コード %d", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("止めても終わりません")
 	}
 }
 

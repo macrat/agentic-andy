@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -25,6 +26,8 @@ func main() {
 	if isCLI(os.Args[1:]) {
 		attachConsole()
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		// 止めている途中で止まらなくても、2 度目のシグナルではすぐ終われるよう、1 度目のあとは受けない。
+		context.AfterFunc(ctx, stop)
 		code := cli.Run(ctx, os.Args[1:], cli.StdIO())
 		stop()
 		os.Exit(code)
@@ -68,7 +71,12 @@ func main() {
 		}
 	}
 	// 画面が、終わる前にデータフォルダを閉じ、閉じた結果を知らせる。
-	closed, closeFailed, err := gui.Run(inst.App, gui.Exit{Close: inst.App.Close, Record: record, Pending: pending}, lg)
+	// OS の通知を押して起動し直すときも、同じデータフォルダを開く。
+	relaunch := []string{"-data", inst.Dir}
+	if abs, err := filepath.Abs(inst.Dir); err == nil {
+		relaunch[1] = abs
+	}
+	closed, closeFailed, err := gui.Run(inst.App, relaunch, gui.Exit{Close: inst.App.Close, Record: record, Pending: pending}, lg)
 	deliver := func(err error) {
 		if !gui.ShowError(err.Error()) {
 			record(err) // ダイアログを出せないので、次に起動したときに知らせる

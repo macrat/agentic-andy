@@ -102,7 +102,7 @@ func run(dataDir string, setup bool) error {
 	}
 	var mu sync.Mutex
 	var recorded []error
-	closed, closeFailed, err := gui.Run(a, gui.Exit{
+	closed, closeFailed, err := gui.Run(a, nil, gui.Exit{
 		Close: a.Close,
 		Record: func(err error) error {
 			mu.Lock()
