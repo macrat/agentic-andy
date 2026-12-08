@@ -372,7 +372,7 @@ type TaskView struct {
 type VersionView struct {
 	*store.Version
 	Triggers []Trigger `json:"triggers"`
-	// Problem は、保存したトリガーを読めなかったときのエラー。読めないバージョンも見せて、直したり消したりできるようにする。
+	// Problem は、保存したトリガーを読めなかったときのエラー。読めないバージョンも見せて、何が読めないかを示し、チャットで直させたり消したりできるようにする。
 	Problem string `json:"problem,omitempty"`
 }
 
@@ -476,7 +476,7 @@ func (a *App) TaskRows() ([]*TaskRow, error) {
 	for i, s := range ss {
 		row := &TaskRow{Task: s.Task, Pending: s.Pending, LastStatus: s.LastStatus, Triggers: []Trigger{}}
 		if triggers, err := parseTriggers(s.Triggers); err != nil {
-			row.Problem = err.Error() // ほかのタスクは見せ、このタスクも開いて直せるようにする
+			row.Problem = err.Error() // ほかのタスクは見せ、このタスクも開いて、何が読めないかを見たり消したりできるようにする
 		} else {
 			row.Triggers = triggers
 		}

@@ -22,7 +22,7 @@ export function App() {
   const chatVisible = area === "chat" || sideChat;
   useEffect(() => { if (chatVisible && chats?.length) setSeen(chats[chats.length - 1].id); }, [chatVisible, chats]);
   useEffect(() => { if (state?.setupNeeded) setInSetup(true); }, [state?.setupNeeded]);
-  // チャットに出せなかった知らせ。上端に重ねる。状態を読めないページでは、エラーと読み直すボタンを隠さないよう中身の前に置く。
+  // チャットに出せなかった知らせ。上端に、ページを押し下げて出す。状態を読めないページでは、エラーと読み直すボタンを隠さないよう中身の前に置く。
   const banner = (inline: boolean) => !!alerts?.length && (
     <div class={`alerts notice error${inline ? " inline" : ""}`} role="alert">
       <i class="codicon codicon-error" />

@@ -72,11 +72,19 @@ export function StatusIcon({ status, title }: { status: RunStatus; title?: strin
 }
 
 export function Investigation({ inv }: { inv: Inv }) {
+  // 調べられなかったときは、原因を推定していないので、実行のエラーをそのまま示す。
+  if (inv.unavailable) {
+    return (
+      <div class="investigation">
+        <div><b>エラー</b>: {inv.cause}</div>
+        <div><b>原因を調べられませんでした</b>: {inv.unavailable}</div>
+      </div>
+    );
+  }
   return (
     <div class="investigation">
       <div><b>推定した原因</b>(確度 {inv.confidence}): {inv.cause}</div>
       {inv.fix && <div><b>直し方の案</b>: {inv.fix}</div>}
-      {inv.unavailable && <div><b>調べられませんでした</b>: {inv.unavailable}</div>}
     </div>
   );
 }

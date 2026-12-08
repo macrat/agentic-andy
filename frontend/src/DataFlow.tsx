@@ -13,8 +13,22 @@ const lists = (r: Report): Report => ({
 
 export function DataFlow(props: { report: Report; previous?: Report; triggers?: Trigger[] }) {
   const report = lists(props.report), previous = props.previous && lists(props.previous), triggers = props.triggers;
-  // エラーのあるシナリオは途中までしか確かめていないので、読むもの・送るものを「なし」と取り違えないよう示さない。
-  if (report.errors?.length) return <div class="dataflow muted">シナリオのエラーを直すと、読むもの・送るものを示します。</div>;
+  const triggerList = triggers && triggers.length > 0 && (
+    <section>
+      <h4><i class="codicon codicon-clock" /> 起動のきっかけ</h4>
+      {triggers.map((t, i) => <div class="df-row" key={i}>{triggerText(t)}</div>)}
+    </section>
+  );
+  // エラーのあるシナリオは途中までしか確かめていないので、読むもの・送るものを「なし」と取り違えないよう示さない
+  // (起動のきっかけはシナリオによらないので示す)。
+  if (report.errors?.length) {
+    return (
+      <div class="dataflow">
+        <section class="muted">シナリオのエラーを直すと、読むもの・送るものを示します。</section>
+        {triggerList}
+      </div>
+    );
+  }
   const prevReads = new Set(previous?.reads.map(readKey));
   const prevSends = new Set(previous?.sends.flatMap((s) => s.data.map((d) => sendKey(s.dest, d.type, d.sources))));
   const prevSecrets = new Set(previous?.secrets.map(secretKey));
@@ -60,12 +74,7 @@ export function DataFlow(props: { report: Report; previous?: Report; triggers?: 
           {report.limits.map((l, i) => <div class="df-row" key={i}>ステップ {l.step}({l.op}): {perLabel[l.per] ?? l.per}に {l.max} 件まで</div>)}
         </section>
       )}
-      {triggers && triggers.length > 0 && (
-        <section>
-          <h4><i class="codicon codicon-clock" /> 起動のきっかけ</h4>
-          {triggers.map((t, i) => <div class="df-row" key={i}>{triggerText(t)}</div>)}
-        </section>
-      )}
+      {triggerList}
     </div>
   );
 }

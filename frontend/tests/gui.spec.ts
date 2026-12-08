@@ -37,6 +37,21 @@ test("チャットで依頼を送ると答えが出る", async ({ page }) => {
   await expect(page.locator(".msg.coordinator strong", { hasText: "変更" })).toBeVisible();
 });
 
+test("チャットで送っている間に書き足したものは、送り終えても残る", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    const m = (window as any).__mock; // eslint-disable-line @typescript-eslint/no-explicit-any
+    m.sendGate = new Promise((resolve) => { m.openGate = resolve; });
+  });
+  const box = page.getByPlaceholder(/依頼を書く/);
+  await box.fill("1 つ目");
+  await box.press("Enter");
+  await box.fill("1 つ目\n2 つ目");
+  await page.evaluate(() => { (window as any).__mock.openGate(); }); // eslint-disable-line @typescript-eslint/no-explicit-any
+  await expect(page.getByText("了解しました。")).toBeVisible();
+  await expect(box).toHaveValue("2 つ目");
+});
+
 test("承認カードは読むもの・送るもの・変わったところを示し、承認できる", async ({ page }) => {
   await open(page);
   const card = page.locator(".card.approval").first();
@@ -261,6 +276,9 @@ test("チャットに出せなかった知らせは、どの画面でも上端�
   });
   const banner = page.getByRole("alert");
   await expect(banner).toContainText("結果を保存できません: disk full");
+  // ページの見出しや操作を覆わない。
+  const b = (await banner.boundingBox())!, h = (await page.locator(".page-head, .page h2").first().boundingBox())!;
+  expect(b.y + b.height).toBeLessThanOrEqual(h.y);
   await banner.getByTitle("閉じる").click();
   await expect(page.getByRole("alert")).toHaveCount(0);
 

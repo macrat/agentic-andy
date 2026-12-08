@@ -42,12 +42,12 @@ export function Chat({ msgs, thinking, compact }: { msgs?: ChatMessage[]; thinki
 }
 
 function Message({ m }: { m: ChatMessage }) {
-  const [error, , act] = useAction();
+  const [error, busy, act] = useAction();
   return (
     <div class={`msg ${m.role}`}>
       {m.cardKind ? <Card m={m} /> : <div class="msg-text" dangerouslySetInnerHTML={markdown(m.text)} />}
       {m.attachments?.map((a) => (
-        <button key={a} class="attachment" title="保存" onClick={() => act(() => api.saveArtifact(a))}>
+        <button key={a} class="attachment" title="保存" disabled={busy} onClick={() => act(() => api.saveArtifact(a))}>
           <i class="codicon codicon-file" /> {a.split("/").pop()}
         </button>
       ))}
@@ -241,11 +241,13 @@ function Composer() {
   const fileInput = useRef<HTMLInputElement>(null);
   const send = () => {
     if (!text.trim() && files.length === 0) return;
+    const sent = text, sentFiles = files;
     act(async () => {
-      const atts: Attachment[] = await Promise.all(files.map(async (f) => ({ name: f.name, data: await base64(f) })));
-      await api.sendChat(text, atts);
-      setText("");
-      setFiles([]);
+      const atts: Attachment[] = await Promise.all(sentFiles.map(async (f) => ({ name: f.name, data: await base64(f) })));
+      await api.sendChat(sent, atts);
+      // 送っている間に書き足したものは残す。
+      setText((cur) => (cur.startsWith(sent) ? cur.slice(sent.length).replace(/^\n+/, "") : cur));
+      setFiles((cur) => cur.filter((f) => !sentFiles.includes(f)));
     });
   };
   return (

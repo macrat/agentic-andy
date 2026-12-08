@@ -109,10 +109,18 @@ type BlockProps = { steps?: Step[]; path: Path; scenario: Scenario; marks?: Mark
 
 function Block({ steps = [], path, scenario, marks, edit }: BlockProps) {
   const append = () => edit!(path, [...steps, { id: newId(scenario), set: {} }]);
+  // ステップは id で見分ける(消したり並べ替えたりしても、ほかのステップの開いた編集や畳んだ状態を保つ)。
+  // id が重なったもの(エラー)だけは位置で見分ける。
+  const seen = new Set<string>();
+  const keyOf = (st: Step, i: number) => {
+    const k = seen.has(st.id) ? `${st.id}\u0000${i}` : st.id;
+    seen.add(st.id);
+    return k;
+  };
   return (
     <div class="flow-block">
       {steps.map((st, i) => (
-        <Node key={`${st.id}\u0000${i}`} step={st} index={i} steps={steps} path={path} scenario={scenario} marks={marks} edit={edit} />
+        <Node key={keyOf(st, i)} step={st} index={i} steps={steps} path={path} scenario={scenario} marks={marks} edit={edit} />
       ))}
       {edit && (
         <button class="flow-add" title="ステップを足す" onClick={append}>

@@ -68,7 +68,7 @@ export function TaskDetail({ id }: { id: string }) {
   if (!isNew && !task) return <div class="page">{loadError && <div class="error-text">{loadError}</div>}</div>;
   // 直して保存すると、読めなかったものを失ったり、承認を待つ変更を承認なしで動かしたりするときは直させない。
   const locked = task?.active?.problem
-    ? "動いているバージョンに読めないところがあるので、ここでは直せません(保存すると読めなかったものを失います)。"
+    ? "動いているバージョンに読めないところがあるので、ここでは直せません(保存すると読めなかったものを失います)。直すときはチャットで頼むか、タスクを削除して作り直してください。"
     : task && !task.active && task.pending
       ? "承認を待つバージョンしかないので、ここでは直せません。直すときはチャットの承認カードで直します。"
       : undefined;
@@ -92,12 +92,12 @@ export function TaskDetail({ id }: { id: string }) {
         {!isNew && task && (
           <div class="page-tools">
             <label class="switch" title="有効・無効">
-              <input type="checkbox" checked={task.enabled} onChange={(e) => act(() => api.setEnabled(id, (e.target as HTMLInputElement).checked))} />
+              <input type="checkbox" checked={task.enabled} disabled={busy} onChange={(e) => act(() => api.setEnabled(id, (e.target as HTMLInputElement).checked))} />
               {task.enabled ? "有効" : "無効"}
             </label>
             <button disabled={busy || !task.activeVersion} onClick={() => act(() => api.runTask(id))}><i class="codicon codicon-play" /> 今すぐ実行</button>
-            <button title="エクスポート" disabled={!task.activeVersion} onClick={() => act(() => api.exportTask(id))}><i class="codicon codicon-cloud-upload" /></button>
-            <DeleteButton onDelete={() => act(() => api.deleteTask(id).then(() => navigate("/tasks")))} />
+            <button title="エクスポート" disabled={busy || !task.activeVersion} onClick={() => act(() => api.exportTask(id))}><i class="codicon codicon-cloud-upload" /></button>
+            <DeleteButton busy={busy} onDelete={() => act(() => api.deleteTask(id).then(() => navigate("/tasks")))} />
           </div>
         )}
       </div>
@@ -169,13 +169,13 @@ function fromTask(t: TaskView): TaskSpec {
   return { title: t.title, description: t.description, scenario: v?.scenario ?? emptyScenario, triggers: v?.triggers ?? [], browserVisible: t.browserVisible };
 }
 
-function DeleteButton({ onDelete }: { onDelete: () => void }) {
+function DeleteButton({ onDelete, busy }: { onDelete: () => void; busy: boolean }) {
   const [confirm, setConfirm] = useState(false);
   if (confirm) {
     return (
       <span class="confirm">
         削除しますか?
-        <button class="danger" onClick={onDelete}>削除</button>
+        <button class="danger" disabled={busy} onClick={onDelete}>削除</button>
         <button onClick={() => setConfirm(false)}>キャンセル</button>
       </span>
     );

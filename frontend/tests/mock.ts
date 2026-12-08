@@ -124,7 +124,8 @@ export function installMock(initial: { setupNeeded?: boolean } = {}) {
     CancelRun: (id: string) => { s.calls.push(["CancelRun", id]); },
     ResumeRun: (id: string) => { s.calls.push(["ResumeRun", id]); },
     Chat: () => s.chat,
-    SendChat: (text: string, files: Any[]) => {
+    SendChat: (text: string, files: Any[]): unknown => {
+      if (s.sendGate) return s.sendGate.then(() => { s.sendGate = undefined; return andy.SendChat(text, files); });
       s.calls.push(["SendChat", text, files.map((f) => f.name)]);
       post({ role: "user", text, attachments: files.map((f) => `chat/x/${f.name}`) });
       s.thinking = true; emit("thinking");
