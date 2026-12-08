@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // Image は会話に添える画像。MIME は image/png か image/jpeg。
@@ -68,46 +69,19 @@ type Client interface {
 // ErrNoModelList は、接続先にモデルの一覧の API がないこと。つながってはいる。
 var ErrNoModelList = errors.New("接続先はモデルの一覧を返しません")
 
-// modelNotFound は、エラーの返事の本文が、モデルがないという内容か。本文が JSON なら、エラーの文を入れる項目
-// (error.message・error・detail・message)とエラーの種類(error.code・error.type・code)だけを見る(ほかの項目には
-// 要求の URL などが入る)。文の中の URL やパス(/ を含む語)も見ない。
+// modelNotFound は、エラーの返事の本文が、モデルがないという内容か。本文の中の URL やパス(/ で始まる語と :// を
+// 含む語)は見ない(要求の URL が入っていることがある)。
 func modelNotFound(body string) bool {
-	var v struct {
-		Error   json.RawMessage `json:"error"`
-		Detail  json.RawMessage `json:"detail"`
-		Message json.RawMessage `json:"message"`
-		Code    json.RawMessage `json:"code"`
+	words := strings.FieldsFunc(strings.ToLower(body), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_-./:", r)
+	})
+	words = slices.DeleteFunc(words, func(w string) bool { return strings.HasPrefix(w, "/") || strings.Contains(w, "://") })
+	t := strings.Join(words, " ")
+	if !strings.Contains(t, "model") {
+		return false
 	}
-	texts := []string{body}
-	if json.Unmarshal([]byte(body), &v) == nil {
-		var inner struct {
-			Message json.RawMessage `json:"message"`
-			Code    json.RawMessage `json:"code"`
-			Type    json.RawMessage `json:"type"`
-		}
-		_ = json.Unmarshal(v.Error, &inner) // error が文字列ならオブジェクトでない
-		texts = nil
-		for _, raw := range []json.RawMessage{v.Error, v.Detail, v.Message, v.Code, inner.Message, inner.Code, inner.Type} {
-			var t string
-			if json.Unmarshal(raw, &t) == nil {
-				texts = append(texts, t)
-			}
-		}
-	}
-	for _, t := range texts {
-		words := strings.Fields(strings.ToLower(t))
-		words = slices.DeleteFunc(words, func(w string) bool { return strings.Contains(w, "/") })
-		t = strings.Join(words, " ")
-		if !strings.Contains(t, "model") {
-			continue
-		}
-		for _, w := range []string{"not found", "not_found", "not exist", "unknown", "no such", "required", "missing"} {
-			if strings.Contains(t, w) {
-				return true
-			}
-		}
-	}
-	return false
+	return slices.ContainsFunc([]string{"not found", "not_found", "not exist", "unknown", "no such", "required", "missing"},
+		func(w string) bool { return strings.Contains(t, w) })
 }
 
 // withoutModelList は、モデルの一覧を読めなかったとき(一覧の API がない 404・405 か、鍵に一覧を読む権限がない 403)に、

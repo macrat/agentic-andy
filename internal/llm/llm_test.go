@@ -289,6 +289,8 @@ func TestCompatibleWithoutModelList(t *testing.T) {
 		{"モデルを知らないという 404", http.StatusNotFound, `{"error": "unknown model ''"}`, true},
 		{"URL を知らないという 404", http.StatusNotFound, `{"error": {"message": "Unknown request URL: POST /models-gw/v1/chat/completions", "code": "unknown_url"}}`, false},
 		{"文字のモデルがないという 404", http.StatusNotFound, `model not found`, true},
+		{"ほかの項目のモデルがないという 404", http.StatusNotFound, `{"errors": [{"msg": "model not found"}]}`, true},
+		{"Google の形のモデルがないという 404", http.StatusNotFound, `{"error": {"code": 404, "message": "models/ is not found for API version v1beta", "status": "NOT_FOUND"}}`, true},
 		{"URL を含む 404", http.StatusNotFound, `{"status": 404, "error": "Not Found", "path": "/models-gw/v1/chat/completions"}`, false},
 		{"相手が動いていない", http.StatusBadGateway, `bad gateway`, false},
 		{"混んでいる", http.StatusTooManyRequests, `{"error": {"message": "rate limited"}}`, false},
@@ -377,7 +379,7 @@ func TestToolCallsWithoutID(t *testing.T) {
 // OpenAI の形でないエラーの返事でも、エラーの文を見せる。
 func TestCompatibleErrorText(t *testing.T) {
 	for _, body := range []string{`{"error": "context is too long"}`, `{"detail": "context is too long"}`, `{"message": "context is too long"}`,
-		`{"error": null, "message": "context is too long"}`, `{"status": 400, "error": "Bad Request", "message": "context is too long"}`} {
+		`{"error": null, "message": "context is too long"}`, `{"error": {"code": 400}, "detail": "context is too long"}`, `{"status": 400, "error": "Bad Request", "message": "context is too long"}`} {
 		url := newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
@@ -389,6 +391,25 @@ func TestCompatibleErrorText(t *testing.T) {
 		}
 		_, err = cl.Chat(context.Background(), llm.Request{Model: "m", Messages: []llm.Message{{Role: "user", Text: "x"}}})
 		if err == nil || !strings.Contains(err.Error(), "context is too long") {
+			t.Fatalf("%s: %v", body, err)
+		}
+	}
+}
+
+// error がオブジェクトでも文字列でもない返事でも、HTTP のステータスのエラーにする。
+func TestCompatibleOddErrorBody(t *testing.T) {
+	for _, body := range []string{`{"error": true, "reason": "x"}`, `{"error": ""}`, `{"error": 3}`} {
+		url := newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, body)
+		}))
+		cl, err := llm.New(llm.ProviderOpenAICompatible, url+"/v1", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = cl.Chat(context.Background(), llm.Request{Model: "m", Messages: []llm.Message{{Role: "user", Text: "x"}}})
+		if err == nil || !strings.Contains(err.Error(), "400") || strings.Contains(err.Error(), "unmarshal") {
 			t.Fatalf("%s: %v", body, err)
 		}
 	}

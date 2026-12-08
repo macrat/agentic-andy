@@ -47,7 +47,7 @@ func newOpenAI(baseURL, apiKey string, httpClient *http.Client, compatible bool)
 }
 
 // errorObject は、OpenAI の形でないエラーの返事({"error": "..."} や {"detail": "..."})の文を、OpenAI の形の
-// error.message に入れる。SDK は error が文字列だと返事を読めず、error がなければエラーの文を拾えないため。
+// error.message に入れる。SDK は error がオブジェクトでないと返事を読めず、error.message からしかエラーの文を拾わないため。
 func errorObject(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
 	res, err := next(req)
 	if err != nil || res.StatusCode < 400 || res.Body == nil {
@@ -60,28 +60,46 @@ func errorObject(req *http.Request, next option.MiddlewareNext) (*http.Response,
 	}
 	res.Body = io.NopCloser(bytes.NewReader(body))
 	var v map[string]json.RawMessage
-	if json.Unmarshal(body, &v) != nil {
+	if json.Unmarshal(body, &v) != nil || v == nil {
 		return res, nil
 	}
-	if e := v["error"]; len(e) > 0 && e[0] == '{' {
+	var obj map[string]json.RawMessage
+	isObj := json.Unmarshal(v["error"], &obj) == nil && obj != nil
+	text := func(raw json.RawMessage) string {
+		var t string
+		json.Unmarshal(raw, &t)
+		return t
+	}
+	if isObj && text(obj["message"]) != "" {
 		return res, nil
 	}
-	for _, k := range []string{"message", "detail", "error"} { // error が文字列なら、ステータスの名前だけのことがある
-		var msg string
-		if json.Unmarshal(v[k], &msg) != nil || msg == "" {
-			continue
+	msg := text(v["message"])
+	for _, k := range []string{"detail", "error"} { // 文字列の error は、ステータスの名前だけのことがあるので後に回す
+		if msg == "" {
+			msg = text(v[k])
 		}
-		if v["error"], err = json.Marshal(map[string]string{"message": msg}); err != nil {
-			return nil, err
-		}
-		if body, err = json.Marshal(v); err != nil {
-			return nil, err
-		}
-		res.Body = io.NopCloser(bytes.NewReader(body))
-		res.ContentLength = int64(len(body))
-		res.Header.Del("Content-Length")
-		break
 	}
+	if msg == "" {
+		if _, ok := v["error"]; !ok || isObj {
+			return res, nil // SDK が読める
+		}
+		msg = http.StatusText(res.StatusCode)
+	}
+	if !isObj {
+		obj = map[string]json.RawMessage{}
+	}
+	if obj["message"], err = json.Marshal(msg); err != nil {
+		return nil, err
+	}
+	if v["error"], err = json.Marshal(obj); err != nil {
+		return nil, err
+	}
+	if body, err = json.Marshal(v); err != nil {
+		return nil, err
+	}
+	res.Body = io.NopCloser(bytes.NewReader(body))
+	res.ContentLength = int64(len(body))
+	res.Header.Del("Content-Length")
 	return res, nil
 }
 

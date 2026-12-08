@@ -347,13 +347,7 @@ func (a *App) wakeAt(runID string, at time.Time) {
 		ar.timer.Stop()
 	}
 	ar.timer = time.AfterFunc(time.Until(at), func() {
-		switch err := a.resumeIf(runID, isWaiting); {
-		case err == nil, errors.Is(err, errStateChanged):
-		case errors.Is(err, store.ErrNotFound): // タスクと一緒に消えた
-			a.mu.Lock()
-			delete(a.active, runID)
-			a.mu.Unlock()
-		default:
+		if err := a.resumeIf(runID, isWaiting); err != nil && !errors.Is(err, errStateChanged) {
 			a.failToContinue(runID, "待機していた実行を再開できません: "+err.Error())
 		}
 	})
