@@ -10,19 +10,28 @@ const providerLabel: Record<string, string> = {
 export function Settings() {
   const [settings, loadError, reload] = useLive(() => api.settings(), ["settings"]);
   const [draft, setDraft] = useState<S>();
-  const [keys, setKeys] = useState<Record<string, string>>({});
+  // keys は入力中の API キー。接続先の行ごとに持つ(名前は入力の途中で変わるため)。
+  const [keys, setKeys] = useState<string[]>([]);
+  // resync は、保存したので、次に読み直した設定を下書きにすること(読み直せなければ、保存した下書きのまま)。
+  const [resync, setResync] = useState(false);
   const [msg, setMsg] = useState<string>();
   const [error, setError] = useState<string>();
   // 保存では接続先につながるかを確かめるので時間がかかる。その間は保存し直させない。
   const [saving, setSaving] = useState(false);
-  useEffect(() => { if (settings && !draft) setDraft(settings); }, [settings]);
+  useEffect(() => {
+    if (settings && (!draft || resync)) {
+      setDraft(settings);
+      setResync(false);
+    }
+  }, [settings]);
   if (!draft) return <div class="page">{loadError && <div class="error-text">{loadError}</div>}</div>;
   const save = () => {
     setSaving(true);
     setMsg(undefined);
     setError(undefined);
     // 失敗しても、保存できたもの(API キーなど)があるかもしれないので読み直す。入力は、直して保存し直せるよう残す。
-    api.saveSettings(draft, keys).then(() => { setKeys({}); setDraft(undefined); setMsg("保存しました"); }, (e) => setError(errorText(e)))
+    const byName = Object.fromEntries(draft.connections.flatMap((c, i) => (keys[i] ? [[c.name, keys[i]]] : [])));
+    api.saveSettings(draft, byName).then(() => { setKeys([]); setResync(true); setMsg("保存しました"); }, (e) => setError(errorText(e)))
       .finally(() => { setSaving(false); reload(); });
   };
   // API キーを保存してあるかは、入力中の下書きではなく、最後に読んだ設定で示す。
@@ -35,7 +44,7 @@ export function Settings() {
       {/* 保存では接続先を確かめるので時間がかかる。その間の入力は保存のあとで消えるので、入力させない。 */}
       <fieldset class="plain" disabled={saving}>
       <h3>LLM の接続先</h3>
-      <Connections s={draft} saved={saved} keys={keys} onChange={setDraft} onKey={(n, k) => setKeys({ ...keys, [n]: k })} />
+      <Connections s={draft} saved={saved} keys={keys} onChange={(d, k) => { setDraft(d); setKeys(k); }} />
       <h3>使う LLM</h3>
       <div class="form">
         <label>コーディネーター<ModelInput s={draft} value={draft.coordinator} onChange={(coordinator) => setDraft({ ...draft, coordinator })} /></label>
@@ -72,8 +81,9 @@ function ModelInput({ s, value, placeholder, onChange }: { s: S; value: string; 
   );
 }
 
-function Connections({ s, saved, keys, onChange, onKey }: { s: S; saved: S; keys: Record<string, string>; onChange: (s: S) => void; onKey: (name: string, key: string) => void }) {
-  const set = (i: number, c: Connection) => onChange({ ...s, connections: s.connections.map((x, j) => (j === i ? c : x)) });
+function Connections({ s, saved, keys, onChange }: { s: S; saved: S; keys: string[]; onChange: (s: S, keys: string[]) => void }) {
+  const set = (i: number, c: Connection) => onChange({ ...s, connections: s.connections.map((x, j) => (j === i ? c : x)) }, keys);
+  const setKey = (i: number, k: string) => { const next = [...keys]; next[i] = k; onChange(s, next); };
   return (
     <div class="connections">
       {s.connections.map((c, i) => (<Fragment key={i}>
@@ -84,13 +94,13 @@ function Connections({ s, saved, keys, onChange, onKey }: { s: S; saved: S; keys
           </select>
           <input value={c.baseUrl ?? ""} placeholder={c.provider === "openai-compatible" ? "URL(例: http://localhost:11434/v1)" : "URL(空なら公式)"}
             onInput={(e) => set(i, { ...c, baseUrl: (e.target as HTMLInputElement).value || undefined })} />
-          <input type="password" autocomplete="off" value={keys[c.name] ?? ""} placeholder={saved.keys[c.name] ? "API キー(保存済み。変えるときだけ入力)" : "API キー"}
-            onInput={(e) => onKey(c.name, (e.target as HTMLInputElement).value)} />
-          <button title="削除" onClick={() => onChange({ ...s, connections: s.connections.filter((_, j) => j !== i) })}><i class="codicon codicon-trash" /></button>
+          <input type="password" autocomplete="off" value={keys[i] ?? ""} placeholder={saved.keys[c.name] ? "API キー(保存済み。変えるときだけ入力)" : "API キー"}
+            onInput={(e) => setKey(i, (e.target as HTMLInputElement).value)} />
+          <button title="削除" onClick={() => onChange({ ...s, connections: s.connections.filter((_, j) => j !== i) }, keys.filter((_, j) => j !== i))}><i class="codicon codicon-trash" /></button>
         </div>
         {saved.keyErrors?.[c.name] && <div class="error-text">API キーを確かめられません: {saved.keyErrors[c.name]}</div>}
       </Fragment>))}
-      <button class="link" onClick={() => onChange({ ...s, connections: [...s.connections, { name: "", provider: "openai" }] })}><i class="codicon codicon-add" /> 接続先を足す</button>
+      <button class="link" onClick={() => onChange({ ...s, connections: [...s.connections, { name: "", provider: "openai" }] }, keys)}><i class="codicon codicon-add" /> 接続先を足す</button>
     </div>
   );
 }

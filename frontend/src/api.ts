@@ -170,13 +170,17 @@ export function errorText(e: unknown): string {
 }
 
 // useAction はボタンの操作を 1 つずつ走らせ、失敗を error に出す。act は成功したかを返す。
+// 動いている間に呼んだもの(ボタンを無効にする前の Enter など)は、実行せずに false を返す。
 export function useAction(): [string | undefined, boolean, (fn: () => Promise<unknown>) => Promise<boolean>] {
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const running = useRef(false);
   return [error, busy, (fn) => {
+    if (running.current) return Promise.resolve(false);
+    running.current = true;
     setBusy(true);
     setError(undefined);
-    return fn().then(() => true, (e) => { setError(errorText(e)); return false; }).finally(() => setBusy(false));
+    return fn().then(() => true, (e) => { setError(errorText(e)); return false; }).finally(() => { running.current = false; setBusy(false); });
   }];
 }
 

@@ -324,3 +324,33 @@ test("起動したときに状態を読めなければ、エラーを出し、�
   await page.getByRole("button", { name: "読み直す" }).click();
   await expect(page.getByPlaceholder(/依頼を書く/)).toBeVisible();
 });
+
+test("新しい接続先は、API キーを入れてから名前を付けても、その名前のキーとして保存する", async ({ page }) => {
+  await open(page, {}, "#/settings");
+  await page.getByRole("button", { name: "接続先を足す" }).click();
+  const row = page.locator(".connection").nth(1);
+  await row.getByPlaceholder("API キー").fill("sk-new");
+  await row.getByPlaceholder("名前").fill("work");
+  await expect(row.getByPlaceholder("API キー")).toHaveValue("sk-new");
+  await page.getByRole("button", { name: "保存" }).click();
+  await expect(page.getByText("保存しました")).toBeVisible();
+  const save = (await calls(page)).find((c: unknown[]) => c[0] === "SaveSettings");
+  expect(save[2]).toEqual({ work: "sk-new" });
+});
+
+test("チャットのリンクの文字に書いた HTML は文字として出し、画像は読み込まない", async ({ page }) => {
+  const loaded: string[] = [];
+  page.on("request", (r) => { if (r.url().startsWith("https://attacker.example")) loaded.push(r.url()); });
+  await open(page);
+  await page.evaluate(() => {
+    const m = (window as any).__mock; // eslint-disable-line @typescript-eslint/no-explicit-any
+    m.chat.push({ id: 999, at: new Date().toISOString(), role: "coordinator",
+      text: "[<img id=\"injected\" src=x>](https://a.example/) ![見出し](https://attacker.example/?d=secret)" });
+    (window as any).__andyEmit("chat"); // eslint-disable-line @typescript-eslint/no-explicit-any
+  });
+  const msg = page.locator(".msg.coordinator").last();
+  await expect(msg).toContainText("<img id=\"injected\" src=x>");
+  await expect(msg).toContainText("見出し");
+  await expect(page.locator("#injected")).toHaveCount(0);
+  expect(loaded).toEqual([]);
+});

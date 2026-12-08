@@ -7,10 +7,15 @@ import { errorMarks, Flow } from "./Flow";
 import { Investigation, SentList, timeText, statusLabel } from "./labels";
 import { navigate } from "./route";
 
-// 発言の Markdown を HTML にする。HTML は書かれていても文字として出す。
+// 発言の Markdown を HTML にする。HTML は書かれていても文字として出す。リンクは開かせず、画像は読み込まない
+// (読み込むと、承認していない送り先に URL のデータを送るため)。どちらも文字と、URL を示す title にする。
 const md = new marked.Renderer();
-md.html = ({ text }) => text.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]!);
-md.link = ({ href, text }) => `<span class="link-text" title="${href.replace(/"/g, "&quot;")}">${text}</span>`;
+const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+md.html = ({ text }) => esc(text);
+md.link = function ({ href, tokens }) {
+  return `<span class="link-text" title="${esc(href)}">${this.parser.parseInline(tokens)}</span>`;
+};
+md.image = ({ href, text }) => `<span class="link-text" title="${esc(href)}">${esc(text || href)}</span>`;
 function markdown(text: string) {
   return { __html: marked.parse(text, { renderer: md, async: false }) as string };
 }
