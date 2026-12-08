@@ -52,7 +52,7 @@ var toolInfoType = TArray(TObject(map[string]*Type{"name": TString, "description
 var tools = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "mcp.tools",
-		Summary: "MCP サーバーのツールの一覧(名前・説明・引数の JSON Schema)を読む",
+		Summary: "MCP サーバーのツールの一覧(名前・説明・引数と結果の JSON Schema)を読む",
 		Doc:     `server はシナリオの "mcp" に書いたサーバーの名前。`,
 		Args: []ArgSpec{
 			{Name: "server", Type: TString, Required: true, Literal: true, Doc: `シナリオの "mcp" に書いたサーバーの名前`},
@@ -88,7 +88,7 @@ var call = &engine.Op{
 		OutputDoc: "schema があればその形の値。なければ、ツールが返した構造のある値か、文字列",
 		Doc: `server はシナリオの "mcp" に書いたサーバーの名前。tool はツールの名前、arguments はツールに渡す引数のオブジェクト。` +
 			"結果は、ツールが構造のある値を返せばその値、なければ文字列。ツールがエラーを返すと失敗する。" +
-			"schema に結果の JSON Schema を書くと、結果をその型として扱い、合わなければ失敗する(文字列の結果は JSON として読む)。" +
+			"schema に結果の JSON Schema を書くと、結果をその型として扱い、合わなければ失敗する(文字列の結果がそのままでは合わなければ、JSON として読む)。" +
 			"ツールが outputSchema を持っていれば、mcp.tools の outputSchema をそのまま書ける。",
 		Args: []ArgSpec{
 			{Name: "server", Type: TString, Required: true, Literal: true, Doc: `シナリオの "mcp" に書いたサーバーの名前`},
@@ -175,7 +175,7 @@ func resolveSchema(raw map[string]any) (*jsonschema.Resolved, error) {
 	return s.Resolve(nil)
 }
 
-// conform は、ツールの結果が schema に合うかを確かめる。文字列の結果は、schema が文字列でなければ JSON として読む。
+// conform は、ツールの結果が schema に合うかを確かめる。文字列の結果がそのままでは合わなければ、JSON として読んで確かめる。
 func conform(v any, raw map[string]any) (any, error) {
 	rs, err := resolveSchema(raw)
 	if err != nil {
@@ -241,6 +241,7 @@ func ListTools(ctx context.Context, c *engine.Call, server string) ([]ToolInfo, 
 	if err != nil {
 		return nil, err
 	}
+	c.Shared(DestMCP(server), "MCP サーバー "+server+" のツールの一覧を読みました")
 	lctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
 	tools := []ToolInfo{}

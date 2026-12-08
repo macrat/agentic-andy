@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -178,35 +179,33 @@ func TestToolError(t *testing.T) {
 	}
 }
 
+// mcp.tools はツールの名前・説明・引数と結果の形を返し、一覧を読んだことを送ったものとして記録する。
 func TestListTools(t *testing.T) {
-	s := stdioScenario(t, `"steps": []`)
-	env := &engine.Env{WorkDir: t.TempDir(), Services: testutil.NewServices()}
-	defer env.Close()
-	c := &engine.Call{Env: env, Scenario: s}
-	tools, err := mcp.ListTools(context.Background(), c, "local")
-	if err != nil {
-		t.Fatal(err)
+	s := stdioScenario(t, `"steps": [{"id": "l", "op": "mcp.tools", "args": {"server": "local"}, "as": "list"}], "output": "$list"`)
+	out, j := testutil.Run(t, s, catalog(), testutil.NewServices())
+	if out.Status != engine.Succeeded {
+		t.Fatalf("%+v", out)
 	}
-	byName := map[string]mcp.ToolInfo{}
-	for _, tl := range tools {
-		byName[tl.Name] = tl
+	byName := map[string]map[string]any{}
+	for _, tl := range out.Output.([]any) {
+		m := tl.(map[string]any)
+		byName[m["name"].(string)] = m
 	}
 	add, ok := byName["add"]
-	if !ok || add.Description != "足し算" {
-		t.Fatalf("%#v", tools)
+	if !ok || add["description"] != "足し算" {
+		t.Fatalf("%#v", out.Output)
 	}
-	props, _ := add.InputSchema.(map[string]any)["properties"].(map[string]any)
-	if _, ok := props["a"]; !ok {
-		t.Errorf("入力の形: %#v", add.InputSchema)
+	if props, _ := add["inputSchema"].(map[string]any)["properties"].(map[string]any); props["a"] == nil {
+		t.Errorf("入力の形: %#v", add["inputSchema"])
 	}
-	if out, _ := add.OutputSchema.(map[string]any)["properties"].(map[string]any); out["sum"] == nil {
-		t.Errorf("結果の形: %#v", add.OutputSchema)
+	if props, _ := add["outputSchema"].(map[string]any)["properties"].(map[string]any); props["sum"] == nil {
+		t.Errorf("結果の形: %#v", add["outputSchema"])
 	}
-	if echo := byName["echo"]; echo.OutputSchema != nil {
-		t.Errorf("結果の形を持たないツールに outputSchema があります: %#v", echo.OutputSchema)
+	if echo := byName["echo"]; echo["outputSchema"] != nil {
+		t.Errorf("結果の形を持たないツールに outputSchema があります: %#v", echo["outputSchema"])
 	}
-	if _, err := mcp.ListTools(context.Background(), c, "none"); err == nil {
-		t.Error("ないサーバーで失敗しません")
+	if !slices.ContainsFunc(j.Events, func(e engine.Event) bool { return e.Kind == engine.EventSent && e.Step == "l" }) {
+		t.Errorf("一覧を読んだことを記録しません: %v", j.Events)
 	}
 }
 

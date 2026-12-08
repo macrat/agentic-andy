@@ -238,6 +238,9 @@ func tools(c *engine.Call, allow []string) []*agent.Tool {
 		if !slices.ContainsFunc(allow, func(p string) bool { return MatchDest(p, DestMCP(server)) }) {
 			return nil, fmt.Errorf("MCP サーバー %s は送り先として許されていません", server)
 		}
+		if err := c.Unrecorded(); err != nil {
+			return nil, err
+		}
 		return mcp.ListTools(ctx, c, server)
 	}), run)
 	if slices.Contains(allow, DestJev) {
