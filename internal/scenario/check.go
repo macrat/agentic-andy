@@ -441,6 +441,7 @@ func (c *checker) step(s *Step, st *state, fr *frame) *state {
 				!list.Type.Elem.Unknown && list.Type.Elem.Kinds == 0)
 		}
 		if idle {
+			item.Type = never // 中では、繰り返す値はない(どの引数の型にも合う)
 			c.idle++
 			defer func() { c.idle-- }()
 		}

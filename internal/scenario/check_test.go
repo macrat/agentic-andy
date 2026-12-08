@@ -277,9 +277,10 @@ func TestTypeGuardedBranchInFunction(t *testing.T) {
 	}
 }
 
-// いつも空の配列か null を繰り返す for の中は実行しないので、その中の値を返さない式はエラーにしない。
+// いつも空の配列か null を繰り返す for の中は実行しないので、その中の値を返さない式や、繰り返す値の型をエラーにしない。
 func TestIdleLoopBodyIsNotNever(t *testing.T) {
 	for _, src := range []string{
+		`{"steps": [{"id": "f", "for": "u", "in": "[]", "do": [{"id": "o", "op": "browser.open", "with": {"url": "$u"}, "args": {"origins": ["https://a.example"]}}]}]}`,
 		`{"steps": [{"id": "f", "for": "x", "in": "[]", "do": [{"id": "s", "set": {"k": "$x | keys"}}]}]}`,
 		`{"steps": [{"id": "a", "set": {"o": "{}"}}, {"id": "f", "for": "x", "in": "$o.items", "do": [{"id": "s", "set": {"k": "$x | to_entries"}}]}]}`,
 	} {
@@ -426,7 +427,7 @@ func TestInferredTypeContainsValue(t *testing.T) {
 		`$o | walk(if type == "number" then tostring else . end)`, `[$o | tostream]`, `[limit(2; $xs[])]`,
 		`$xs | first`, `[range(3)]`, `$o.b | min`, `[label $f | 1, break $f]`, `try error("x") catch .`,
 		`$s | .[1:]`, `$o | pick(.a)`, `$o | setpath(["c", "e"]; 1)`, `{($s): 1}`, `$s * 2`, `$s * 0`,
-		`null | .[2] = 1`, `$o | .. |= .`, `[2 | recurse(if . < 10 then . * 2 else empty end)]`,
+		`null | .[2] = 1`, `[] | .[3] = "x"`, `$o | .. |= .`, `[2 | recurse(if . < 10 then . * 2 else empty end)]`,
 		`$o | to_entries | from_entries`, `$xs | sort_by(.n) | reverse`, `$o | [.[]]`, `$o | del(.c.d)`,
 		`$xs | map(select(.n > 1)) | .[0].name`, `$o | .c |= with_entries(.key |= ascii_upcase)`,
 		`$s | [splits("a")]`, `$s | ltrimstr("a")`, `[$xs[] | .name] | join(",")`,

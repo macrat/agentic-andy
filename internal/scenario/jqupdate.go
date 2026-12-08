@@ -250,7 +250,7 @@ func setElem(t *Type, fn func(*Type) *Type) *Type {
 		if t.Elem != nil {
 			old = Union(t.Elem, TNull)
 		}
-		r = arrayOf(Union(t.Elem, fn(old)))
+		r = arrayOf(Union(Union(t.Elem, fn(old)), TNull)) // 長さはわからないので、範囲外の添字で埋まる null を含める
 	}
 	if t.Kinds&KNull != 0 {
 		if v := fn(TNull); isNever(v) {

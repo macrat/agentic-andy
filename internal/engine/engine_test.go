@@ -1378,7 +1378,7 @@ func TestUncountedAreCountedEvenIfResumeStops(t *testing.T) {
 	}
 }
 
-// 送ってから待つステップは、待ちに入れば送信の途中ではなく、記録を残せずに留まっても再開で二度送らない。
+// 送ってから待つステップは、待ちに入れば(待つことを記録できなくても)送信の途中ではなく次へ進み、再開で二度送らない。
 func TestSendThenWait(t *testing.T) {
 	for _, failLog := range []bool{false, true} {
 		calls := 0
@@ -1399,8 +1399,8 @@ func TestSendThenWait(t *testing.T) {
 			t.Fatalf("%v: %+v", failLog, out)
 		}
 		st := j.Restore(t)
-		if !failLog && (st.Pending != "" || st.Position() != "t") {
-			t.Fatalf("待ちに入ったのに送信の途中のままです: %+v", st)
+		if st.Pending != "" || st.Position() != "t" {
+			t.Fatalf("%v: 待ちに入ったのに送信の途中のままです: %+v", failLog, st)
 		}
 		m2 := &engine.Machine{Scenario: s, Ops: catalog(op), State: st, Journal: j, Env: m.Env}
 		if out := m2.Run(context.Background()); out.Status != engine.Succeeded || calls != 1 {

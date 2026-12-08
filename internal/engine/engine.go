@@ -472,8 +472,9 @@ func (m *Machine) step(ctx context.Context) (bool, any, error) {
 		if errors.As(err, &wait) {
 			m.log(Event{Step: s.ID, Kind: EventWait, Message: "再開の予定: " + wait.Until.Format(time.RFC3339)})
 			// 待ち終わったら次のステップから続ける。待つことを記録できなければ(Run が失敗にする)、
-			// 再開したときに待ち直すよう、このステップに留まる。
-			if !m.hasLogErr() {
+			// 再開したときに待ち直すよう、このステップに留まる。ただし送ってから待つステップは、やり直すと
+			// 二度送るので次へ進める(再開しても待たない)。
+			if !m.hasLogErr() || m.State.Pending == s.ID {
 				cur.Next = next
 				m.State.Pending, m.State.Counted = "", false // 送ってから待つステップも、終えたので送信の途中ではない
 			}
