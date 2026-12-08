@@ -309,6 +309,10 @@ func (d *DB) MoveOldArtifacts() error {
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
+	// 開いたままのフォルダは、Windows では消せない。
+	if err := from.Close(); err != nil {
+		return err
+	}
 	return inUseLater(os.RemoveAll(old))
 }
 
