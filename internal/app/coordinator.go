@@ -52,6 +52,9 @@ type turn struct {
 	// note は、利用者が求めていない知らせのとき、コーディネーターの LLM を選んでいなければ、答えさせずに
 	// 次に答えるときに添えるもの(選んでいないのは想定どおりの状態なので、エラーを出さない)。
 	note string
+	// notice は、利用者の発言でないお知らせ(wake)の本文。コーディネーターの LLM を選んでいなければ、知らせたうえで
+	// 次に答えるときに添える(選んだあとで、修正の依頼などに答えられるように)。
+	notice string
 }
 
 func newCoordinator(a *App) *coordinator { return &coordinator{a: a} }
@@ -133,7 +136,9 @@ func (c *coordinator) trimNotes() {
 }
 
 // wake はお知らせを伝えて、コーディネーターに考えさせる。
-func (c *coordinator) wake(text string) { c.enqueue(turn{text: "[お知らせ] " + text}) }
+func (c *coordinator) wake(text string) {
+	c.enqueue(turn{text: "[お知らせ] " + text, notice: text})
+}
 
 func (c *coordinator) enqueue(t turn) {
 	c.mu.Lock()
@@ -179,6 +184,9 @@ func (c *coordinator) loop(ctx context.Context) {
 			if t.note != "" {
 				c.note(t.note)
 			} else {
+				if t.notice != "" {
+					c.note(t.notice)
+				}
 				c.a.notify("答えられませんでした: " + err.Error())
 			}
 		} else if err != nil && ctx.Err() == nil {

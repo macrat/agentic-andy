@@ -202,14 +202,14 @@ func (d *DB) UpdateRun(r *Run) error {
 	return err
 }
 
-// SetInvestigation は、失敗した実行 r の調べた結果を残す。調べている間に実行が再開した(またはもう調べた結果がある)なら、
-// 残さずに偽を返す(前の失敗の結果で、今の状態を上書きしない)。
+// SetInvestigation は、失敗した実行 r の調べた結果を残す。調べている間に実行が再開した(またはもう調べた結果がある・
+// 利用者が失敗カードで決めた)なら、残さずに偽を返す(前の失敗の結果で、今の状態を上書きしない)。
 func (d *DB) SetInvestigation(r *Run, v any) (bool, error) {
 	s, err := toJSON(v)
 	if err != nil {
 		return false, err
 	}
-	n, err := affected(d.db.Exec(`UPDATE runs SET investigation = ? WHERE id = ? AND status = ? AND error_step = ? AND error = ? AND investigation IS NULL`,
+	n, err := affected(d.db.Exec(`UPDATE runs SET investigation = ? WHERE id = ? AND status = ? AND error_step = ? AND error = ? AND investigation IS NULL AND decision = ''`,
 		s, r.ID, RunFailed, r.ErrorStep, r.Error))
 	return n > 0, err
 }

@@ -1374,6 +1374,9 @@ func TestFailureWithoutCoordinator(t *testing.T) {
 			t.Fatalf("失敗カードのほかに出しました: %+v", m)
 		}
 	}
+	// 修正の依頼のようなお知らせは、答えられないことを知らせたうえで、次に答えるときに添える。
+	a.coord.wake("実行 r1 を直してください")
+	waitFor(t, "答えられないことを知らせない", func() bool { msgs, _ := a.db.Chat(0, 10); return len(msgs) == 3 })
 	s.Coordinator = "fake/fake-model"
 	if err := a.SaveSettings(s); err != nil {
 		t.Fatal(err)
@@ -1385,6 +1388,9 @@ func TestFailureWithoutCoordinator(t *testing.T) {
 	waitFor(t, "答えない", func() bool { return len(e.llm.Requests()) > 0 })
 	if req := string(e.llm.Requests()[0]); !strings.Contains(req, "実行 r1 がステップ send で失敗し") || !strings.Contains(req, "実行 r2 がステップ send で失敗し") {
 		t.Fatalf("失敗を伝えていません: %s", req)
+	}
+	if req := string(e.llm.Requests()[0]); !strings.Contains(req, "実行 r1 を直してください") {
+		t.Fatalf("修正の依頼を伝えていません: %s", req)
 	}
 }
 

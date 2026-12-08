@@ -27,7 +27,9 @@ func (a *App) schedule(ctx context.Context) {
 			return
 		case now := <-tick.C:
 			paused, err := a.Paused()
-			if tr.alert(a, troubleKey{at: "paused"}, "一時停止しているかを読めないので、スケジュールと監視フォルダによる起動を止めています", err) || paused {
+			if tr.alert(a, troubleKey{at: "paused"}, func() string {
+				return "一時停止しているかを読めないので、スケジュールと監視フォルダによる起動を止めています"
+			}, err) || paused {
 				last = now
 				continue
 			}
@@ -52,7 +54,7 @@ func (a *App) schedule(ctx context.Context) {
 // タスクを読めなかったら false。
 func (a *App) tick(last, now time.Time, scan *folderScan, tr *troubles) bool {
 	active, err := a.db.ActiveTriggers()
-	if tr.alert(a, troubleKey{at: "triggers"}, "スケジュールと監視フォルダのタスクを読めません", err) {
+	if tr.alert(a, troubleKey{at: "triggers"}, func() string { return "スケジュールと監視フォルダのタスクを読めません" }, err) {
 		// 見られなかったので、前に見たものを覚えておく
 		tr.keep(scope{})
 		scan.keep(scope{})
@@ -60,7 +62,7 @@ func (a *App) tick(last, now time.Time, scan *folderScan, tr *troubles) bool {
 	}
 	for taskID, raw := range active {
 		triggers, err := parseTriggers(raw)
-		if tr.alert(a, troubleKey{taskID, "triggers"}, fmt.Sprintf("タスク「%s」を起動できません", a.taskTitle(taskID)), err) {
+		if tr.alert(a, troubleKey{taskID, "triggers"}, func() string { return fmt.Sprintf("タスク「%s」を起動できません", a.taskTitle(taskID)) }, err) {
 			scan.keep(scope{task: taskID})
 			continue
 		}
@@ -153,10 +155,11 @@ func (t *troubles) fresh(key troubleKey, err error) bool {
 	return !ok || prev != err.Error()
 }
 
-// alert は err があれば、起きたばかりか変わったトラブルなら知らせる。err があったかを返す。
-func (t *troubles) alert(a *App, key troubleKey, msg string, err error) bool {
+// alert は err があれば、起きたばかりか変わったトラブルなら、msg で作った文で知らせる。err があったかを返す。
+// 文は知らせるときだけ作る(タスクの名前を andy.db から読むため)。
+func (t *troubles) alert(a *App, key troubleKey, msg func() string, err error) bool {
 	if t.fresh(key, err) {
-		a.Alert(msg, err)
+		a.Alert(msg(), err)
 	}
 	return err != nil
 }
@@ -240,7 +243,9 @@ func (a *App) scanFolder(taskID string, trig Trigger, scan *folderScan) {
 		if errors.Is(err, fs.ErrNotExist) { // 見ている間に消えたファイルは渡さない
 			continue
 		}
-		if tr.alert(a, troubleKey{taskID, "file\x00" + path}, fmt.Sprintf("タスク「%s」の監視フォルダのファイル %s を読めません", a.taskTitle(taskID), e.Name()), err) {
+		if tr.alert(a, troubleKey{taskID, "file\x00" + path}, func() string {
+			return fmt.Sprintf("タスク「%s」の監視フォルダのファイル %s を読めません", a.taskTitle(taskID), e.Name())
+		}, err) {
 			continue
 		}
 		cur := folderFile{size: info.Size(), mtime: info.ModTime().UnixMilli()}
@@ -253,7 +258,9 @@ func (a *App) scanFolder(taskID string, trig Trigger, scan *folderScan) {
 			continue
 		}
 		seen, err := a.db.FolderSeen(taskID, path, cur.size, cur.mtime)
-		if tr.alert(a, troubleKey{taskID, "seen\x00" + path}, fmt.Sprintf("タスク「%s」の監視フォルダのファイル %s を渡せません", a.taskTitle(taskID), path), err) {
+		if tr.alert(a, troubleKey{taskID, "seen\x00" + path}, func() string {
+			return fmt.Sprintf("タスク「%s」の監視フォルダのファイル %s を渡せません", a.taskTitle(taskID), path)
+		}, err) {
 			continue
 		}
 		cur.handled = true
@@ -264,6 +271,8 @@ func (a *App) scanFolder(taskID string, trig Trigger, scan *folderScan) {
 		_, err = a.StartTask(taskID, RunTrigger{Type: string(TriggerFolder)}, path)
 		if errors.Is(err, errDeleting) || errors.Is(err, errClosing) {
 			// 消しているタスクには渡さない。閉じる途中なら次の起動で、消せなかったタスクなら次に見たときに渡す。
+			cur.handled = false
+			next[key] = cur
 			if ferr := a.db.ForgetFolderFile(taskID, path); ferr != nil {
 				a.Alert(fmt.Sprintf("タスク「%s」に監視フォルダのファイル %s を渡せず、あとで渡せるようにもできません", a.taskTitle(taskID), path), errors.Join(err, ferr))
 			}

@@ -291,14 +291,17 @@ func (a *App) settle(ar *activeRun, run *store.Run, out engine.Outcome) {
 		w := out.WaitUntil
 		run.WaitUntil = &w
 	}
-	err := a.db.UpdateRun(run)
+	if err := a.db.UpdateRun(run); err != nil {
+		a.lifecycle.Unlock()
+		// andy.db では動いている実行のままなので、次に起動したときに、保存してある位置から続ける。
+		a.Alert(fmt.Sprintf("タスク「%s」の実行 %s の結果を保存できません。次に起動したときに続きから動かします", a.taskTitle(run.TaskID), run.ID), err)
+		a.release(run.ID, false)
+		return
+	}
 	if out.Status == engine.Waiting {
 		a.wakeAt(run.ID, out.WaitUntil) // 待機を中止されてからタイマーを掛けないように、保存と一緒に
 	}
 	a.lifecycle.Unlock()
-	if err != nil {
-		a.Alert(fmt.Sprintf("タスク「%s」の実行 %s の結果を保存できません", a.taskTitle(run.TaskID), run.ID), err)
-	}
 	switch {
 	case run.Ended():
 		a.release(run.ID, true)
