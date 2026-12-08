@@ -142,7 +142,7 @@ func (s *Step) Blocks() []Block {
 
 // Block はステップの列。Ref で一意に指せる。
 type Block struct {
-	Owner string // 持ち主のステップの id。本体なら空、関数なら "fn:名前"
+	Owner string // 持ち主のステップの id。本体なら MainRef、関数なら FuncRef(名前)
 	Name  string
 	Steps []*Step
 }

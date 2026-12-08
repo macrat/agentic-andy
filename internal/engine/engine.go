@@ -92,6 +92,7 @@ func (st *State) Position() string {
 //     (止まった回の続きの位置より後ろ、その入れ子、これから呼ぶ関数、止まった繰り返しの次の回)に移した。
 //   - まだ実行していなかったステップを、続きから実行するところの外に移した。
 //   - 止まった位置の関数や繰り返しが消えたか、止まった繰り返しの種類(for か while)が変わった。
+//   - 止まった位置の列を、別の関数(か本体)へ移した。
 func (st *State) Rebase(prev, next *scenario.Scenario) error {
 	before, after := prev.Blocks(), next.Blocks()
 	oldKind, newKind := map[string]scenario.StepKind{}, map[string]scenario.StepKind{}
@@ -154,6 +155,9 @@ func (st *State) Rebase(prev, next *scenario.Scenario) error {
 			if !ok {
 				break // 列ごと消えたので、終えたものとして抜ける
 			}
+			if root := rootOf(after, newRef, c.Block); root != frameRoot(fr) {
+				return fmt.Errorf("止まった位置の列 %s が、直したシナリオでは別の関数(か本体)に移っています。止まった関数の中で直してください", c.Block)
+			}
 			nc := *c
 			if c.Next == "" || c.Next != st.Pending {
 				var err error
@@ -196,6 +200,29 @@ func (st *State) Rebase(prev, next *scenario.Scenario) error {
 		st.Counted = true
 	}
 	return nil
+}
+
+// frameRoot は、フレームのステップの列の根(本体か関数)。
+func frameRoot(fr *Frame) string {
+	if fr.Func == "" {
+		return scenario.MainRef
+	}
+	return scenario.FuncRef(fr.Func)
+}
+
+// rootOf は、列 ref を入れ子にたどった根(本体か関数)。ref は ステップの id → それを含む列。
+func rootOf(blocks map[string]scenario.Block, refOf map[string]string, ref string) string {
+	for range len(blocks) + 1 {
+		b, ok := blocks[ref]
+		if !ok {
+			return ""
+		}
+		if b.Name == "" {
+			return b.Owner // 本体か関数そのもの
+		}
+		ref = refOf[b.Owner]
+	}
+	return ""
 }
 
 // passed は、frames の止まった列で、続きの位置より前にあるステップ。

@@ -1477,3 +1477,28 @@ func (j *downAfterSave) Save(st *engine.State) error {
 func (j *downAfterSave) CountSince(step string, since time.Time) (int, error) {
 	return j.crashJournal.CountSince(step, since)
 }
+
+// 止まった繰り返しを直したシナリオで関数へ移したら(関数から出したときも)、別の変数とフレームで続けないよう再開を断る。
+func TestRebaseRefusesBlockMovedToAnotherFunction(t *testing.T) {
+	prev := parse(t, `{"steps": [
+		{"id": "p", "set": {"n": "1"}},
+		{"id": "l", "for": "i", "in": "[1, 2]", "do": [
+			{"id": "a", "set": {"x": "$i"}},
+			{"id": "b", "set": {"y": "$i"}}
+		]}
+	]}`)
+	m, j := newMachine(t, prev, catalog())
+	m.State.Frames[0].Cursors = []*engine.Cursor{{Block: scenario.MainRef}, {Block: "l/do", Next: "b", Loop: &engine.Loop{Step: "l", Items: []any{1.0, 2.0}}}}
+	if err := j.Save(m.State); err != nil {
+		t.Fatal(err)
+	}
+	moved := parse(t, `{"steps": [{"id": "p", "set": {"n": "1"}}], "functions": {"f": {"params": ["n"], "steps": [
+		{"id": "l", "for": "i", "in": "[1, 2]", "do": [
+			{"id": "a", "set": {"x": "$i"}},
+			{"id": "b", "set": {"y": "$n"}}
+		]}
+	]}}}`)
+	if err := j.Restore(t).Rebase(prev, moved); err == nil || !strings.Contains(err.Error(), "別の関数") {
+		t.Fatalf("関数へ移した繰り返しの中から続けます: %v", err)
+	}
+}
