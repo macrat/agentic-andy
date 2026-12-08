@@ -210,7 +210,10 @@ const sameTabJS = `(() => {
 	// 開く先が新しいウィンドウになるもの(_blank か、どのフレームの名前でもないもの)だけを同じタブにする
 	// (_top、_parent、iframe の名前を指すものは、そのまま指した所で開く)。
 	const frameNamed = t => {
-		try { if (window.top.frames[t]) return true } catch {}
+		try {
+			const top = window.top;
+			for (let i = 0; i < top.frames.length; i++) if (top.frames[i] === top.frames[t]) return true;
+		} catch {}
 		try {
 			for (let w = window; ; w = w.parent) {
 				if (w.name === t || w.document.querySelector("iframe[name=\"" + CSS.escape(t) + "\"], frame[name=\"" + CSS.escape(t) + "\"]")) return true;

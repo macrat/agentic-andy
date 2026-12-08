@@ -156,7 +156,8 @@ func (a *Agent) RunStructured(ctx context.Context, history []llm.Message, schema
 		return history, "", err
 	}
 	history = append(history, llm.Message{Role: "user", Text: "ここまでの結果を、指定の形の JSON で答えてください。"})
-	res, err := a.Client.Chat(ctx, llm.Request{Model: a.Model, System: a.System, Messages: history, JSONSchema: schema,
+	// システムプロンプトは Run と同じにする(会話のキャッシュを使えるように)。ツールを呼んだら下でエラーにする。
+	res, err := a.Client.Chat(ctx, llm.Request{Model: a.Model, System: a.system(), Messages: history, JSONSchema: schema,
 		Tools: a.activeTools(history), NoToolCalls: true})
 	if err != nil {
 		return history, "", err

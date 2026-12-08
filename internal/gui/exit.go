@@ -61,6 +61,11 @@ func (c *closer) start() {
 // wait は閉じ終えるのを d まで(閉じ始めてから closeTimeout を過ぎない範囲で)待ち、閉じ終えたかを返す。
 func (c *closer) wait(d time.Duration) bool {
 	c.start()
+	select {
+	case <-c.done: // 待つ長さを過ぎていても、閉じ終えていれば閉じ終えたとする
+		return true
+	default:
+	}
 	t := time.NewTimer(min(d, time.Until(c.deadline)))
 	defer t.Stop()
 	select {

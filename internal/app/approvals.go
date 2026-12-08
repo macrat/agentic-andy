@@ -258,6 +258,7 @@ func (a *App) carryOut(ap *store.Approval, decision string, oneShot oneShotPaylo
 				return err
 			}
 			a.bus.Publish(TopicTasks, ap.TaskID)
+			defer a.versionRejected(ap.TaskID) // キャンセルを伝えたあとで
 		}
 		a.coord.note(fmt.Sprintf("利用者が承認カード(%s、タスク「%s」)をキャンセルしました。", ap.Kind, title))
 		return nil

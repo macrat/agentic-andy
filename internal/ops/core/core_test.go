@@ -54,6 +54,11 @@ func TestCSVRead(t *testing.T) {
 	if blank.Status != engine.Succeeded || !reflect.DeepEqual(blank.Output, map[string]any{"name": "a", "amount": "1", "3": "", "4": ""}) {
 		t.Fatalf("見出しのない列: %+v", blank)
 	}
+	clash := run(t, `{"steps": [{"id": "rows", "op": "csv.read", "args": {"path": "c.csv"}, "as": "rows"}], "output": "$rows[0]"}`,
+		map[string]string{"c.csv": "a,b,,3\n1,2,x,y\n"})
+	if clash.Status != engine.Succeeded || !reflect.DeepEqual(clash.Output, map[string]any{"a": "1", "b": "2", "3_": "x", "3": "y"}) {
+		t.Fatalf("見出しの番号と同じ見出し: %+v", clash)
+	}
 
 	bad := run(t, `{"steps": [{"id": "rows", "op": "csv.read", "args": {"path": "b.csv"}}]}`, map[string]string{"b.csv": "sku,qty\nA-1\n"})
 	if bad.Status != engine.Failed || !strings.Contains(bad.Error, "列の数") {

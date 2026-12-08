@@ -135,7 +135,7 @@ var csvRead = &engine.Op{
 		Name:    "csv.read",
 		Summary: "作業フォルダの CSV ファイル(UTF-8)を読む。既定では 1 行目を見出しとして、見出しをキーにしたオブジェクトの配列を返す",
 		Doc: `header を false にすると、1 行目も含めて、行ごとの文字列の配列を返す。引用符で囲んだ値(カンマや改行を含む値)も読める。` +
-			`先頭の BOM は除く。見出しが空の列は、列の番号(1 から)をキーにする。見出しのある CSV で、列の数が見出しと違う行があれば失敗する。CSV を書くときは、jq の @csv で行を作って file.write か artifact.save で書く。`,
+			`先頭の BOM は除く。見出しが空の列は、列の番号(1 から。ほかの列の見出しと同じなら末尾に _ を足す)をキーにする。見出しのある CSV で、列の数が見出しと違う行があれば失敗する。CSV を書くときは、jq の @csv で行を作って file.write か artifact.save で書く。`,
 		Args: []ArgSpec{{Name: "path", Type: TString, Required: true, Doc: "作業フォルダの中の相対パス"},
 			{Name: "header", Type: TBool, Literal: true, Doc: "1 行目を見出しにするか(既定 true)"}},
 		Output:    Union(csvRows, csvRecords),
@@ -188,7 +188,11 @@ func parseCSV(data []byte, header bool) (any, error) {
 	head := slices.Clone(records[0])
 	for i, h := range head {
 		if h == "" {
-			h = strconv.Itoa(i + 1) // 見出しのない列は列の番号(1 から)にする
+			// 見出しのない列は列の番号(1 から)にする。ほかの列の見出しと同じなら _ を足す。
+			h = strconv.Itoa(i + 1)
+			for slices.Contains(records[0], h) || slices.Contains(head[:i], h) {
+				h += "_"
+			}
 			head[i] = h
 		}
 		if slices.Contains(head[:i], h) {

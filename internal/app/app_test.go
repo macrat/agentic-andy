@@ -719,6 +719,15 @@ func TestFixWaitsForPendingFixedVersion(t *testing.T) {
 	if v, _ := a.ApprovalView(fixed.Approval); v.Status != store.ApprovalPending {
 		t.Fatalf("承認カード: %s", v.Status)
 	}
+	// 直したバージョンをキャンセルしたら、コーディネーターに直す依頼を伝え直す。
+	e.llm.Push(fakeai.Reply{Text: "直します"})
+	if err := a.Decide(fixed.Approval, DecisionCancel, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "直す依頼を伝え直さない", func() bool {
+		reqs := e.llm.Requests()
+		return len(reqs) > asked && strings.Contains(string(reqs[len(reqs)-1]), "修正")
+	})
 }
 
 // 調べ終えたが失敗カードを出す前に終了した失敗は、次に起動したときに調べ直さずに伝え直す。

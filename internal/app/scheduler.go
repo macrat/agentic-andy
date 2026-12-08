@@ -163,7 +163,7 @@ func (t *troubles) alert(a *App, key troubleKey, msg string, err error) bool {
 
 // start はタスクを起動する。起動できなければ、タスクが動かなかったことを利用者に知らせる。
 func (a *App) start(taskID string, trigger RunTrigger, file string) {
-	if _, err := a.StartTask(taskID, trigger, file); err != nil {
+	if _, err := a.StartTask(taskID, trigger, file); err != nil && !errors.Is(err, errDeleting) { // 消しているタスクは起動しないだけ
 		a.notify(fmt.Sprintf("タスク「%s」を起動できませんでした: %v", a.taskTitle(taskID), err))
 	}
 }
@@ -262,6 +262,9 @@ func (a *App) scanFolder(taskID string, trig Trigger, scan *folderScan) {
 			continue
 		}
 		_, err = a.StartTask(taskID, RunTrigger{Type: string(TriggerFolder)}, path)
+		if errors.Is(err, errDeleting) { // 消しているタスクには渡さない
+			return
+		}
 		if errors.Is(err, errClosing) { // 次の起動でまた渡す
 			if err := a.db.ForgetFolderFile(taskID, path); err != nil {
 				a.Alert(fmt.Sprintf("閉じる途中のため、タスク「%s」に監視フォルダのファイル %s を渡せず、次の起動で渡せるようにもできません", a.taskTitle(taskID), path), err)

@@ -414,7 +414,7 @@ func TestLinksIntoNamedIframe(t *testing.T) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		switch r.URL.Path {
 		case "/":
-			fmt.Fprint(w, `<a id="link" href="/framed" target="f">中へ</a>
+			fmt.Fprint(w, `<a id="link" href="/framed" target="f">中へ</a> <a id="top" href="/moved" target="top">移る</a>
 				<form action="/sent" target="f"><input name="q" value="1"><button id="go">送る</button></form>
 				<iframe name="f" src="/empty"></iframe>`)
 		default:
@@ -428,10 +428,13 @@ func TestLinksIntoNamedIframe(t *testing.T) {
 		{"id": "w1", "op": "browser.wait", "args": {"selector": "text=/framed"}},
 		{"id": "go", "op": "browser.click", "args": {"selector": "#go"}},
 		{"id": "w2", "op": "browser.wait", "args": {"selector": "text=/sent"}},
-		{"id": "url", "op": "browser.url", "as": "u"}
-	], "output": "$u.url"}`, srv.URL))
+		{"id": "url", "op": "browser.url", "as": "u"},
+		{"id": "top", "op": "browser.click", "args": {"selector": "#top"}},
+		{"id": "url2", "op": "browser.url", "as": "u2"}
+	], "output": "[$u.url, $u2.url]"}`, srv.URL))
 	out, j := testutil.Run(t, s, catalog(), testutil.NewServices())
-	if out.Status != engine.Succeeded || out.Output != srv.URL+"/" {
+	// フレームの名前でない target(window のプロパティと同じ名前の top など)は、新しいタブでなく同じタブで開く。
+	if out.Status != engine.Succeeded || !reflect.DeepEqual(out.Output, []any{srv.URL + "/", srv.URL + "/moved"}) {
 		t.Fatalf("%+v %+v", out, j.Events)
 	}
 }

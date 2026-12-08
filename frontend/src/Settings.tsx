@@ -12,18 +12,11 @@ export function Settings() {
   const [draft, setDraft] = useState<S>();
   // keys は入力中の API キー。接続先の行ごとに持つ(名前は入力の途中で変わるため)。
   const [keys, setKeys] = useState<string[]>([]);
-  // resync は、保存したので、次に読み直した設定を下書きにすること(読み直せなければ、保存した下書きのまま)。
-  const [resync, setResync] = useState(false);
   const [msg, setMsg] = useState<string>();
   const [error, setError] = useState<string>();
   // 保存では接続先につながるかを確かめるので時間がかかる。その間は保存し直させない。
   const [saving, setSaving] = useState(false);
-  useEffect(() => {
-    if (settings && (!draft || resync)) {
-      setDraft(settings);
-      setResync(false);
-    }
-  }, [settings]);
+  useEffect(() => { if (settings && !draft) setDraft(settings); }, [settings]);
   if (!draft) return <div class="page">{loadError && <div class="error-text">{loadError}</div>}</div>;
   const save = () => {
     setSaving(true);
@@ -31,7 +24,12 @@ export function Settings() {
     setError(undefined);
     // 失敗しても、保存できたもの(API キーなど)があるかもしれないので読み直す。入力は、直して保存し直せるよう残す。
     const byName = Object.fromEntries(draft.connections.flatMap((c, i) => (keys[i] ? [[c.name, keys[i]]] : [])));
-    api.saveSettings(draft, byName).then(() => { setKeys([]); setResync(true); setMsg("保存しました"); }, (e) => setError(errorText(e)))
+    // 保存できたら、保存した設定を読み直して下書きにする(読み直せなければ、保存した下書きのまま)。
+    api.saveSettings(draft, byName).then(async () => {
+      setKeys([]);
+      setMsg("保存しました");
+      setDraft(await api.settings().catch(() => draft));
+    }, (e) => setError(errorText(e)))
       .finally(() => { setSaving(false); reload(); });
   };
   // API キーを保存してあるかは、入力中の下書きではなく、最後に読んだ設定で示す。

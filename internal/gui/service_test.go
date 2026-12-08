@@ -198,7 +198,7 @@ func TestDecideAsTheFrontendSendsIt(t *testing.T) {
 
 // エクスポートで勧めるファイル名には、どの OS でもファイル名に使えない文字を入れない。
 func TestExportFileName(t *testing.T) {
-	for title, want := range map[string]string{"日報/週報": "日報_週報", `a:b*c?"<>|\d`: "a_b_c______d", " ..": "task", "応募の送信": "応募の送信"} {
+	for title, want := range map[string]string{"日報/週報": "日報_週報", `a:b*c?"<>|\d`: "a_b_c______d", " ..": "task", "応募の送信": "応募の送信", "con": "_con", "COM1.x": "_COM1.x", "COM10": "COM10"} {
 		if got := fileName(title); got != want {
 			t.Errorf("%q: %q(期待は %q)", title, got, want)
 		}

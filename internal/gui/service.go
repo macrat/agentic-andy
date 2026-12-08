@@ -200,6 +200,12 @@ func fileName(title string) string {
 	if name = strings.Trim(name, " ."); name == "" {
 		return "task"
 	}
+	// Windows で装置の名前になっているもの(CON、COM1 など)は、ファイル名に使えない。
+	base, _, _ := strings.Cut(strings.ToUpper(name), ".")
+	if slices.Contains([]string{"CON", "PRN", "AUX", "NUL"}, base) ||
+		len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && base[3] >= '1' && base[3] <= '9' {
+		name = "_" + name
+	}
 	return name
 }
 

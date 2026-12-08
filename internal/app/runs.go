@@ -126,7 +126,7 @@ func (a *App) startRun(run *store.Run, trigger RunTrigger, file string) (*store.
 		return nil, errors.Join(errClosing, os.RemoveAll(work))
 	}
 	if run.TaskID != "" && a.deleting[run.TaskID] > 0 {
-		return nil, errors.Join(errors.New("このタスクは削除しています"), os.RemoveAll(work))
+		return nil, errors.Join(errDeleting, os.RemoveAll(work))
 	}
 	if err := a.db.CreateRun(run); err != nil {
 		return nil, errors.Join(err, os.RemoveAll(work))
@@ -476,6 +476,7 @@ func (a *App) resumeIf(runID string, expect func(*store.Run) bool) error {
 var (
 	errRunEnded = errors.New("この実行は終わっています")
 	errClosing  = errors.New("アプリを閉じています")
+	errDeleting = errors.New("このタスクは削除しています")
 )
 
 // Cancel は実行を中止する。
@@ -578,6 +579,21 @@ func (a *App) versionActivated(taskID string) {
 		}
 	}
 	a.bus.Publish(TopicTasks, taskID)
+}
+
+// versionRejected は、タスクの直したバージョンが承認されなかったときに呼ぶ。そのバージョンを待っていた「修正」の実行は、
+// コーディネーターに直す依頼を伝え直す。
+func (a *App) versionRejected(taskID string) {
+	runs, err := a.db.OpenRuns(taskID)
+	if err != nil {
+		a.Alert(fmt.Sprintf("タスク「%s」の変更はキャンセルされましたが、修正を待つ実行を探せません", a.taskTitle(taskID)), err)
+		return
+	}
+	for _, r := range runs {
+		if awaitingFix(r) {
+			a.continueFix(r)
+		}
+	}
 }
 
 // cancelTaskRuns はタスクの終わっていない実行をすべて中止する(タスクを消すとき)。
