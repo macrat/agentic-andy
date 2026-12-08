@@ -272,6 +272,9 @@ func addEnums(t reflect.Type, types map[reflect.Type]*jsonschema.Schema) {
 	case reflect.Struct:
 		types[t] = nil // 循環を止める(For は nil を無視する)
 		for _, f := range reflect.VisibleFields(t) {
+			if !f.IsExported() && !f.Anonymous || f.Tag.Get("json") == "-" { // スキーマに入らない項目(encoding/json と同じ)
+				continue
+			}
 			addEnums(f.Type, types)
 		}
 		delete(types, t)

@@ -103,13 +103,15 @@ func (s *Service) SaveSettings(st app.Settings, keys map[string]string) error {
 	var changed []string
 	var keyErrs []error
 	for _, c := range st.Connections {
+		keySaved := false
 		if key := keys[c.Name]; key != "" {
 			if err := s.a.SetConnectionKey(c.Name, key); err != nil {
 				keyErrs = append(keyErrs, fmt.Errorf("接続 %s の API キーを保存できません: %w", c.Name, err))
-				continue
+			} else {
+				keySaved = true
 			}
-			changed = append(changed, c.Name)
-		} else if !slices.Contains(old.Connections, c) {
+		}
+		if keySaved || !slices.Contains(old.Connections, c) {
 			changed = append(changed, c.Name)
 		}
 	}
@@ -221,7 +223,7 @@ const maxFileName = 200
 // deviceNumber は、name が prefix に 1〜9 か ¹²³ を付けた装置の名前か。
 func deviceNumber(name, prefix string) bool {
 	n, ok := strings.CutPrefix(name, prefix)
-	return ok && utf8.RuneCountInString(n) == 1 && strings.ContainsAny(n, "123456789¹²³")
+	return ok && utf8.RuneCountInString(n) == 1 && strings.ContainsAny(n, "0123456789¹²³")
 }
 
 // ImportTask はファイルからタスクを取り込む。取り込んだタスクは承認を待つ。選ぶのをやめたら nil。

@@ -31,3 +31,19 @@ func TestAlerterWithoutOSNotifications(t *testing.T) {
 		t.Fatal("利用者が閉じたあとに同じトラブルが起きても出さない")
 	}
 }
+
+// アプリを終えたあとの知らせは、出さずに次の起動で知らせるよう残す。
+func TestAlerterAfterShutdown(t *testing.T) {
+	shown := 0
+	var recorded []string
+	n := &alerter{show: func() { shown++ }, record: func(err error) error { recorded = append(recorded, err.Error()); return nil },
+		lg: slog.New(slog.DiscardHandler)}
+	n.ready(func() []string { return nil })
+	if err := n.ServiceShutdown(); err != nil {
+		t.Fatal(err)
+	}
+	n.alert("閉じている間の知らせ")
+	if shown != 0 || len(recorded) != 1 || recorded[0] != "閉じている間の知らせ" {
+		t.Fatalf("shown=%d recorded=%v", shown, recorded)
+	}
+}
