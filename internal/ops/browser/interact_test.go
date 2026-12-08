@@ -406,3 +406,56 @@ func TestReloadDoesNotResendForms(t *testing.T) {
 		t.Fatalf("注文を %d 回送りました", n)
 	}
 }
+
+// iframe の名前を指すリンクとフォームは、ページごとではなく、その iframe で開く。
+func TestLinksIntoNamedIframe(t *testing.T) {
+	needBrowser(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		switch r.URL.Path {
+		case "/":
+			fmt.Fprint(w, `<a id="link" href="/framed" target="f">中へ</a>
+				<form action="/sent" target="f"><input name="q" value="1"><button id="go">送る</button></form>
+				<iframe name="f" src="/empty"></iframe>`)
+		default:
+			fmt.Fprintf(w, `<h1>%s</h1>`, r.URL.Path)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	s := testutil.Parse(t, fmt.Sprintf(`{"steps": [
+		{"id": "open", "op": "browser.open", "args": {"url": "%s/"}},
+		{"id": "link", "op": "browser.click", "args": {"selector": "#link"}},
+		{"id": "w1", "op": "browser.wait", "args": {"selector": "text=/framed"}},
+		{"id": "go", "op": "browser.click", "args": {"selector": "#go"}},
+		{"id": "w2", "op": "browser.wait", "args": {"selector": "text=/sent"}},
+		{"id": "url", "op": "browser.url", "as": "u"}
+	], "output": "$u.url"}`, srv.URL))
+	out, j := testutil.Run(t, s, catalog(), testutil.NewServices())
+	if out.Status != engine.Succeeded || out.Output != srv.URL+"/" {
+		t.Fatalf("%+v %+v", out, j.Events)
+	}
+}
+
+// clear は contenteditable の入力欄も消す。知らせるだけのダイアログ(alert)は、キャンセルしたとは記録しない。
+func TestClearEditableAndAlertLog(t *testing.T) {
+	needBrowser(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, `<div id="ed" contenteditable="true">前の文</div><button onclick="alert('保存しました')">保存</button>`)
+	}))
+	t.Cleanup(srv.Close)
+	s := testutil.Parse(t, fmt.Sprintf(`{"steps": [
+		{"id": "open", "op": "browser.open", "args": {"url": "%s/"}},
+		{"id": "type", "op": "browser.type", "args": {"selector": "#ed", "text": "新しい文", "clear": true}},
+		{"id": "read", "op": "browser.text", "args": {"selector": "#ed"}, "as": "v"},
+		{"id": "save", "op": "browser.click", "args": {"selector": "text=保存"}}
+	], "output": "$v"}`, srv.URL))
+	out, j := testutil.Run(t, s, catalog(), testutil.NewServices())
+	if out.Status != engine.Succeeded || out.Output != "新しい文" {
+		t.Fatalf("%+v %+v", out, j.Events)
+	}
+	logs := fmt.Sprint(j.Events)
+	if !strings.Contains(logs, "ダイアログ「保存しました」にOK しました") || strings.Contains(logs, "キャンセル") {
+		t.Fatalf("%s", logs)
+	}
+}

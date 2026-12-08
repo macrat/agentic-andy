@@ -206,9 +206,10 @@ var typeText = &engine.Op{
 			if clear {
 				// 人が消したときと同じく input を起こす。chromedp.Clear は空の textarea で失敗するため使わない。
 				ok, err := chromedp.Evaluate[bool](fmt.Sprintf(`(e => {
-					if (!("value" in e)) return false;
-					if (e.value !== "") {
-						e.value = "";
+					const editable = e.isContentEditable;
+					if (!editable && !("value" in e)) return false;
+					if ((editable ? e.textContent : e.value) !== "") {
+						if (editable) e.textContent = ""; else e.value = "";
 						e.dispatchEvent(new (e.ownerDocument.defaultView.Event)("input", {bubbles: true}));
 					}
 					return true;
@@ -275,10 +276,20 @@ var text = &engine.Op{
 		if err != nil {
 			return nil, err
 		}
-		if err := s.run(ctx, chromedp.WaitVisible(sel.one())); err != nil {
-			return nil, err
+		// 待ってから読むまでに要素が消えたら(すぐ消える知らせなど)、また待つ。
+		for range 3 {
+			if err := s.run(ctx, chromedp.WaitVisible(sel.one())); err != nil {
+				return nil, err
+			}
+			v, err := runValue(ctx, s, chromedp.Evaluate[*string](fmt.Sprintf("(e => e ? (%s)(e) : null)(%s)", textJS, sel.one())))
+			if err != nil {
+				return nil, err
+			}
+			if v != nil {
+				return *v, nil
+			}
 		}
-		return runValue(ctx, s, chromedp.Evaluate[string](fmt.Sprintf("(%s)(%s)", textJS, sel.one())))
+		return nil, fmt.Errorf("%s は、現れても読む前に消えてしまいます", sel)
 	},
 }
 

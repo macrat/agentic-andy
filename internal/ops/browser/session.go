@@ -49,9 +49,9 @@ type session struct {
 	// noResend は、履歴の移動と読み込み直しで移る先のページの URL。その URL への最初の読み込みがフォームの
 	// 送信(POST)なら、送信のやり直しなので止める(そのあとにページが自分で送るフォームは止めない)。
 	noResend string
-	trouble  error        // ページの見張りやダイアログへの答えで起きたエラー(次の操作のエラーとして返す)
-	dialog   dialogAnswer // 次に出るダイアログへの答え
-	dialogs  []string     // 出たダイアログのメッセージ(takeDialogs で読むまで)
+	trouble  error                                // ページの見張りやダイアログへの答えで起きたエラー(次の操作のエラーとして返す)
+	dialog   dialogAnswer                         // 次に出るダイアログへの答え
+	dialogs  []*page.EventJavascriptDialogOpening // 出たダイアログ(takeDialogs で読むまで)
 }
 
 // dialogAnswer は、ページが出したダイアログ(alert・confirm・prompt)への答え。既定は閉じる(キャンセル)。
@@ -185,7 +185,7 @@ func (s *session) init() error {
 				// 「このページを離れますか」は、離れる。断るとクリックしたリンクやフォームの送信が止まるため。
 				ans = dialogAnswer{accept: true}
 			} else {
-				s.dialogs = append(s.dialogs, d.Message)
+				s.dialogs = append(s.dialogs, d)
 			}
 			s.mu.Unlock()
 			// Listen の中ではコマンドを送れないので、別の goroutine で答える。
@@ -207,7 +207,23 @@ func (s *session) init() error {
 
 // sameTabJS は、新しいタブで開くはずのリンクとフォームを同じタブで開くスクリプト。
 const sameTabJS = `(() => {
-	const self = e => { if (e && e.target && e.target !== "_self") e.target = "_self" };
+	// 開く先が新しいウィンドウになるもの(_blank か、どのフレームの名前でもないもの)だけを同じタブにする
+	// (_top、_parent、iframe の名前を指すものは、そのまま指した所で開く)。
+	const frameNamed = t => {
+		try { if (window.top.frames[t]) return true } catch {}
+		try {
+			for (let w = window; ; w = w.parent) {
+				if (w.name === t || w.document.querySelector("iframe[name=\"" + CSS.escape(t) + "\"], frame[name=\"" + CSS.escape(t) + "\"]")) return true;
+				if (w === w.parent) return false;
+			}
+		} catch { return false }
+	};
+	const opensNew = t => {
+		const k = String(t || "").toLowerCase();
+		if (k === "" || k === "_self" || k === "_top" || k === "_parent") return false;
+		return k === "_blank" || !frameNamed(t);
+	};
+	const self = e => { if (e && opensNew(e.target)) e.target = "_self" };
 	// Shift や Ctrl を押しながらのクリックと、リンクの中ボタンのクリックは新しいウィンドウで開くので、同じタブで開く。
 	// 右クリックは何も開かない。
 	for (const type of ["click", "auxclick"]) document.addEventListener(type, e => {
@@ -226,7 +242,7 @@ const sameTabJS = `(() => {
 	}, true);
 	document.addEventListener("submit", e => {
 		self(e.target);
-		if (e.submitter && e.submitter.formTarget) e.submitter.formTarget = "_self";
+		if (e.submitter && opensNew(e.submitter.formTarget)) e.submitter.formTarget = "_self";
 	}, true);
 	const submit = HTMLFormElement.prototype.submit;
 	HTMLFormElement.prototype.submit = function () { self(this); return submit.call(this) };
@@ -374,8 +390,8 @@ func (s *session) answerDialogs(a dialogAnswer) {
 	s.dialog, s.dialogs = a, nil
 }
 
-// takeDialogs は、出たダイアログのメッセージを返して忘れ、答えを既定(閉じる)に戻す。
-func (s *session) takeDialogs() []string {
+// takeDialogs は、出たダイアログを返して忘れ、答えを既定(閉じる)に戻す。
+func (s *session) takeDialogs() []*page.EventJavascriptDialogOpening {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d := s.dialogs

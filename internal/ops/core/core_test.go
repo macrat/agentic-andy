@@ -48,6 +48,13 @@ func TestCSVRead(t *testing.T) {
 		t.Fatalf("見出しだけの CSV: %+v", empty)
 	}
 
+	// 表計算ソフトが書き出す、後ろに見出しのない列がある CSV も読める。
+	blank := run(t, `{"steps": [{"id": "rows", "op": "csv.read", "args": {"path": "s.csv"}, "as": "rows"}], "output": "$rows[0]"}`,
+		map[string]string{"s.csv": "name,amount,,\na,1,,\n"})
+	if blank.Status != engine.Succeeded || !reflect.DeepEqual(blank.Output, map[string]any{"name": "a", "amount": "1", "3": "", "4": ""}) {
+		t.Fatalf("見出しのない列: %+v", blank)
+	}
+
 	bad := run(t, `{"steps": [{"id": "rows", "op": "csv.read", "args": {"path": "b.csv"}}]}`, map[string]string{"b.csv": "sku,qty\nA-1\n"})
 	if bad.Status != engine.Failed || !strings.Contains(bad.Error, "列の数") {
 		t.Fatalf("列の数が違う行で失敗しません: %+v", bad)

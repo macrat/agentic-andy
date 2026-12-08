@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/input"
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 
 	"github.com/macrat/agentic-andy/internal/engine"
@@ -55,10 +56,13 @@ func act(ctx context.Context, c *engine.Call, s *session, args map[string]any, f
 	dialogs := s.takeDialogs()
 	for _, d := range dialogs {
 		answer := "キャンセルしました"
-		if dialogAnswerOf(args).accept {
+		switch {
+		case d.Type == page.DialogTypeAlert:
+			answer = "OK しました" // 知らせるだけのダイアログは、閉じるしかない
+		case dialogAnswerOf(args).accept:
 			answer = "OK しました"
 		}
-		c.Log("ダイアログ「"+d+"」に"+answer, nil)
+		c.Log("ダイアログ「"+d.Message+"」に"+answer, nil)
 	}
 	if err != nil {
 		return nil, err
@@ -66,7 +70,7 @@ func act(ctx context.Context, c *engine.Call, s *session, args map[string]any, f
 	if len(dialogs) == 0 {
 		return nil, nil
 	}
-	return dialogs[0], nil
+	return dialogs[0].Message, nil
 }
 
 var mouseButtons = map[string]input.MouseButton{"left": input.MouseButtonLeft, "right": input.MouseButtonRight, "middle": input.MouseButtonMiddle}
