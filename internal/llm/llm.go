@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"unicode"
 )
 
 // Image は会話に添える画像。MIME は image/png か image/jpeg。
@@ -69,18 +68,65 @@ type Client interface {
 // ErrNoModelList は、接続先にモデルの一覧の API がないこと。つながってはいる。
 var ErrNoModelList = errors.New("接続先はモデルの一覧を返しません")
 
-// modelNotFound は、エラーの返事の本文が、モデルがないという内容か。本文の中の URL やパス(/ で始まる語と :// を
-// 含む語)は見ない(要求の URL が入っていることがある)。
-func modelNotFound(body string) bool {
-	words := strings.FieldsFunc(strings.ToLower(body), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_-./:", r)
-	})
-	words = slices.DeleteFunc(words, func(w string) bool { return strings.HasPrefix(w, "/") || strings.Contains(w, "://") })
-	t := strings.Join(words, " ")
-	if !strings.Contains(t, "model") {
-		return false
+// errorTexts は、エラーの返事の本文(JSON)の、エラーの文と種類を入れる項目(error.message・error.type・error.code・
+// 文字列の error・detail・message)。ほかの項目(要求の URL など)は返さない。JSON でなければ空。
+func errorTexts(body []byte) []string {
+	var v struct {
+		Error   json.RawMessage `json:"error"`
+		Detail  json.RawMessage `json:"detail"`
+		Message json.RawMessage `json:"message"`
 	}
-	return slices.ContainsFunc([]string{"not found", "not_found", "not exist", "unknown", "no such", "required", "missing"},
+	if json.Unmarshal(body, &v) != nil {
+		return nil
+	}
+	var inner struct {
+		Message json.RawMessage `json:"message"`
+		Type    json.RawMessage `json:"type"`
+		Code    json.RawMessage `json:"code"`
+	}
+	_ = json.Unmarshal(v.Error, &inner) // error がオブジェクトでなければ空のまま
+	var texts []string
+	for _, raw := range []json.RawMessage{v.Error, v.Detail, v.Message, inner.Message, inner.Type, inner.Code} {
+		if t := messageText(raw); t != "" {
+			texts = append(texts, t)
+		}
+	}
+	return texts
+}
+
+// messageText は、エラーの文の項目の値を文にする。文字列か、文字列や {"msg": ...}・{"message": ...} の配列
+// (検証のエラーを並べるサーバーの形)を受け付ける。
+func messageText(raw json.RawMessage) string {
+	var t string
+	if json.Unmarshal(raw, &t) == nil {
+		return t
+	}
+	var list []json.RawMessage
+	if json.Unmarshal(raw, &list) != nil {
+		return ""
+	}
+	var parts []string
+	for _, item := range list {
+		var o struct{ Msg, Message string }
+		if json.Unmarshal(item, &t) == nil {
+			parts = append(parts, t)
+		} else if json.Unmarshal(item, &o) == nil && o.Msg+o.Message != "" {
+			parts = append(parts, o.Msg+o.Message)
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+// modelNotFound は、エラーの文と種類(errorTexts など)が、モデルがない・知らない・要るという内容か。
+// モデルの語は model・models か、models/ で始まる名前(Google の形)。
+func modelNotFound(texts []string) bool {
+	t := strings.ToLower(strings.Join(texts, " "))
+	model := slices.ContainsFunc(strings.Fields(t), func(w string) bool {
+		w = strings.Trim(w, "\"'`()[]{},.:;")
+		return w == "model" || w == "models" || strings.HasPrefix(w, "models/")
+	})
+	return strings.Contains(t, "model_not_found") || model && slices.ContainsFunc(
+		[]string{"not found", "not_found", "does not exist", "doesn't exist", "unknown model", "no such model", "invalid model", "model is required", "model required"},
 		func(w string) bool { return strings.Contains(t, w) })
 }
 

@@ -55,35 +55,24 @@ func errorObject(req *http.Request, next option.MiddlewareNext) (*http.Response,
 	}
 	body, err := io.ReadAll(res.Body)
 	res.Body.Close()
-	if err != nil {
-		return nil, err
-	}
 	res.Body = io.NopCloser(bytes.NewReader(body))
 	var v map[string]json.RawMessage
-	if json.Unmarshal(body, &v) != nil || v == nil {
-		return res, nil
+	if err != nil || json.Unmarshal(body, &v) != nil || v == nil {
+		return res, nil // 読めた分を SDK に渡す(ステータスは残る)
 	}
 	var obj map[string]json.RawMessage
 	isObj := json.Unmarshal(v["error"], &obj) == nil && obj != nil
-	text := func(raw json.RawMessage) string {
-		var t string
-		json.Unmarshal(raw, &t)
-		return t
-	}
-	if isObj && text(obj["message"]) != "" {
+	if isObj && messageText(obj["message"]) != "" {
 		return res, nil
 	}
-	msg := text(v["message"])
-	for _, k := range []string{"detail", "error"} { // 文字列の error は、ステータスの名前だけのことがあるので後に回す
-		if msg == "" {
-			msg = text(v[k])
+	var msg string
+	for _, k := range []string{"message", "detail", "error"} { // 文字列の error はステータスの名前だけのことがあるので後に回す
+		if t := messageText(v[k]); msg == "" && !strings.EqualFold(t, http.StatusText(res.StatusCode)) {
+			msg = t
 		}
 	}
-	if msg == "" {
-		if _, ok := v["error"]; !ok || isObj {
-			return res, nil // SDK が読める
-		}
-		msg = http.StatusText(res.StatusCode)
+	if _, ok := v["error"]; msg == "" && (!ok || isObj) {
+		return res, nil // SDK が読める
 	}
 	if !isObj {
 		obj = map[string]json.RawMessage{}
@@ -266,23 +255,10 @@ func openAIStatus(err error) int {
 	return 0
 }
 
-// aboutModel は、モデルがないというエラーか。
+// aboutModel は、モデルがないというエラーか。OpenAI の形でない返事の文も、errorObject が error.message に入れている。
 func aboutModel(err error) bool {
 	apierr := (*openai.Error)(nil)
-	if !errors.As(err, &apierr) {
-		return false
-	}
-	if apierr.Code == "model_not_found" {
-		return true
-	}
-	// RawJSON は error の中身だけなので、返事の本文の全体を読む(detail だけを返すサーバーもある)。
-	// SDK は本文を読み直せる形で Response に戻しているので、読んだあとも同じ形に戻す。
-	if apierr.Response == nil || apierr.Response.Body == nil {
-		return false
-	}
-	body, rerr := io.ReadAll(apierr.Response.Body)
-	apierr.Response.Body = io.NopCloser(bytes.NewReader(body))
-	return rerr == nil && modelNotFound(string(body))
+	return errors.As(err, &apierr) && modelNotFound([]string{apierr.Message, apierr.Type, apierr.Code})
 }
 
 // notFound は、API がない(404・405)という返事か。
