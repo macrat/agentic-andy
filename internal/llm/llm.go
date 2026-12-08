@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -68,9 +69,9 @@ type Client interface {
 // ErrNoModelList は、接続先にモデルの一覧の API がないこと。つながってはいる。
 var ErrNoModelList = errors.New("接続先はモデルの一覧を返しません")
 
-// errorTexts は、エラーの返事の本文(JSON)の、エラーの文と種類を入れる項目(error.message・error.type・error.code・
-// 文字列の error・detail・message・errors)。ほかの項目(要求の URL など)は返さない。JSON でなければ空。
-func errorTexts(body []byte) []string {
+// errorTexts は、エラーの返事の本文(JSON)の、エラーの文の項目(文字列の error・errors・detail・message・
+// error.message)と種類の項目(error.type・error.code)。ほかの項目(要求の URL など)は返さない。JSON でなければ空。
+func errorTexts(body []byte) (messages, kinds []string) {
 	var v struct {
 		Error   json.RawMessage `json:"error"`
 		Errors  json.RawMessage `json:"errors"`
@@ -78,7 +79,7 @@ func errorTexts(body []byte) []string {
 		Message json.RawMessage `json:"message"`
 	}
 	if json.Unmarshal(body, &v) != nil {
-		return nil
+		return nil, nil
 	}
 	var inner struct {
 		Message json.RawMessage `json:"message"`
@@ -86,17 +87,22 @@ func errorTexts(body []byte) []string {
 		Code    json.RawMessage `json:"code"`
 	}
 	_ = json.Unmarshal(v.Error, &inner) // error がオブジェクトでなければ空のまま
-	var texts []string
-	for _, raw := range []json.RawMessage{v.Error, v.Errors, v.Detail, v.Message, inner.Message, inner.Type, inner.Code} {
+	for _, raw := range []json.RawMessage{v.Error, v.Errors, v.Detail, v.Message, inner.Message} {
 		if t := messageText(raw); t != "" {
-			texts = append(texts, t)
+			messages = append(messages, t)
 		}
 	}
-	return texts
+	for _, raw := range []json.RawMessage{inner.Type, inner.Code} {
+		var t string
+		if json.Unmarshal(raw, &t) == nil && t != "" {
+			kinds = append(kinds, t)
+		}
+	}
+	return messages, kinds
 }
 
 // messageText は、エラーの文の項目の値を文にする。文字列か、文字列や {"msg": ...}・{"message": ...} の配列
-// (検証のエラーを並べるサーバーの形)を受け付ける。
+// (検証のエラーを並べるサーバーの形。loc があれば項目の名前を前に付ける)を受け付ける。
 func messageText(raw json.RawMessage) string {
 	var t string
 	if json.Unmarshal(raw, &t) == nil {
@@ -109,9 +115,15 @@ func messageText(raw json.RawMessage) string {
 	var parts []string
 	for _, item := range list {
 		var s string
-		var o struct{ Msg, Message string }
+		var o struct {
+			Msg, Message string
+			Loc          []any // 検証のエラーの項目の場所(["body", "model"] など)。最後が項目の名前
+		}
 		if json.Unmarshal(item, &s) != nil && json.Unmarshal(item, &o) == nil {
 			s = o.Msg + o.Message
+			if n := len(o.Loc); n > 0 && s != "" {
+				s = fmt.Sprint(o.Loc[n-1]) + ": " + s
+			}
 		}
 		if s != "" {
 			parts = append(parts, s)
@@ -120,17 +132,24 @@ func messageText(raw json.RawMessage) string {
 	return strings.Join(parts, "; ")
 }
 
-// modelNotFound は、エラーの文と種類(errorTexts)が、モデルがない・知らない・要るという内容か。
-// モデルの語は model か、models/ で始まる名前(Google の形)。models だけの語は、一覧の API の名前のことがあるので数えない。
-func modelNotFound(texts []string) bool {
-	t := strings.ToLower(strings.Join(texts, " "))
-	model := slices.ContainsFunc(strings.Fields(t), func(w string) bool {
-		w = strings.Trim(w, "\"'`()[]{},.:;")
-		return w == "model" || strings.HasPrefix(w, "models/")
-	})
-	return strings.Contains(t, "model_not_found") || model && slices.ContainsFunc(
-		[]string{"not found", "not_found", "not exist", "unknown", "no such", "invalid", "required", "missing"},
-		func(w string) bool { return strings.Contains(t, w) })
+// aboutMissingModel は、文の中で、モデルの語(model か、models/ で始まる名前)と、ない・知らない・要るという言い方が
+// 近くにあるか。models だけの語は、一覧の API の名前のことがあるので数えない。
+var aboutMissingModel = regexp.MustCompile(`(?i)(\bmodel\b|\bmodels/)[^;\n]{0,40}?(not[ _-]?found|not exist|unknown|no such|required|missing)|` +
+	`(not[ _-]?found|unknown|no such|required|missing)[^;\n]{0,20}?\bmodel\b`)
+
+// modelNotFound は、エラーの返事の本文が、モデルがない・知らない・要るという内容か。
+func modelNotFound(body []byte) bool {
+	messages, kinds := errorTexts(body)
+	if slices.Contains(kinds, "model_not_found") {
+		return true
+	}
+	for _, m := range messages {
+		// Anthropic の形は、種類が not_found_error で、文が「model: モデルの名前」。
+		if aboutMissingModel.MatchString(m) || slices.Contains(kinds, "not_found_error") && strings.HasPrefix(m, "model:") {
+			return true
+		}
+	}
+	return false
 }
 
 // withoutModelList は、モデルの一覧を読めなかったとき(一覧の API がない 404・405 か、鍵に一覧を読む権限がない 403)に、

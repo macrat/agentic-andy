@@ -67,7 +67,7 @@ func errorObject(req *http.Request, next option.MiddlewareNext) (*http.Response,
 	var obj map[string]json.RawMessage
 	isObj := json.Unmarshal(v["error"], &obj) == nil && obj != nil
 	var current string
-	if isObj && json.Unmarshal(obj["message"], &current) == nil && current != "" {
+	if isObj && json.Unmarshal(obj["message"], &current) == nil && current != "" && !strings.EqualFold(current, http.StatusText(res.StatusCode)) {
 		return res, nil
 	}
 	// 文の項目をすべてつなぐ。ステータスの名前だけの文(文字列の error に多い)は除く。
@@ -277,7 +277,7 @@ func aboutModel(err error) bool {
 	// Response に戻しているので、読んだあとも同じ形に戻す。
 	body, rerr := io.ReadAll(apierr.Response.Body)
 	apierr.Response.Body = io.NopCloser(bytes.NewReader(body))
-	return rerr == nil && modelNotFound(errorTexts(body))
+	return rerr == nil && modelNotFound(body)
 }
 
 // notFound は、API がない(404・405)という返事か。
