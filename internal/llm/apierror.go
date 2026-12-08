@@ -72,16 +72,24 @@ func messageText(raw json.RawMessage) string {
 	return strings.Join(parts, "; ")
 }
 
-// aboutMissingModel は、文の中で、モデルの語(model か、models/ で始まる名前。パスの一部は除く)と、ない・知らない・
-// 要るという言い方が、同じ文(「. 」・「;」・改行で区切る)の近くにあるか。models だけの語は、一覧の API の名前の
-// ことがあるので数えない。モデルの名前の点(llama3.2 など)では区切らない。
+// aboutMissingModel は、文が、モデルがない・知らない・要るという形か。決まった形だけを受け付ける(取りこぼすと、
+// 接続の確かめでサーバーの文がそのままエラーとして見える。誤って受け付けると、URL のまちがいを見逃す)。
+//   - model の語、あればその名前(引用符で囲んだものか、空白までの一語)、言い方(model "x" not found、
+//     The model does not exist、params.model is required、model-not-found など)
+//   - models/ で始まる名前と言い方(Google の形の models/x is not found)
+//   - 言い方とすぐ後の model(unknown model、no such model など)
+//
+// パスの一部(/model/・/models/)は数えない。
 var aboutMissingModel = func() *regexp.Regexp {
 	const (
-		word   = "(?:^|[\\s\"'`(\\[{:,])(?:model\\b|models/)"
-		phrase = "(?:not[ _-]?found|not exist|unknown|no such|invalid|required|missing)"
-		gap    = "(?:[^;\\n.]|\\.\\S)"
+		before = "(?:^|[^/\\w])"
+		name   = "(?:\"[^\"]*\"|'[^']*'|`[^`]*`|[^\\s,;]+)"
+		after  = "(?:(?:is|was)\\s+)?(?:not[\\s_-]?found|(?:does\\s+)?not\\s+exist|unknown|required|missing)"
 	)
-	return regexp.MustCompile("(?i)" + word + gap + "{0,60}?" + phrase + "|" + phrase + gap + "{0,20}?" + word)
+	return regexp.MustCompile("(?i)" +
+		before + "model\\b(?:[\\s:=]+" + name + ")?[\\s_.:-]+" + after + "|" +
+		before + "models/\\S*\\s+" + after + "|" +
+		before + "(?:unknown|invalid|no\\s+such|missing)\\s+model\\b")
 }()
 
 // fieldName は、検証のエラーの loc の項目の名前(配列なら最後の要素、文字列なら最後の . の後)。
@@ -95,15 +103,19 @@ func fieldName(loc json.RawMessage) string {
 	return t[strings.LastIndex(t, ".")+1:]
 }
 
-// statusName は、文が HTTP のステータスの名前(Bad Request など)だけか。中身のないエラーの文として扱う。
-func statusName(t string) bool {
+// statusNames は、HTTP のステータスの名前(小文字)。
+var statusNames = func() map[string]bool {
+	m := map[string]bool{}
 	for code := 100; code < 600; code++ {
-		if name := http.StatusText(code); name != "" && strings.EqualFold(t, name) {
-			return true
+		if name := http.StatusText(code); name != "" {
+			m[strings.ToLower(name)] = true
 		}
 	}
-	return false
-}
+	return m
+}()
+
+// statusName は、文が HTTP のステータスの名前(Bad Request など)だけか。中身のないエラーの文として扱う。
+func statusName(t string) bool { return statusNames[strings.ToLower(t)] }
 
 // modelNotFound は、エラーの返事の本文が、モデルがない・知らない・要るという内容か。
 func modelNotFound(body []byte) bool {
