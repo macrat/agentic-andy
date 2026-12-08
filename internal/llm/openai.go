@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -96,8 +97,14 @@ func (c *openAIClient) Chat(ctx context.Context, req Request) (*Response, error)
 		if tc.Type != "" && tc.Type != "function" {
 			continue
 		}
+		id := tc.ID
+		if id == "" { // ID を付けない互換サーバーがある。答えを呼び出しに結び付けるため、こちらで付ける
+			b := make([]byte, 8)
+			rand.Read(b)
+			id = fmt.Sprintf("call_%x", b)
+		}
 		out.ToolCalls = append(out.ToolCalls, ToolCall{
-			ID:   tc.ID,
+			ID:   id,
 			Name: tc.Function.Name,
 			Args: parseArgs(tc.Function.Arguments),
 		})
@@ -158,7 +165,11 @@ var notChat = []string{"embedding", "tts", "whisper", "transcribe", "dall-e", "i
 	"-pro", "codex", "computer-use", "deep-research"}
 
 // chatModel は、Chat Completions で使えそうなモデルか。ファインチューニングしたモデル(ft:元のモデル:...)は元のモデルで決める。
+// 提供元の付いた名前(google/gemini-2.5-pro のように、OpenAI の形の URL で別のサーバーにつないだもの)は、OpenAI の名前の決まりで決めない。
 func chatModel(id string) bool {
+	if strings.Contains(id, "/") {
+		return true
+	}
 	if base, ok := strings.CutPrefix(id, "ft:"); ok {
 		id, _, _ = strings.Cut(base, ":")
 	}
@@ -173,25 +184,25 @@ func (c *openAIClient) Models(ctx context.Context) ([]string, error) {
 			names = append(names, id)
 		}
 	}
-	// OpenAI 互換のサーバーには、一覧の API がないものがある。URL のまちがいと見分けるため、答えを作る API があるかを確かめる。
-	if c.compatible && notFound(it.Err()) {
-		// 空の要求なので、API があれば要求のエラーが返る(要求のエラーは、やり直しても同じ)。
-		_, err := c.client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{}, option.WithMaxRetries(0))
-		// モデルがないという 404 を返すサーバーもある(Ollama など)。それは API があるということ。
-		if notFound(err) && !aboutModel(err) {
-			return nil, explainOpenAI(it.Err())
-		}
-		// 鍵が違う・使えない・混んでいる・相手が動いていないときは、つながっているとはいえない。
-		if apierr := (*openai.Error)(nil); errors.As(err, &apierr) && (apierr.StatusCode == http.StatusUnauthorized || apierr.StatusCode == http.StatusForbidden ||
-			apierr.StatusCode == http.StatusTooManyRequests || apierr.StatusCode >= 500) {
-			return nil, explainOpenAI(err)
-		}
-		if apierr := (*openai.Error)(nil); err != nil && !errors.As(err, &apierr) { // 返事がない
-			return nil, err
-		}
-		return nil, ErrNoModelList
+	if err := it.Err(); err != nil {
+		// OpenAI 互換のサーバーには、一覧の API がないものがある。OpenAI の鍵には、一覧を読む権限のないものがある。
+		return nil, explainOpenAI(withoutModelList(err, openAIStatus, func() error {
+			_, err := c.client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{}, option.WithMaxRetries(0))
+			return err
+		}, func(err error) bool {
+			// モデルがないという 404 を返すサーバーもある(Ollama など)。それは API があるということ。
+			return notFound(err) && !aboutModel(err)
+		}))
 	}
-	return names, explainOpenAI(it.Err())
+	return names, nil
+}
+
+// openAIStatus は API のエラーの HTTP のステータス。返事がなければ 0。
+func openAIStatus(err error) int {
+	if apierr := (*openai.Error)(nil); errors.As(err, &apierr) {
+		return apierr.StatusCode
+	}
+	return 0
 }
 
 // aboutModel は、モデルがないというエラーか(OpenAI の形の error.message で、model と not found を含む)。
@@ -206,6 +217,6 @@ func aboutModel(err error) bool {
 
 // notFound は、API がない(404・405)という返事か。
 func notFound(err error) bool {
-	apierr := (*openai.Error)(nil)
-	return errors.As(err, &apierr) && (apierr.StatusCode == http.StatusNotFound || apierr.StatusCode == http.StatusMethodNotAllowed)
+	s := openAIStatus(err)
+	return s == http.StatusNotFound || s == http.StatusMethodNotAllowed
 }

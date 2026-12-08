@@ -205,11 +205,11 @@ func TestModels(t *testing.T) {
 		want                 []string
 	}{
 		// OpenAI は答えを作れないモデル(埋め込み・音声など)を除く。
-		{"openai", "/models", `{"object": "list", "data": [{"id": "gpt-a", "object": "model"}, {"id": "text-embedding-3-small", "object": "model"}, {"id": "tts-1", "object": "model"}, {"id": "o3-pro", "object": "model"}, {"id": "gpt-b", "object": "model"}, {"id": "ft:gpt-b:org:image-captioner:x", "object": "model"}]}`, []string{"gpt-a", "gpt-b", "ft:gpt-b:org:image-captioner:x"}},
+		{"openai", "/models", `{"object": "list", "data": [{"id": "gpt-a", "object": "model"}, {"id": "text-embedding-3-small", "object": "model"}, {"id": "tts-1", "object": "model"}, {"id": "o3-pro", "object": "model"}, {"id": "gpt-b", "object": "model"}, {"id": "ft:gpt-b:org:image-captioner:x", "object": "model"}, {"id": "google/gemini-2.5-pro", "object": "model"}]}`, []string{"gpt-a", "gpt-b", "ft:gpt-b:org:image-captioner:x", "google/gemini-2.5-pro"}},
 		{"openai-compatible", "/models", `{"object": "list", "data": [{"id": "local-llm", "object": "model"}]}`, []string{"local-llm"}},
 		{"anthropic", "/v1/models", `{"data": [{"id": "claude-a", "type": "model", "display_name": "A", "created_at": "2026-01-01T00:00:00Z"}], "has_more": false, "first_id": "claude-a", "last_id": "claude-a"}`, []string{"claude-a"}},
 		// Google は文章を作れないモデル(埋め込みなど)を除き、"models/" を外す。
-		{"google", "/models", `{"models": [{"name": "models/gemini-a", "supportedGenerationMethods": ["generateContent", "countTokens"]}, {"name": "models/embedding", "supportedGenerationMethods": ["embedContent"]}]}`, []string{"gemini-a"}},
+		{"google", "/models", `{"models": [{"name": "models/gemini-a", "supportedGenerationMethods": ["generateContent", "countTokens"]}, {"name": "models/embedding", "supportedGenerationMethods": ["embedContent"]}, {"name": "models/gemini-a-preview-tts", "supportedGenerationMethods": ["generateContent"]}, {"name": "models/gemini-a-image", "supportedGenerationMethods": ["generateContent"]}]}`, []string{"gemini-a"}},
 	}
 	for _, c := range cases {
 		t.Run(c.provider, func(t *testing.T) {
@@ -306,5 +306,54 @@ func TestCompatibleWithoutModelList(t *testing.T) {
 				t.Fatalf("%v", err)
 			}
 		})
+	}
+}
+
+// Anthropic 互換で一覧の API がないゲートウェイと、一覧を読む権限のない OpenAI の鍵も、答えを作る API が使えれば
+// ErrNoModelList(つながっている)とする。
+func TestModelListUnavailable(t *testing.T) {
+	for _, c := range []struct {
+		name, provider, suffix string
+		listStatus, chatStatus int
+		noList                 bool
+	}{
+		{"Anthropic 互換で一覧がない", "anthropic", "", http.StatusNotFound, http.StatusBadRequest, true},
+		{"Anthropic 互換で答えを作る API もない", "anthropic", "", http.StatusNotFound, http.StatusNotFound, false},
+		{"OpenAI の一覧を読めない鍵", "openai", "/v1", http.StatusForbidden, http.StatusBadRequest, true},
+		{"OpenAI の使えない鍵", "openai", "/v1", http.StatusForbidden, http.StatusForbidden, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			url := newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasSuffix(r.URL.Path, "/models") {
+					w.WriteHeader(c.listStatus)
+				} else {
+					w.WriteHeader(c.chatStatus)
+				}
+				io.WriteString(w, `{"type": "error", "error": {"type": "x", "message": "x"}}`)
+			}))
+			cl, err := llm.New(c.provider, url+c.suffix, "k", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = cl.Models(context.Background())
+			if errors.Is(err, llm.ErrNoModelList) != c.noList || err == nil {
+				t.Fatalf("%v", err)
+			}
+		})
+	}
+}
+
+// ID を付けずにツールを呼ぶ OpenAI 互換のサーバーでも、呼び出しごとに違う ID を付ける(答えを呼び出しに結び付けるため)。
+func TestToolCallsWithoutID(t *testing.T) {
+	_, url := newRecorder(t, `{"id": "x", "object": "chat.completion", "created": 0, "model": "m", "choices": [{"index": 0, "finish_reason": "tool_calls",
+		"message": {"role": "assistant", "content": "", "tool_calls": [{"type": "function", "function": {"name": "a", "arguments": "{}"}}, {"type": "function", "function": {"name": "b", "arguments": "{}"}}]}}]}`)
+	cl, _ := llm.New(llm.ProviderOpenAICompatible, url, "", nil)
+	res, err := cl.Chat(context.Background(), llm.Request{Model: "m", Messages: []llm.Message{{Role: "user", Text: "やって"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.ToolCalls) != 2 || res.ToolCalls[0].ID == "" || res.ToolCalls[0].ID == res.ToolCalls[1].ID {
+		t.Fatalf("%+v", res.ToolCalls)
 	}
 }

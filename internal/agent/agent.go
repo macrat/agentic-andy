@@ -162,7 +162,7 @@ func (a *Agent) RunStructured(ctx context.Context, history []llm.Message, schema
 	if err != nil {
 		return history, "", err
 	}
-	if res.Text == "" && len(res.ToolCalls) > 0 {
+	if len(res.ToolCalls) > 0 {
 		return history, "", errors.New("LLM が、JSON で答える代わりにツールを呼ぼうとしました")
 	}
 	return history, res.Text, nil
@@ -184,7 +184,11 @@ func (a *Agent) Run(ctx context.Context, history []llm.Message) ([]llm.Message, 
 			return history, res.Text, nil
 		}
 		for _, call := range res.ToolCalls {
-			history = append(history, llm.Message{Role: "tool", ToolCallID: call.ID, ToolName: call.Name, Text: a.call(ctx, history, call)})
+			out := "中止されました" // 中止されたら、残りのツールは呼ばない
+			if ctx.Err() == nil {
+				out = a.call(ctx, history, call)
+			}
+			history = append(history, llm.Message{Role: "tool", ToolCallID: call.ID, ToolName: call.Name, Text: out})
 		}
 	}
 	return history, "", ErrTooManyTurns
@@ -292,12 +296,20 @@ func ForLLM(s *jsonschema.Schema) map[string]any {
 }
 
 // simplify は、JSON Schema の一部しか受け付けない LLM(Gemini など)に合わせる。
-// Go の nil を表す ["null", "array"] のような型の配列を "array" にし、任意の値を表す true のスキーマを {} にする。
+// Go の nil を表す ["null", "array"] のような型の配列を "array" に(*any の ["null"] は型なしに)し、任意の値を表す true のスキーマを {} にする。
 func simplify(v any) {
 	switch v := v.(type) {
 	case map[string]any:
-		if ts, ok := v["type"].([]any); ok && len(ts) == 2 && ts[0] == "null" {
-			v["type"] = ts[1]
+		if ts, ok := v["type"].([]any); ok && len(ts) > 0 && ts[0] == "null" {
+			// Go の nil を表す先頭の null を外す(*any の ["null"] は、どんな値でもよいことにする)。
+			switch ts = ts[1:]; len(ts) {
+			case 0:
+				delete(v, "type")
+			case 1:
+				v["type"] = ts[0]
+			default:
+				v["type"] = ts
+			}
 		}
 		for _, k := range []string{"items", "additionalProperties"} {
 			if v[k] == true {

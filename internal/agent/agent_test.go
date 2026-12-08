@@ -115,6 +115,7 @@ func TestSchemaForLLMIsPlain(t *testing.T) {
 		List  []any          `json:"list"`
 		Names []string       `json:"names"`
 		Q     map[string]any `json:"q"`
+		X     *any           `json:"x,omitempty"`
 	}
 	b, err := json.Marshal(SchemaFor[args]())
 	if err != nil {
@@ -122,5 +123,27 @@ func TestSchemaForLLMIsPlain(t *testing.T) {
 	}
 	if got := string(b); strings.Contains(got, "true") || strings.Contains(got, `"null"`) {
 		t.Fatalf("%s", got)
+	}
+}
+
+// 中止されたら、同じ答えの残りのツールは呼ばない。
+func TestCanceledRunSkipsRemainingTools(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ran := false
+	stop := NewTool("stop", "止める", func(context.Context, echoArgs) (string, error) { cancel(); return "止めた", nil })
+	after := NewTool("after", "あと", func(context.Context, echoArgs) (string, error) { ran = true; return "", nil })
+	llmc := &script{replies: []*llm.Response{
+		{ToolCalls: []llm.ToolCall{load("1", "stop", "after")}},
+		{ToolCalls: []llm.ToolCall{{ID: "2", Name: "stop", Args: json.RawMessage(`{}`)}, {ID: "3", Name: "after", Args: json.RawMessage(`{}`)}}},
+		{Text: "おわり"},
+	}}
+	ag := &Agent{Client: llmc, Tools: []*Tool{stop, after}}
+	history, _, _ := ag.Run(ctx, []llm.Message{{Role: "user", Text: "やって"}})
+	if ran {
+		t.Fatal("中止したあとでツールを呼びました")
+	}
+	if last := history[len(history)-2]; last.ToolCallID != "3" || last.Text != "中止されました" {
+		t.Fatalf("%+v", last)
 	}
 }

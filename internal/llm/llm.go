@@ -67,6 +67,31 @@ type Client interface {
 // ErrNoModelList は、接続先にモデルの一覧の API がないこと。つながってはいる。
 var ErrNoModelList = errors.New("接続先はモデルの一覧を返しません")
 
+// withoutModelList は、モデルの一覧を読めなかったとき(一覧の API がない 404・405 か、鍵に一覧を読む権限がない 403)に、
+// 答えを作る API に空の要求を送って(probe)、URL のまちがいや使えない鍵と見分ける。答えを作る API があり鍵も使えるなら
+// ErrNoModelList。status はエラーの HTTP のステータス(返事がなければ 0)、missing は答えを作る API がないという返事か。
+func withoutModelList(listErr error, status func(error) int, probe func() error, missing func(error) bool) error {
+	switch status(listErr) {
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusForbidden:
+	default:
+		return listErr
+	}
+	// 空の要求なので、API があれば要求のエラーが返る(要求のエラーは、やり直しても同じ)。
+	err := probe()
+	switch s := status(err); {
+	case err == nil:
+		return ErrNoModelList
+	case s == 0: // 返事がない
+		return err
+	case missing(err):
+		return listErr
+	case s == http.StatusUnauthorized || s == http.StatusForbidden || s == http.StatusTooManyRequests || s >= 500:
+		// 鍵が違う・使えない・混んでいる・相手が動いていないときは、つながっているとはいえない。
+		return err
+	}
+	return ErrNoModelList
+}
+
 // New に渡せるプロバイダーの名前。
 const (
 	ProviderOpenAI           = "openai"

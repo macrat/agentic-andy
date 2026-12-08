@@ -186,6 +186,9 @@ func splitGoogleCallID(s string) (id string, sig []byte) {
 	return id, sig
 }
 
+// notText は、generateContent に対応していても文章を返さない Gemini のモデルの名前に含まれる語(音声や画像を作るもの)。
+var notText = []string{"tts", "image", "native-audio", "embedding"}
+
 // Models は、文章を作れる(generateContent に対応する)モデルの名前を返す。
 func (c *googleClient) Models(ctx context.Context) ([]string, error) {
 	var names []string
@@ -193,7 +196,7 @@ func (c *googleClient) Models(ctx context.Context) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if slices.Contains(m.SupportedActions, "generateContent") {
+		if slices.Contains(m.SupportedActions, "generateContent") && !slices.ContainsFunc(notText, func(w string) bool { return strings.Contains(m.Name, w) }) {
 			names = append(names, strings.TrimPrefix(m.Name, "models/"))
 		}
 	}

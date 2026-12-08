@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -155,5 +156,23 @@ func (c *anthropicClient) Models(ctx context.Context) ([]string, error) {
 	for it.Next() {
 		names = append(names, it.Current().ID)
 	}
-	return names, it.Err()
+	if err := it.Err(); err != nil {
+		// Anthropic 互換のゲートウェイには、一覧の API がないものがある。
+		return nil, withoutModelList(err, anthropicStatus, func() error {
+			_, err := c.client.Messages.New(ctx, anthropic.MessageNewParams{}, option.WithMaxRetries(0))
+			return err
+		}, func(err error) bool {
+			s := anthropicStatus(err)
+			return s == http.StatusNotFound || s == http.StatusMethodNotAllowed
+		})
+	}
+	return names, nil
+}
+
+// anthropicStatus は API のエラーの HTTP のステータス。返事がなければ 0。
+func anthropicStatus(err error) int {
+	if apierr := (*anthropic.Error)(nil); errors.As(err, &apierr) {
+		return apierr.StatusCode
+	}
+	return 0
 }
