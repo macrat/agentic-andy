@@ -86,6 +86,10 @@ func (a *App) reportFailure(run *store.Run, res investigationRecord) {
 			"「修正」「スキップ」「タスクを無効化」のボタンがある失敗カードが出ます。",
 			title, run.TaskID, run.ID, run.ErrorStep, findings(res)),
 		after: func() {
+			// コーディネーターが答えるまでの間に、利用者が実行の画面で再開や中止を決めていたら出さない。
+			if r, err := a.db.Run(run.ID); err == nil && (r.Status != store.RunFailed || r.Decision != "" || r.EndedAt != nil) {
+				return
+			}
 			if err := a.postCard(fmt.Sprintf("タスク「%s」の実行が失敗しました。", title), store.CardFailure, run.ID); err != nil {
 				a.Alert(fmt.Sprintf("タスク「%s」の実行 %s が失敗しましたが、失敗カードを出せません", title, run.ID), err)
 			}

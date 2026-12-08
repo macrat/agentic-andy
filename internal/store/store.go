@@ -21,6 +21,8 @@ import (
 type DB struct {
 	db  *sql.DB
 	dir string
+	// Exposed は、権限を変えられないファイルシステムで、andy.db をほかの利用者から読めないようにできなかったエラー。
+	Exposed error
 
 	artifactMu    sync.Mutex // アーティファクトの置き換えと、古いものを消すのを重ねない
 	contentSynced bool       // contentDir をデータフォルダに残した。artifactMu で守る
@@ -72,8 +74,10 @@ func Open(dir string) (*DB, error) {
 	}
 	path := filepath.Join(dir, "andy.db")
 	// 開く前に本人だけのものにする(SQLite は、あとから作る -wal と -shm のファイルを andy.db と同じ権限で作る)。
-	if err := privateFiles(path); err != nil {
-		return nil, fmt.Errorf("andy.db をほかの利用者から読めないようにできません: %w", err)
+	// 権限を変えられないファイルシステム(FAT の USB メモリなど)なら、開いたうえで知らせる。
+	exposed, err := privateFiles(path)
+	if err != nil {
+		return nil, err
 	}
 	// 行を書いたら、電源が落ちても残るまで待つ(macOS ではドライブのキャッシュからも書き出す。送る前の記録や、アーティファクトの前の中身を消すのは、行が残ったあと)。
 	dsn := "file:" + filepath.ToSlash(path) + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)&_pragma=synchronous(FULL)&_pragma=fullfsync(1)&_pragma=checkpoint_fullfsync(1)"
@@ -87,6 +91,9 @@ func Open(dir string) (*DB, error) {
 		return nil, fmt.Errorf("andy.db を準備できません: %w", err)
 	}
 	d := &DB{db: db, dir: dir}
+	if exposed != nil {
+		d.Exposed = fmt.Errorf("andy.db をほかの利用者から読めないようにできません: %w", exposed)
+	}
 	if err := d.tx(migrate); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("andy.db を今のバージョンに合わせられません: %w", err)
@@ -95,20 +102,22 @@ func Open(dir string) (*DB, error) {
 }
 
 // privateFiles は andy.db と、前に開いたときの -wal と -shm のファイルを本人だけのものにする。andy.db がなければ作る。
-func privateFiles(path string) error {
+// exposed は本人だけのものにできなかったエラー、err は andy.db を作れなかったエラー。
+func privateFiles(path string) (exposed, err error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := f.Close(); err != nil {
-		return err
+		return nil, err
 	}
+	var errs []error
 	for _, p := range []string{path, path + "-wal", path + "-shm"} {
 		if err := private(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...), nil
 }
 
 // migrate は、前のバージョンで作った andy.db の表を今の形にする(途中で止まっても、次に開いたときにやり直せるよう一度に)。

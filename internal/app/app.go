@@ -45,8 +45,9 @@ type App struct {
 	wg     sync.WaitGroup
 	bgMu   sync.Mutex // goBackground が閉じ始めたかを見てから wg に数えるまでを、Close と重ねない
 
-	mu     sync.Mutex
-	active map[string]*activeRun
+	mu       sync.Mutex
+	active   map[string]*activeRun
+	starting map[string]bool // 記録する前の、始めている途中の実行(作業フォルダを片付けない)。mu で守る
 	// lifecycle は、実行を始める・終える・中止する・アプリを閉じるのを一つずつにする。
 	lifecycle sync.Mutex
 	closed    bool           // andy.db を閉じた。lifecycle で守る
@@ -80,10 +81,13 @@ func Open(opts Options) (*App, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &App{dir: opts.DataDir, db: db, keys: keys, bus: &Bus{}, ops: Catalog(), log: lg,
-		ctx: ctx, cancel: cancel, active: map[string]*activeRun{}, deleting: map[string]int{}}
+		ctx: ctx, cancel: cancel, active: map[string]*activeRun{}, starting: map[string]bool{}, deleting: map[string]int{}}
 	a.coord = newCoordinator(a)
+	if db.Exposed != nil {
+		a.Alert("データフォルダのファイルシステムでは、andy.db をほかの利用者から読めないようにできません(本人だけが使えるドライブにデータフォルダを置いてください)", db.Exposed)
+	}
 	if unreadable != nil {
-		a.Alert("前のバージョンの設定を読めないので、一時停止しています(設定を保存し直し、一時停止を外してください)", unreadable)
+		a.Alert("設定を読めないので、一時停止しています(設定を確かめて保存し直し、一時停止を外してください)", unreadable)
 	}
 	return a, nil
 }
@@ -107,18 +111,19 @@ func (a *App) Start() error {
 	return nil
 }
 
-// goBackground は、Close が待つ処理を始める。閉じ始めたあとは始めない。
-func (a *App) goBackground(fn func(context.Context)) {
+// goBackground は、Close が待つ処理を始める。閉じ始めたあとは始めず、false を返す。
+func (a *App) goBackground(fn func(context.Context)) bool {
 	a.bgMu.Lock()
 	defer a.bgMu.Unlock()
 	if a.ctx.Err() != nil {
-		return
+		return false
 	}
 	a.wg.Add(1)
 	go func() {
 		defer a.wg.Done()
 		fn(a.ctx)
 	}()
+	return true
 }
 
 // Close はバックグラウンドの処理を止めて、データフォルダを閉じる。実行中のものは止まった位置から次回再開する。
@@ -263,7 +268,11 @@ func (a *App) Paused() (bool, error) {
 // 読めなかったエラーを unreadable で返す(設定を保存し直せば直るので、起動は止めない)。
 func carryOverPause(db *store.DB) (unreadable, err error) {
 	var paused bool
-	if found, err := db.GetSetting(pausedKey, &paused); found || err != nil {
+	found, err := db.GetSetting(pausedKey, &paused)
+	switch {
+	case found && err != nil: // 一時停止の値が壊れている。勝手に動かさないよう一時停止にする
+		return err, db.SetSetting(pausedKey, true)
+	case found || err != nil:
 		return nil, err
 	}
 	var old struct {

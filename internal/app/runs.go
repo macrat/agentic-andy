@@ -24,6 +24,7 @@ type activeRun struct {
 	mu       sync.Mutex
 	env      *engine.Env
 	cancel   context.CancelFunc // 実行中のときだけ
+	stopped  chan struct{}      // 実行中のエンジンが止まり、結果を保存したら閉じる
 	timer    *time.Timer        // 待機中のときだけ
 	canceled bool               // 利用者などが中止した(エンジンが止まったあとに届いた中止も、結果を中止にする)
 }
@@ -96,6 +97,14 @@ func (a *App) startRun(run *store.Run, trigger RunTrigger, file string) (*store.
 		return nil, errClosing
 	}
 	id := store.NewID("r")
+	a.mu.Lock()
+	a.starting[id] = true
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		delete(a.starting, id)
+		a.mu.Unlock()
+	}()
 	work := a.workDir(id)
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		return nil, err
@@ -233,7 +242,8 @@ func (a *App) launch(run *store.Run, s *scenario.Scenario, state *engine.State, 
 	ctx, cancel := context.WithCancel(a.ctx)
 	ar := a.activeFor(run.ID, true)
 	ar.mu.Lock()
-	ar.env, ar.cancel = env, cancel
+	stopped := make(chan struct{})
+	ar.env, ar.cancel, ar.stopped = env, cancel, stopped
 	if ar.timer != nil {
 		ar.timer.Stop()
 		ar.timer = nil
@@ -243,6 +253,7 @@ func (a *App) launch(run *store.Run, s *scenario.Scenario, state *engine.State, 
 	a.wg.Add(1)
 	go func() {
 		defer a.wg.Done()
+		defer close(stopped)
 		m := &engine.Machine{Scenario: s, Ops: a.ops, State: state, Journal: &journal{a: a, run: run}, Env: env}
 		out := m.Run(ctx)
 		cancel()
@@ -333,9 +344,6 @@ func (a *App) workDir(runID string) string {
 	return filepath.Join(a.dir, "runs", runID)
 }
 
-// orphanAge を過ぎた作業フォルダは、記録がなければ消す(記録する前の、始めている途中の実行のものは消さない)。
-const orphanAge = time.Hour
-
 // removeWorkDirs は、終わったのに残っている作業フォルダと、記録の消えた実行の作業フォルダを消す。
 // ふだんは実行が終わるときに消すので、消しそこねたものや、実行の途中でタスクごと消したものを片付ける。
 func (a *App) removeWorkDirs() error {
@@ -349,20 +357,15 @@ func (a *App) removeWorkDirs() error {
 	var errs []error
 	for _, e := range entries {
 		id := e.Name()
-		if a.activeFor(id, false) != nil {
+		a.mu.Lock()
+		busy := a.starting[id] || a.active[id] != nil
+		a.mu.Unlock()
+		if busy {
 			continue
 		}
 		r, err := a.db.Run(id)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
-			info, err := e.Info()
-			if err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			if time.Since(info.ModTime()) < orphanAge {
-				continue
-			}
 		case err != nil:
 			errs = append(errs, err)
 			continue
@@ -563,14 +566,32 @@ func (a *App) endStoppedLocked(run *store.Run, status, decision string) error {
 }
 
 // cancelTaskRuns はタスクの終わっていない実行をすべて中止する(タスクを消すとき)。
+// 実行中のものは、エンジンが止まるまで待つ(消したタスクの実行が、そのあとで送らないように)。
 func (a *App) cancelTaskRuns(taskID string) error {
 	runs, err := a.db.OpenRuns(taskID)
 	if err != nil {
 		return err
 	}
+	var stopping []chan struct{}
+	defer func() {
+		for _, c := range stopping {
+			<-c
+		}
+	}()
 	for _, r := range runs {
+		var stopped chan struct{}
+		if ar := a.activeFor(r.ID, false); ar != nil {
+			ar.mu.Lock()
+			if ar.cancel != nil {
+				stopped = ar.stopped
+			}
+			ar.mu.Unlock()
+		}
 		if err := a.Cancel(r.ID); err != nil && !errors.Is(err, errRunEnded) {
 			return err
+		}
+		if stopped != nil {
+			stopping = append(stopping, stopped)
 		}
 	}
 	return nil

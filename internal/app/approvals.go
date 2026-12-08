@@ -73,12 +73,10 @@ type oneShotPayload struct {
 type decisions struct {
 	mu    sync.Mutex
 	count map[string]int    // 承認の ID ごとの、決めている途中の数
-	gen   map[string]uint64 // 承認の ID ごとの、決め始めるか決め終えた回数(人がボタンを押した承認の分だけなので、消さずに持つ)
+	gen   map[string]uint64 // 承認の ID ごとの、決め始めるか決め終えた回数。決まった承認のものは消す
 }
 
 func (d *decisions) change(id string, n int) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.count == nil {
 		d.count, d.gen = map[string]int{}, map[string]uint64{}
 	}
@@ -88,8 +86,22 @@ func (d *decisions) change(id string, n int) {
 	d.gen[id]++
 }
 
-func (d *decisions) begin(id string) { d.change(id, 1) }
-func (d *decisions) end(id string)   { d.change(id, -1) }
+func (d *decisions) begin(id string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.change(id, 1)
+}
+
+// end は決め終えたことを残す。decided なら(承認待ちに戻らないので)、ほかに決めている途中がなければ回数を忘れる
+// (回数が消えても、読む前と後で回数が違うので、during は決めている途中だったかもしれないとする)。
+func (d *decisions) end(id string, decided bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.change(id, -1)
+	if decided && d.count[id] == 0 {
+		delete(d.gen, id)
+	}
+}
 
 func (d *decisions) state(id string) (bool, uint64) {
 	d.mu.Lock()
@@ -216,9 +228,11 @@ func (a *App) Decide(id, decision string, edited json.RawMessage) error {
 	}
 	a.deciding.begin(id)
 	defer a.bus.Publish(TopicChat, nil)
-	defer a.deciding.end(id) // 知らせる前に、決め終えたものとして見せる
+	decided := true                                // 承認待ちに戻したときだけ false
+	defer func() { a.deciding.end(id, decided) }() // 知らせる前に、決め終えたものとして見せる
 	ok, err := a.db.DecideApproval(id, status)
 	if err != nil {
+		decided = false
 		return err
 	}
 	if !ok {
@@ -231,8 +245,11 @@ func (a *App) Decide(id, decision string, edited json.RawMessage) error {
 			if rerr := a.db.WithdrawApproval(id); rerr != nil {
 				err = errors.Join(err, fmt.Errorf("承認カードを取り下げられません: %w", rerr))
 			}
-		} else if rerr := a.db.ReopenApproval(id); rerr != nil {
-			err = errors.Join(err, fmt.Errorf("承認カードを承認待ちに戻せません: %w", rerr))
+		} else {
+			decided = false
+			if rerr := a.db.ReopenApproval(id); rerr != nil {
+				err = errors.Join(err, fmt.Errorf("承認カードを承認待ちに戻せません: %w", rerr))
+			}
 		}
 		return err
 	}

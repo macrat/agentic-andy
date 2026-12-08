@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -195,7 +196,7 @@ func TestRunTaskAndCleanup(t *testing.T) {
 		t.Fatal(v.LastRun)
 	}
 
-	// 片付けは、消しそこねた終わった実行と、記録のない古い作業フォルダを消し、待っている実行と始めている途中のものは残す。
+	// 片付けは、消しそこねた終わった実行と、記録のない作業フォルダを消し、待っている実行と始めている途中のものは残す。
 	wait, err := a.SaveTask(AuthorHuman, "", spec(`[{"id": "w", "op": "time.sleep", "args": {"seconds": 3600}}]`))
 	if err != nil {
 		t.Fatal(err)
@@ -208,10 +209,9 @@ func TestRunTaskAndCleanup(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	past := time.Now().Add(-2 * orphanAge)
-	if err := os.Chtimes(oldOrphan, past, past); err != nil {
-		t.Fatal(err)
-	}
+	a.mu.Lock()
+	a.starting["r-new"] = true // 始めている途中
+	a.mu.Unlock()
 	if err := a.Cleanup(); err != nil {
 		t.Fatal(err)
 	}
@@ -1410,20 +1410,74 @@ func TestApprovalReadDuringDecisionIsDeciding(t *testing.T) {
 	if read(func() {}) {
 		t.Error("決めていないのに、決めている途中と見せました")
 	}
-	if !read(func() { d.begin("a1"); d.end("a1") }) {
+	if !read(func() { d.begin("a1"); d.end("a1", false) }) {
 		t.Error("読む間に決め始めて決め終えたのに、決めている途中と見せませんでした")
 	}
 	d.begin("a1")
 	d.begin("a1")
-	d.end("a1")
+	d.end("a1", true)
 	if !read(func() {}) {
 		t.Error("もう一方がまだ決めている途中なのに、決め終えたと見せました")
 	}
-	d.end("a1")
+	d.end("a1", false)
 	if read(func() {}) {
 		t.Error("決め終えたのに、決めている途中と見せました")
 	}
-	if read(func() { d.begin("a2"); d.end("a2") }) {
+	// 決まった承認の回数は忘れる。忘れる間に読んでも、決めている途中かもしれないものとして見せる。
+	d.begin("a1")
+	if !read(func() { d.end("a1", true) }) {
+		t.Error("読む間に決め終えたのに、決めている途中と見せませんでした")
+	}
+	if len(d.gen) != 0 || len(d.count) != 0 {
+		t.Errorf("決まった承認を覚えています: %v %v", d.gen, d.count)
+	}
+	if read(func() { d.begin("a2"); d.end("a2", true) }) {
 		t.Error("ほかの承認を決めただけなのに、決めている途中と見せました")
+	}
+}
+
+// 一時停止の値が壊れていても開き、勝手に動かさないよう一時停止にして知らせる。
+func TestOpenWithBrokenPause(t *testing.T) {
+	e := newEnv(t)
+	a := e.open()
+	if err := a.db.SetSetting(pausedKey, "壊れた値"); err != nil {
+		t.Fatal(err)
+	}
+	a.Close()
+	a = e.open()
+	defer a.Close()
+	if p, err := a.Paused(); err != nil || !p {
+		t.Fatal(p, err)
+	}
+	if !slices.ContainsFunc(a.Alerts(), func(s string) bool { return strings.Contains(s, "一時停止しています") }) {
+		t.Fatal(a.Alerts())
+	}
+}
+
+// タスクを消すときは、動いている実行のエンジンが止まるまで待ってから消す(消したタスクの実行が、あとで送らないように)。
+func TestDeleteTaskWaitsForRunningRuns(t *testing.T) {
+	a, _ := openApp(t)
+	started := make(chan struct{})
+	var after atomic.Bool
+	a.ops.Add(&engine.Op{OpSpec: &scenario.OpSpec{Name: "test.block"}, Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+		close(started)
+		<-ctx.Done()
+		time.Sleep(100 * time.Millisecond) // 止まるまでに時間のかかる操作
+		after.Store(true)
+		return nil, ctx.Err()
+	}})
+	res, err := a.SaveTask(AuthorHuman, "", spec(`[{"id": "b", "op": "test.block"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.StartTask(res.Task.ID, RunTrigger{Type: TriggerManual}, ""); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if _, err := a.DeleteTask(AuthorHuman, res.Task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !after.Load() {
+		t.Fatal("実行が止まる前にタスクを消しました")
 	}
 }

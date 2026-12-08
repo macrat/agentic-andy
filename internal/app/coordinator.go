@@ -145,7 +145,12 @@ func (c *coordinator) enqueue(t turn) {
 	c.working = true
 	c.mu.Unlock()
 	c.publishThinking()
-	c.a.goBackground(c.loop)
+	if !c.a.goBackground(c.loop) { // 閉じる途中。伝えていない失敗は、次の起動で伝え直す(recoverRuns)
+		c.mu.Lock()
+		c.working = false
+		c.mu.Unlock()
+		c.publishThinking()
+	}
 }
 
 func (c *coordinator) loop(ctx context.Context) {

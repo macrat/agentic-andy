@@ -262,12 +262,10 @@ func (a *App) scanFolder(taskID string, trig Trigger, scan *folderScan) {
 			continue
 		}
 		_, err = a.StartTask(taskID, RunTrigger{Type: string(TriggerFolder)}, path)
-		if errors.Is(err, errDeleting) { // 消しているタスクには渡さない
-			return
-		}
-		if errors.Is(err, errClosing) { // 次の起動でまた渡す
-			if err := a.db.ForgetFolderFile(taskID, path); err != nil {
-				a.Alert(fmt.Sprintf("閉じる途中のため、タスク「%s」に監視フォルダのファイル %s を渡せず、次の起動で渡せるようにもできません", a.taskTitle(taskID), path), err)
+		if errors.Is(err, errDeleting) || errors.Is(err, errClosing) {
+			// 消しているタスクには渡さない。閉じる途中なら次の起動で、消せなかったタスクなら次に見たときに渡す。
+			if ferr := a.db.ForgetFolderFile(taskID, path); ferr != nil {
+				a.Alert(fmt.Sprintf("タスク「%s」に監視フォルダのファイル %s を渡せず、あとで渡せるようにもできません", a.taskTitle(taskID), path), errors.Join(err, ferr))
 			}
 			return
 		} else if err != nil {
