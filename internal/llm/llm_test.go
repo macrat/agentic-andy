@@ -235,16 +235,17 @@ func TestModels(t *testing.T) {
 	}
 }
 
-// ツールを呼ばせないときも、会話の中の呼び出しを読めるようにツールの定義を渡し、呼び出しを止める(Anthropic は定義がないと断る)。
+// ツールを呼ばせないとき、Anthropic には会話の中の呼び出しを読めるようにツールの定義を渡して呼び出しを止め(定義がないと断る)、
+// OpenAI には定義を渡さない(会話の中の呼び出しに定義は要らず、JSON の答えとツールを一緒に受け付けないサーバーがある)。
 func TestNoToolCalls(t *testing.T) {
 	for _, c := range []struct {
-		provider, reply, path string
-		want                  any
+		provider, reply string
+		tools           bool
 	}{
 		{"anthropic", `{"id": "msg_1", "type": "message", "role": "assistant", "model": "m", "stop_reason": "end_turn",
-			"content": [{"type": "text", "text": "{}"}], "usage": {"input_tokens": 1, "output_tokens": 1}}`, "tool_choice.type", "none"},
+			"content": [{"type": "text", "text": "{}"}], "usage": {"input_tokens": 1, "output_tokens": 1}}`, true},
 		{"openai", `{"id": "x", "object": "chat.completion", "created": 0, "model": "m",
-			"choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "{}"}}]}`, "tool_choice", "none"},
+			"choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "{}"}}]}`, false},
 	} {
 		t.Run(c.provider, func(t *testing.T) {
 			rec, url := newRecorder(t, c.reply)
@@ -259,9 +260,14 @@ func TestNoToolCalls(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, _, b := rec.last()
-			expect(t, b, c.path, c.want)
-			if tools, _ := b["tools"].([]any); len(tools) == 0 {
-				t.Error("ツールの定義を渡しません")
+			tools, _ := b["tools"].([]any)
+			if c.tools {
+				expect(t, b, "tool_choice.type", "none")
+				if len(tools) == 0 {
+					t.Error("ツールの定義を渡しません")
+				}
+			} else if len(tools) != 0 || b["tool_choice"] != nil {
+				t.Errorf("ツールを渡しました: %v %v", tools, b["tool_choice"])
 			}
 		})
 	}
@@ -279,6 +285,8 @@ func TestCompatibleWithoutModelList(t *testing.T) {
 		{"要求のエラー", http.StatusBadRequest, `{"error": {"message": "messages is required"}}`, true},
 		{"モデルがないという 404", http.StatusNotFound, `{"error": {"message": "model \"\" not found, try pulling it first", "type": "api_error"}}`, true},
 		{"API がない", http.StatusNotFound, `404 page not found`, false},
+		{"相手が動いていない", http.StatusBadGateway, `bad gateway`, false},
+		{"混んでいる", http.StatusTooManyRequests, `{"error": {"message": "rate limited"}}`, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			url := newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

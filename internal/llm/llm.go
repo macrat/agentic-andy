@@ -138,7 +138,11 @@ func newClient(provider, baseURL, apiKey string, httpClient *http.Client) (Clien
 	case ProviderAnthropic:
 		return newAnthropic(baseURL, apiKey, httpClient), nil
 	case ProviderGoogle:
-		return newGoogle(baseURL, apiKey, httpClient)
+		c, err := newGoogle(baseURL, apiKey, httpClient)
+		if err != nil {
+			return nil, err // 型付きの nil を Client にしない
+		}
+		return c, nil
 	default:
 		return nil, fmt.Errorf("知らないプロバイダーです: %q (使えるもの: %s)", provider, strings.Join(Providers, ", "))
 	}

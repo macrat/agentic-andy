@@ -69,16 +69,18 @@ func (a *Agent) system() string {
 	return b.String()
 }
 
-// loaded は、会話の中で定義を読んだツールの名前。答えがまだ会話にない load_tools の呼び出しは数えない。
+// loaded は、会話の中で定義を読んだツールの名前。答えがまだ会話にない load_tools の呼び出しは数えない
+// (答えは、呼び出しのすぐあとに続くツールの結果だけを見る。呼び出しの ID を答えごとに使い回すサーバーがあるため)。
 func loaded(history []llm.Message) []string {
-	answered := map[string]bool{}
-	for _, m := range history {
-		if m.Role == "tool" {
-			answered[m.ToolCallID] = true
-		}
-	}
 	var names []string
-	for _, m := range history {
+	for i, m := range history {
+		answered := map[string]bool{}
+		for _, r := range history[i+1:] {
+			if r.Role != "tool" {
+				break
+			}
+			answered[r.ToolCallID] = true
+		}
 		for _, c := range m.ToolCalls {
 			if c.Name != LoadTools || !answered[c.ID] {
 				continue
@@ -118,10 +120,16 @@ func (a *Agent) loadTools(history []llm.Message, args json.RawMessage) string {
 	if err := json.Unmarshal(args, &req); err != nil {
 		return "引数を読めません: " + err.Error()
 	}
+	// 渡した説明は、会話に残っている load_tools の結果にあるもの(古い発言を捨てたら、また渡す)。
 	given := map[string]bool{}
-	for _, n := range loaded(history) {
-		if t := a.tool(n); t != nil {
-			given[t.Guide] = true
+	for _, m := range history {
+		if m.Role != "tool" || m.ToolName != LoadTools {
+			continue
+		}
+		for _, t := range a.Tools {
+			if t.Guide != "" && !given[t.Guide] && strings.Contains(m.Text, t.Guide) {
+				given[t.Guide] = true
+			}
 		}
 	}
 	var out []map[string]any
@@ -148,10 +156,13 @@ func (a *Agent) RunStructured(ctx context.Context, history []llm.Message, schema
 		return history, "", err
 	}
 	history = append(history, llm.Message{Role: "user", Text: "ここまでの結果を、指定の形の JSON で答えてください。"})
-	res, err := a.Client.Chat(ctx, llm.Request{Model: a.Model, System: a.system(), Messages: history, JSONSchema: schema,
+	res, err := a.Client.Chat(ctx, llm.Request{Model: a.Model, System: a.System, Messages: history, JSONSchema: schema,
 		Tools: a.activeTools(history), NoToolCalls: true})
 	if err != nil {
 		return history, "", err
+	}
+	if res.Text == "" && len(res.ToolCalls) > 0 {
+		return history, "", errors.New("LLM が、JSON で答える代わりにツールを呼ぼうとしました")
 	}
 	return history, res.Text, nil
 }

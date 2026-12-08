@@ -70,6 +70,26 @@ func TestToolsAreLoadedOnDemandWithGuideOnce(t *testing.T) {
 	}
 }
 
+// 説明を渡した load_tools の結果を会話から捨てたら、説明をまた渡す。呼び出しの ID を使い回すサーバーでも、
+// 答えのない load_tools は読んだものとしない。
+func TestGuideIsGivenAgainAfterTrimmedHistory(t *testing.T) {
+	ag := &Agent{Tools: []*Tool{echo("a", "書き方"), echo("b", "書き方")}}
+	args := func(names ...string) json.RawMessage { b, _ := json.Marshal(loadArgs{Names: names}); return b }
+	// a を読んで説明を受け取った発言は捨てられ、b を読んだ(説明のない)結果だけが残っている。
+	trimmed := []llm.Message{
+		{Role: "assistant", ToolCalls: []llm.ToolCall{load("call_0", "b")}},
+		{Role: "tool", ToolCallID: "call_0", ToolName: LoadTools, Text: `{"loaded": [{"name": "b"}]}`},
+	}
+	if out := ag.loadTools(trimmed, args("a")); !strings.Contains(out, "書き方") {
+		t.Fatalf("説明をまた渡しません: %s", out)
+	}
+	// 次の答えで同じ ID の load_tools がまだ答えられていなければ、読んだものにしない。
+	reused := append(trimmed, llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{load("call_0", "a")}})
+	if got := loaded(reused); len(got) != 1 || got[0] != "b" {
+		t.Fatalf("答えのない呼び出しを読んだものにしました: %v", got)
+	}
+}
+
 type color string
 
 func (color) Enum() []any { return []any{"red", "blue"} }

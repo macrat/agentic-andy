@@ -52,15 +52,16 @@ func (c *openAIClient) Chat(ctx context.Context, req Request) (*Response, error)
 	for _, m := range req.Messages {
 		params.Messages = append(params.Messages, openAIMessage(m))
 	}
+	// 会話の中の呼び出しにツールの定義は要らず、JSON の答えとツールを一緒に受け付けないサーバーがあるので、呼ばせないときは渡さない。
 	for _, t := range req.Tools {
+		if req.NoToolCalls {
+			break
+		}
 		def := shared.FunctionDefinitionParam{Name: t.Name, Parameters: toolSchema(t)}
 		if t.Description != "" {
 			def.Description = openai.String(t.Description)
 		}
 		params.Tools = append(params.Tools, openai.ChatCompletionFunctionTool(def))
-	}
-	if req.NoToolCalls && len(params.Tools) > 0 {
-		params.ToolChoice = openai.ChatCompletionToolChoiceOptionUnionParam{OfAuto: openai.String("none")}
 	}
 	if req.JSONSchema != nil {
 		params.ResponseFormat.OfJSONSchema = &shared.ResponseFormatJSONSchemaParam{
@@ -153,7 +154,7 @@ func explainOpenAI(err error) error {
 }
 
 // notChat は、OpenAI の一覧にある、Chat Completions で使えないモデルの名前に含まれる語(一覧にはモデルの用途がない)。
-var notChat = []string{"embedding", "tts", "whisper", "transcribe", "dall-e", "image", "moderation", "realtime", "babbage", "davinci", "sora",
+var notChat = []string{"embedding", "tts", "whisper", "transcribe", "dall-e", "image", "moderation", "realtime", "babbage", "davinci", "instruct", "sora",
 	"-pro", "codex", "computer-use", "deep-research"}
 
 // chatModel は、Chat Completions で使えそうなモデルか。ファインチューニングしたモデル(ft:元のモデル:...)は元のモデルで決める。
@@ -174,12 +175,15 @@ func (c *openAIClient) Models(ctx context.Context) ([]string, error) {
 	}
 	// OpenAI 互換のサーバーには、一覧の API がないものがある。URL のまちがいと見分けるため、答えを作る API があるかを確かめる。
 	if c.compatible && notFound(it.Err()) {
-		_, err := c.client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{}) // 空の要求なので、API があれば要求のエラーが返る
+		// 空の要求なので、API があれば要求のエラーが返る(要求のエラーは、やり直しても同じ)。
+		_, err := c.client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{}, option.WithMaxRetries(0))
 		// モデルがないという 404 を返すサーバーもある(Ollama など)。それは API があるということ。
 		if notFound(err) && !aboutModel(err) {
 			return nil, explainOpenAI(it.Err())
 		}
-		if apierr := (*openai.Error)(nil); errors.As(err, &apierr) && (apierr.StatusCode == http.StatusUnauthorized || apierr.StatusCode == http.StatusForbidden) {
+		// 鍵が違う・使えない・混んでいる・相手が動いていないときは、つながっているとはいえない。
+		if apierr := (*openai.Error)(nil); errors.As(err, &apierr) && (apierr.StatusCode == http.StatusUnauthorized || apierr.StatusCode == http.StatusForbidden ||
+			apierr.StatusCode == http.StatusTooManyRequests || apierr.StatusCode >= 500) {
 			return nil, explainOpenAI(err)
 		}
 		if apierr := (*openai.Error)(nil); err != nil && !errors.As(err, &apierr) { // 返事がない
