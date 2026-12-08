@@ -74,22 +74,25 @@ func messageText(raw json.RawMessage) string {
 
 // aboutMissingModel は、文が、モデルがない・知らない・要るという形か。決まった形だけを受け付ける(取りこぼすと、
 // 接続の確かめでサーバーの文がそのままエラーとして見える。誤って受け付けると、URL のまちがいを見逃す)。
-//   - model の語、あればその名前(引用符で囲んだものか、空白までの一語)、言い方(model "x" not found、
-//     The model does not exist、params.model is required、model-not-found など)
+//   - model の語、あればモデルの名前(引用符で囲んだものか、数字・/・:・.・- を含む一語)、言い方
+//     (model "x" not found、The model does not exist、'model' is a required property、model-not-found など)
 //   - models/ で始まる名前と言い方(Google の形の models/x is not found)
-//   - 言い方とすぐ後の model(unknown model、no such model など)
+//   - 言い方と model(unknown model、Missing required parameter: 'model' など)
 //
-// パスの一部(/model/・/models/)は数えない。
+// パスの一部(/model/・/models/)と、「. 」の先の文は数えない。
 var aboutMissingModel = func() *regexp.Regexp {
 	const (
 		before = "(?:^|[^/\\w])"
-		name   = "(?:\"[^\"]*\"|'[^']*'|`[^`]*`|[^\\s,;]+)"
-		after  = "(?:(?:is|was)\\s+)?(?:not[\\s_-]?found|(?:does\\s+)?not\\s+exist|unknown|required|missing)"
+		quote  = "[\"'`]?"
+		name   = "(?:\"[^\"]*\"|'[^']*'|`[^`]*`|[^\\s,;]*[\\d/:.-][^\\s,;]*[^\\s,;.:])"
+		sep    = "(?:[\\s:]+|[_.-])"
+		after  = "(?:(?:is|was)\\s+(?:a\\s+)?|field\\s+)?(?:not[\\s_-]?found|(?:does\\s+)?not\\s+exist|unknown|invalid|required|missing)"
+		ahead  = "(?:unknown|invalid|no\\s+such|missing(?:\\s+required\\s+parameter)?|does\\s+not\\s+exist)[\\s:]+"
 	)
 	return regexp.MustCompile("(?i)" +
-		before + "model\\b(?:[\\s:=]+" + name + ")?[\\s_.:-]+" + after + "|" +
+		before + quote + "model\\b" + quote + "(?:[\\s:=]+" + name + ")?" + sep + after + "|" +
 		before + "models/\\S*\\s+" + after + "|" +
-		before + "(?:unknown|invalid|no\\s+such|missing)\\s+model\\b")
+		before + ahead + quote + "model\\b")
 }()
 
 // fieldName は、検証のエラーの loc の項目の名前(配列なら最後の要素、文字列なら最後の . の後)。
