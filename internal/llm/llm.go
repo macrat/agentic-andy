@@ -117,12 +117,12 @@ func messageText(raw json.RawMessage) string {
 		var s string
 		var o struct {
 			Msg, Message string
-			Loc          []any // 検証のエラーの項目の場所(["body", "model"] など)。最後が項目の名前
+			Loc          json.RawMessage // 検証のエラーの項目の場所(["body", "model"] や "body.model")
 		}
 		if json.Unmarshal(item, &s) != nil && json.Unmarshal(item, &o) == nil {
 			s = o.Msg + o.Message
-			if n := len(o.Loc); n > 0 && s != "" {
-				s = fmt.Sprint(o.Loc[n-1]) + ": " + s
+			if field := fieldName(o.Loc); field != "" && s != "" {
+				s = field + ": " + s
 			}
 		}
 		if s != "" {
@@ -132,10 +132,38 @@ func messageText(raw json.RawMessage) string {
 	return strings.Join(parts, "; ")
 }
 
-// aboutMissingModel は、文の中で、モデルの語(model か、models/ で始まる名前)と、ない・知らない・要るという言い方が
-// 近くにあるか。models だけの語は、一覧の API の名前のことがあるので数えない。
-var aboutMissingModel = regexp.MustCompile(`(?i)(\bmodel\b|\bmodels/)[^;\n]{0,40}?(not[ _-]?found|not exist|unknown|no such|required|missing)|` +
-	`(not[ _-]?found|unknown|no such|required|missing)[^;\n]{0,20}?\bmodel\b`)
+// aboutMissingModel は、文の中で、モデルの語(model か、models/ で始まる名前。パスの一部は除く)と、ない・知らない・
+// 要るという言い方が、同じ文(「. 」・「;」・改行で区切る)の近くにあるか。models だけの語は、一覧の API の名前の
+// ことがあるので数えない。モデルの名前の点(llama3.2 など)では区切らない。
+var aboutMissingModel = func() *regexp.Regexp {
+	const (
+		word   = "(?:^|[\\s\"'`(\\[{:,])(?:model\\b|models/)"
+		phrase = "(?:not[ _-]?found|not exist|unknown|no such|invalid|required|missing)"
+		gap    = "(?:[^;\\n.]|\\.\\S)"
+	)
+	return regexp.MustCompile("(?i)" + word + gap + "{0,60}?" + phrase + "|" + phrase + gap + "{0,20}?" + word)
+}()
+
+// fieldName は、検証のエラーの loc の項目の名前(配列なら最後の要素、文字列なら最後の . の後)。
+func fieldName(loc json.RawMessage) string {
+	var list []any
+	if json.Unmarshal(loc, &list) == nil && len(list) > 0 {
+		return fmt.Sprint(list[len(list)-1])
+	}
+	var t string
+	json.Unmarshal(loc, &t)
+	return t[strings.LastIndex(t, ".")+1:]
+}
+
+// statusName は、文が HTTP のステータスの名前(Bad Request など)だけか。中身のないエラーの文として扱う。
+func statusName(t string) bool {
+	for code := 100; code < 600; code++ {
+		if name := http.StatusText(code); name != "" && strings.EqualFold(t, name) {
+			return true
+		}
+	}
+	return false
+}
 
 // modelNotFound は、エラーの返事の本文が、モデルがない・知らない・要るという内容か。
 func modelNotFound(body []byte) bool {
@@ -144,6 +172,9 @@ func modelNotFound(body []byte) bool {
 		return true
 	}
 	for _, m := range messages {
+		if strings.Contains(strings.ToLower(m), "model_not_found") {
+			return true
+		}
 		// Anthropic の形は、種類が not_found_error で、文が「model: モデルの名前」。
 		if aboutMissingModel.MatchString(m) || slices.Contains(kinds, "not_found_error") && strings.HasPrefix(m, "model:") {
 			return true

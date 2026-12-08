@@ -67,13 +67,13 @@ func errorObject(req *http.Request, next option.MiddlewareNext) (*http.Response,
 	var obj map[string]json.RawMessage
 	isObj := json.Unmarshal(v["error"], &obj) == nil && obj != nil
 	var current string
-	if isObj && json.Unmarshal(obj["message"], &current) == nil && current != "" && !strings.EqualFold(current, http.StatusText(res.StatusCode)) {
+	if isObj && json.Unmarshal(obj["message"], &current) == nil && current != "" && !statusName(current) {
 		return res, nil
 	}
 	// 文の項目をすべてつなぐ。ステータスの名前だけの文(文字列の error に多い)は除く。
 	var texts []string
 	for _, raw := range []json.RawMessage{obj["message"], v["message"], v["detail"], v["errors"], v["error"]} {
-		if t := messageText(raw); t != "" && !strings.EqualFold(t, http.StatusText(res.StatusCode)) && !slices.Contains(texts, t) {
+		if t := messageText(raw); t != "" && !statusName(t) && !slices.Contains(texts, t) {
 			texts = append(texts, t)
 		}
 	}

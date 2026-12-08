@@ -300,6 +300,14 @@ func TestCompatibleWithoutModelList(t *testing.T) {
 		{"モデルの API の場所を勧める 404", http.StatusNotFound, `{"error": {"message": "No route. This gateway serves model APIs at /api", "type": "not_found_error"}}`, false},
 		{"つないだ言い方のモデルがないという 404", http.StatusNotFound, `{"error": "model-not-found"}`, true},
 		{"名前に点のあるモデルがないという 404", http.StatusNotFound, `{"error": "model \"llama3.2\" not found, try pulling it first"}`, true},
+		{"パスに model を含む 404", http.StatusNotFound, `{"error": "Unknown request URL: POST /model/v1/chat/completions"}`, false},
+		{"パスに models を含む 404", http.StatusNotFound, `{"error": "route /api/models/chat not found"}`, false},
+		{"別の文の not found", http.StatusNotFound, `{"error": "Model gateway is ready. Route /x not found"}`, false},
+		{"model_not_found の文", http.StatusNotFound, `{"detail": "model_not_found: ''"}`, true},
+		{"正しくないモデルという 404", http.StatusNotFound, `{"error": "invalid model ''"}`, true},
+		{"ないものが前に来る 404", http.StatusNotFound, `{"error": "Does not exist: model ''"}`, true},
+		{"名前の長いモデルがないという 404", http.StatusNotFound, `{"error": "model accounts/fireworks/models/llama-v3p1-405b-instruct not found"}`, true},
+		{"loc が文字列のモデルが要るという 404", http.StatusNotFound, `{"detail": [{"loc": "body.model", "msg": "Field required"}]}`, true},
 		{"検証のエラーの形のモデルが要るという 404", http.StatusNotFound, `{"detail": [{"loc": ["body", "model"], "msg": "Field required", "type": "missing"}]}`, true},
 		{"Google の形のモデルがないという 404", http.StatusNotFound, `{"error": {"code": 404, "message": "models/ is not found for API version v1beta", "status": "NOT_FOUND"}}`, true},
 		{"URL を含む 404", http.StatusNotFound, `{"status": 404, "error": "Not Found", "path": "/models-gw/v1/chat/completions"}`, false},
@@ -392,7 +400,7 @@ func TestCompatibleErrorText(t *testing.T) {
 	for _, body := range []string{`{"error": "context is too long"}`, `{"detail": "context is too long"}`, `{"message": "context is too long"}`,
 		`{"error": null, "message": "context is too long"}`, `{"error": {"code": 400}, "detail": "context is too long"}`,
 		`{"statusCode": 400, "message": [null, "context is too long"], "error": "Bad Request"}`,
-		`{"error": {"message": ["context is too long"]}}`, `{"error": {"message": "Bad Request"}, "detail": "context is too long"}`, `{"detail": [{"msg": "context is too long"}]}`, `{"status": 400, "error": "Bad Request", "message": "context is too long"}`} {
+		`{"error": {"message": ["context is too long"]}}`, `{"error": {"message": "Bad Request"}, "detail": "context is too long"}`, `{"error": {"message": "Not Found"}, "detail": "context is too long"}`, `{"detail": [{"msg": "context is too long"}]}`, `{"status": 400, "error": "Bad Request", "message": "context is too long"}`} {
 		url := newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
