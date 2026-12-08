@@ -114,8 +114,11 @@ func privateFiles(path string) (exposed, err error) {
 	var errs []error
 	for _, p := range []string{path, path + "-wal", path + "-shm"} {
 		if err := private(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			// ほかの利用者のファイル(sudo で開いたときの -wal など)は、開いてもほかの利用者から読めたままなので開かない。
-			if info, serr := os.Stat(p); serr == nil && ownedByOther(info) {
+			// 自分のデータフォルダにある、ほかの利用者のファイル(sudo で開いたときの -wal など)は、開いてもほかの利用者から
+			// 読めたままなので開かない(フォルダもほかの利用者のもの、たとえば root でマウントした FAT のドライブなら、ファイルシステムのせい)。
+			info, serr := os.Stat(p)
+			dir, derr := os.Stat(filepath.Dir(p))
+			if serr == nil && derr == nil && ownedByOther(info) && !ownedByOther(dir) {
 				return nil, fmt.Errorf("%s はほかの利用者のファイルなので、ほかの利用者から読めないようにできません: %w", filepath.Base(p), err)
 			}
 			errs = append(errs, err)

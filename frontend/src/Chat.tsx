@@ -255,7 +255,7 @@ function Composer() {
           {files.map((f, i) => (
             <span key={i} class="attachment">
               <i class="codicon codicon-file" /> {f.name}
-              <i class="codicon codicon-close" onClick={() => setFiles(files.filter((_, j) => j !== i))} />
+              {!busy && <i class="codicon codicon-close" onClick={() => setFiles(files.filter((_, j) => j !== i))} />}
             </span>
           ))}
         </div>

@@ -347,7 +347,16 @@ func (a *App) wakeAt(runID string, at time.Time) {
 		ar.timer.Stop()
 	}
 	ar.timer = time.AfterFunc(time.Until(at), func() {
-		if err := a.resumeIf(runID, isWaiting); err != nil && !errors.Is(err, errStateChanged) && !errors.Is(err, errDeleting) {
+		err := a.resumeIf(runID, isWaiting)
+		switch {
+		case errors.Is(err, errDeleting):
+			// タスクを消している途中。消せなかったときのために、少しあとでもう一度確かめる(消せたら、実行の記録もない)。
+			a.wakeAt(runID, time.Now().Add(deletingRetry))
+		case errors.Is(err, store.ErrNotFound): // タスクごと消した
+			a.mu.Lock()
+			delete(a.active, runID)
+			a.mu.Unlock()
+		case err != nil && !notResumed(err):
 			a.failToContinue(runID, "待機していた実行を再開できません: "+err.Error())
 		}
 	})
@@ -401,6 +410,14 @@ func (a *App) Resume(runID string) error { return a.resumeIf(runID, nil) }
 
 // errStateChanged は、再開すると決めたあとで、実行の状態がほかで変わったこと(再開しない)。
 var errStateChanged = errors.New("実行の状態が変わったので、再開しません")
+
+// notResumed は、再開しなかったのが想定どおり(状態がほかで変わったか、タスクを消している)か。
+func notResumed(err error) bool {
+	return errors.Is(err, errStateChanged) || errors.Is(err, errDeleting)
+}
+
+// deletingRetry は、タスクを消している途中で再開しなかった待機中の実行を、もう一度確かめるまでの時間。
+var deletingRetry = 10 * time.Second
 
 // resumeIf は、実行がまだ expect を満たしていれば再開する(決めたときに読んだ状態から変わっていれば errStateChanged)。
 func (a *App) resumeIf(runID string, expect func(*store.Run) bool) error {
@@ -580,7 +597,7 @@ func (a *App) recoverRuns() error {
 	}
 	running, waiting = a.cancelProbes(running), a.cancelProbes(waiting)
 	for _, r := range running {
-		if err := a.resumeIf(r.ID, isRunning); err != nil && !errors.Is(err, errStateChanged) {
+		if err := a.resumeIf(r.ID, isRunning); err != nil && !notResumed(err) {
 			a.failToContinue(r.ID, "前回の実行を再開できません: "+err.Error())
 		}
 	}
