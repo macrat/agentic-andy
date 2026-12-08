@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"path/filepath"
 	"slices"
 	"sync"
 
@@ -61,7 +62,12 @@ type App struct {
 
 // Open はデータフォルダを開く。バックグラウンドの処理(スケジュールや実行の再開)は Start で始める。
 func Open(opts Options) (*App, error) {
-	db, err := store.Open(opts.DataDir)
+	// 実行の作業フォルダのパスは記録に残すので、作業ディレクトリによらない絶対パスにする。
+	dir, err := filepath.Abs(opts.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	db, err := store.Open(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -72,14 +78,14 @@ func Open(opts Options) (*App, error) {
 	}
 	keys := opts.Secrets
 	if keys == nil {
-		keys = secret.NewKeychain(opts.DataDir)
+		keys = secret.NewKeychain(dir)
 	}
 	lg := opts.Log
 	if lg == nil {
 		lg = slog.Default()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &App{dir: opts.DataDir, db: db, keys: keys, bus: &Bus{}, ops: Catalog(), log: lg,
+	a := &App{dir: dir, db: db, keys: keys, bus: &Bus{}, ops: Catalog(), log: lg,
 		ctx: ctx, cancel: cancel, active: map[string]*activeRun{}, starting: map[string]bool{}, deleting: map[string]int{}}
 	a.coord = newCoordinator(a)
 	if db.Exposed != nil {

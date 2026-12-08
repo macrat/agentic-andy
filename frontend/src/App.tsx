@@ -43,7 +43,14 @@ export function App() {
       </div>
     ) : null;
   }
-  if (state.setupNeeded || inSetup) return <>{banner(false)}<Setup saved={!state.setupNeeded} onDone={() => { setInSetup(false); reload(); }} /></>;
+  if (state.setupNeeded || inSetup) {
+    return (
+      <div class="setup-page">
+        {banner(false)}
+        <Setup saved={!state.setupNeeded} onDone={() => { setInSetup(false); reload(); }} />
+      </div>
+    );
+  }
   const unread = (chats ?? []).filter((m) => m.id > seen && m.role === "coordinator").length;
   const showTasks = area === "tasks" || area === "runs";
   return (

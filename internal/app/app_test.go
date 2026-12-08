@@ -1361,7 +1361,11 @@ func TestFailureWithoutCoordinator(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"r1", "r2"} {
-		a.reportFailure(&store.Run{ID: id, TaskID: "t1", ErrorStep: "send"}, investigationRecord{Investigation: Investigation{Cause: "要素がありません"}})
+		r := &store.Run{ID: id, Trigger: json.RawMessage(`{}`), Status: store.RunFailed, ErrorStep: "send"}
+		if err := a.db.CreateRun(r); err != nil {
+			t.Fatal(err)
+		}
+		a.reportFailure(r, investigationRecord{Investigation: Investigation{Cause: "要素がありません"}})
 	}
 	waitFor(t, "失敗カードを出さない", func() bool { msgs, _ := a.db.Chat(0, 10); return len(msgs) == 2 })
 	msgs, _ := a.db.Chat(0, 10)

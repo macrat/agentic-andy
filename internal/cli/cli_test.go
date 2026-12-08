@@ -245,8 +245,7 @@ func TestServeKeepsRunningWithoutStdin(t *testing.T) {
 	}
 }
 
-// serve は、標準入力が /dev/null・閉じたもの・ないときは止められるまで動き続け、パイプなら、何も来ないまま閉じても終わる
-// (MCP のクライアントが何も送らずに落ちても、残り続けない)。
+// serve は、標準入力が /dev/null・閉じたもの・ない・何も来ないまま閉じたパイプ(cron など)なら、止められるまで動き続ける。
 func TestServeStdinKinds(t *testing.T) {
 	keyringMock(t)
 	devnull, err := os.Open(os.DevNull)
@@ -268,12 +267,11 @@ func TestServeStdinKinds(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		in   goio.Reader
-		ends bool
 	}{
-		{"/dev/null", devnull, false},
-		{"閉じた標準入力", closed, false},
-		{"標準入力がない", (*os.File)(nil), false},
-		{"何も来ないまま閉じたパイプ", pr, true},
+		{"/dev/null", devnull},
+		{"閉じた標準入力", closed},
+		{"標準入力がない", (*os.File)(nil)},
+		{"何も来ないまま閉じたパイプ", pr},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -285,14 +283,8 @@ func TestServeStdinKinds(t *testing.T) {
 			}()
 			select {
 			case code := <-done:
-				if !c.ends || code != 0 {
-					t.Fatalf("終わりました: %d", code)
-				}
-				return
+				t.Fatalf("止める前に終わりました: %d", code)
 			case <-time.After(500 * time.Millisecond):
-				if c.ends {
-					t.Fatal("終わりません")
-				}
 			}
 			cancel()
 			if code := <-done; code != 0 {

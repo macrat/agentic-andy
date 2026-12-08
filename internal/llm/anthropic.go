@@ -162,8 +162,9 @@ func (c *anthropicClient) Models(ctx context.Context) ([]string, error) {
 			_, err := c.client.Messages.New(ctx, anthropic.MessageNewParams{}, option.WithMaxRetries(0))
 			return err
 		}, func(err error) bool {
+			// モデルがないという 404 を返すゲートウェイもある。それは API があるということ。
 			s := anthropicStatus(err)
-			return s == http.StatusNotFound || s == http.StatusMethodNotAllowed
+			return (s == http.StatusNotFound || s == http.StatusMethodNotAllowed) && !strings.Contains(strings.ToLower(err.Error()), "model")
 		})
 	}
 	return names, nil

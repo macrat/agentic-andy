@@ -241,13 +241,11 @@ function Composer() {
   const fileInput = useRef<HTMLInputElement>(null);
   const send = () => {
     if (!text.trim() && files.length === 0) return;
-    const sent = text, sentFiles = files;
     act(async () => {
-      const atts: Attachment[] = await Promise.all(sentFiles.map(async (f) => ({ name: f.name, data: await base64(f) })));
-      await api.sendChat(sent, atts);
-      // 送っている間に書き足したものは残す。
-      setText((cur) => (cur.startsWith(sent) ? cur.slice(sent.length).replace(/^\n+/, "") : cur));
-      setFiles((cur) => cur.filter((f) => !sentFiles.includes(f)));
+      const atts: Attachment[] = await Promise.all(files.map(async (f) => ({ name: f.name, data: await base64(f) })));
+      await api.sendChat(text, atts);
+      setText("");
+      setFiles([]);
     });
   };
   return (
@@ -263,10 +261,11 @@ function Composer() {
         </div>
       )}
       <div class="composer-row">
-        <button title="ファイルを添付" onClick={() => fileInput.current?.click()}><i class="codicon codicon-attach" /></button>
+        <button title="ファイルを添付" disabled={busy} onClick={() => fileInput.current?.click()}><i class="codicon codicon-attach" /></button>
         <input ref={fileInput} type="file" multiple hidden
           onChange={(e) => { const t = e.target as HTMLInputElement; setFiles([...files, ...Array.from(t.files ?? [])]); t.value = ""; }} />
-        <textarea value={text} rows={Math.min(8, text.split("\n").length)} placeholder="依頼を書く(Enter で送信、Shift+Enter で改行)"
+        {/* 送っている間は書き換えさせない(送り終えて消すときに、書き足したものまで消さないように) */}
+        <textarea value={text} readOnly={busy} rows={Math.min(8, text.split("\n").length)} placeholder="依頼を書く(Enter で送信、Shift+Enter で改行)"
           onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } }} />
         <button class="primary" title="送信" disabled={busy} onClick={send}><i class="codicon codicon-send" /></button>

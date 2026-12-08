@@ -319,18 +319,23 @@ func TestModelListUnavailable(t *testing.T) {
 	}{
 		{"Anthropic 互換で一覧がない", "anthropic", "", http.StatusNotFound, http.StatusBadRequest, true},
 		{"Anthropic 互換で答えを作る API もない", "anthropic", "", http.StatusNotFound, http.StatusNotFound, false},
+		{"Anthropic 互換でモデルがないという 404", "anthropic", "", http.StatusNotFound, -http.StatusNotFound, true},
 		{"OpenAI の一覧を読めない鍵", "openai", "/v1", http.StatusForbidden, http.StatusBadRequest, true},
 		{"OpenAI の使えない鍵", "openai", "/v1", http.StatusForbidden, http.StatusForbidden, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			url := newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
+				msg := "x"
 				if strings.HasSuffix(r.URL.Path, "/models") {
 					w.WriteHeader(c.listStatus)
+				} else if c.chatStatus < 0 { // 負のステータスは、モデルがないという返事
+					w.WriteHeader(-c.chatStatus)
+					msg = "model: not found"
 				} else {
 					w.WriteHeader(c.chatStatus)
 				}
-				io.WriteString(w, `{"type": "error", "error": {"type": "x", "message": "x"}}`)
+				io.WriteString(w, `{"type": "error", "error": {"type": "not_found_error", "message": "`+msg+`"}}`)
 			}))
 			cl, err := llm.New(c.provider, url+c.suffix, "k", nil)
 			if err != nil {

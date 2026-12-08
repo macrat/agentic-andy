@@ -37,7 +37,7 @@ test("チャットで依頼を送ると答えが出る", async ({ page }) => {
   await expect(page.locator(".msg.coordinator strong", { hasText: "変更" })).toBeVisible();
 });
 
-test("チャットで送っている間に書き足したものは、送り終えても残る", async ({ page }) => {
+test("チャットで送っている間は書き換えさせず、送り終えたら消す", async ({ page }) => {
   await open(page);
   await page.evaluate(() => {
     const m = (window as any).__mock; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -46,10 +46,11 @@ test("チャットで送っている間に書き足したものは、送り終�
   const box = page.getByPlaceholder(/依頼を書く/);
   await box.fill("1 つ目");
   await box.press("Enter");
-  await box.fill("1 つ目\n2 つ目");
+  await expect(box).toHaveAttribute("readonly", "");
   await page.evaluate(() => { (window as any).__mock.openGate(); }); // eslint-disable-line @typescript-eslint/no-explicit-any
   await expect(page.getByText("了解しました。")).toBeVisible();
-  await expect(box).toHaveValue("2 つ目");
+  await expect(box).toHaveValue("");
+  await expect(box).not.toHaveAttribute("readonly", "");
 });
 
 test("承認カードは読むもの・送るもの・変わったところを示し、承認できる", async ({ page }) => {

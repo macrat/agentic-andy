@@ -347,7 +347,7 @@ func (a *App) wakeAt(runID string, at time.Time) {
 		ar.timer.Stop()
 	}
 	ar.timer = time.AfterFunc(time.Until(at), func() {
-		if err := a.resumeIf(runID, isWaiting); err != nil && !errors.Is(err, errStateChanged) {
+		if err := a.resumeIf(runID, isWaiting); err != nil && !errors.Is(err, errStateChanged) && !errors.Is(err, errDeleting) {
 			a.failToContinue(runID, "待機していた実行を再開できません: "+err.Error())
 		}
 	})
@@ -423,6 +423,9 @@ func (a *App) resumeIf(runID string, expect func(*store.Run) bool) error {
 	if expect != nil && !expect(run) {
 		return errStateChanged
 	}
+	if run.TaskID != "" && a.deleting[run.TaskID] > 0 {
+		return errDeleting
+	}
 	raw := run.Scenario
 	if run.TaskID != "" {
 		t, err := a.db.Task(run.TaskID)
@@ -486,23 +489,30 @@ var (
 
 // Cancel は実行を中止する。
 func (a *App) Cancel(runID string) error {
+	_, err := a.cancelRun(runID)
+	return err
+}
+
+// cancelRun は実行を中止する。動いている実行なら、そのエンジンが止まったら閉じるチャネルを返す。
+func (a *App) cancelRun(runID string) (stopped <-chan struct{}, err error) {
 	a.lifecycle.Lock()
 	defer a.lifecycle.Unlock()
 	if ar := a.activeFor(runID, false); ar != nil && ar.running() {
 		ar.mu.Lock()
 		ar.canceled = true
+		stopped = ar.stopped
 		ar.mu.Unlock()
 		ar.stop()
-		return nil
+		return stopped, nil
 	}
 	run, err := a.db.Run(runID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if run.EndedAt != nil {
-		return errRunEnded
+		return nil, errRunEnded
 	}
-	return a.endStoppedLocked(run, store.RunCanceled, FailureSkip)
+	return nil, a.endStoppedLocked(run, store.RunCanceled, FailureSkip)
 }
 
 // endStopped は止まっている(待機中か失敗した)実行を終わらせる。
@@ -533,22 +543,16 @@ func (a *App) cancelTaskRuns(taskID string) error {
 	if err != nil {
 		return err
 	}
-	var stopping []chan struct{}
+	var stopping []<-chan struct{}
 	defer func() {
 		for _, c := range stopping {
 			<-c
 		}
 	}()
+	// 削除している途中のタスクの実行は、再開も始めもしない(resumeIf・startRun)ので、ここで中止したあとには動かない。
 	for _, r := range runs {
-		var stopped chan struct{}
-		if ar := a.activeFor(r.ID, false); ar != nil {
-			ar.mu.Lock()
-			if ar.cancel != nil {
-				stopped = ar.stopped
-			}
-			ar.mu.Unlock()
-		}
-		if err := a.Cancel(r.ID); err != nil && !errors.Is(err, errRunEnded) {
+		stopped, err := a.cancelRun(r.ID)
+		if err != nil && !errors.Is(err, errRunEnded) {
 			return err
 		}
 		if stopped != nil {
