@@ -193,7 +193,7 @@ td { padding: 4px 8px; vertical-align: top; }
 /* 初回セットアップ */
 .setup-page { height: 100%; display: flex; flex-direction: column; }
 .setup-page > .setup { flex: 1; min-height: 0; height: auto; overflow: auto; }
-.setup { height: 100%; display: flex; align-items: safe center; justify-content: safe center; background: radial-gradient(circle at 30% 20%, #10304d, var(--bg) 60%); }
+.setup { height: 100%; display: flex; align-items: center; justify-content: center; align-items: safe center; justify-content: safe center; background: radial-gradient(circle at 30% 20%, #10304d, var(--bg) 60%); }
 .setup-box { background: var(--bg-elev); border: 1px solid var(--border-strong); border-radius: 10px; padding: 28px 32px; width: 440px; display: flex; flex-direction: column; gap: 12px; }
 .setup-box h1 { margin: 0; font-size: 22px; display: flex; gap: 8px; align-items: center; color: var(--fg-strong); }
 .setup-box label { display: flex; flex-direction: column; gap: 4px; color: var(--fg-dim); }

@@ -66,7 +66,7 @@ func (a *App) versionActivated(taskID string) {
 	}
 	for _, r := range runs {
 		if awaitingFix(r) {
-			if err := a.resumeIf(r.ID, awaitingFix); err != nil && !notResumed(err) {
+			if err := a.resumeIf(r.ID, awaitingFix); err != nil && !errors.Is(err, errStateChanged) {
 				a.failToContinue(r.ID, "直したバージョンで続けられません: "+err.Error())
 			}
 		}
@@ -101,7 +101,7 @@ func (a *App) continueFix(r *store.Run) {
 	}
 	if t.ActiveVersion != r.Version {
 		if err := a.resumeIf(r.ID, awaitingFix); err != nil {
-			if notResumed(err) || !a.stillStopped(r.ID) { // ほかで再開したか、タスクを消している(か、アプリを閉じている)
+			if errors.Is(err, errStateChanged) || !a.stillStopped(r.ID) { // ほかで再開した(か、アプリを閉じている)
 				return
 			}
 			a.coord.wake(fixRequest(r) + fmt.Sprintf("\nいま有効なバージョン %d では続けられません: %s", t.ActiveVersion, err))

@@ -67,6 +67,12 @@ type Client interface {
 // ErrNoModelList は、接続先にモデルの一覧の API がないこと。つながってはいる。
 var ErrNoModelList = errors.New("接続先はモデルの一覧を返しません")
 
+// modelNotFound は、返事の本文が、モデルがないという内容か(model と not found を含む)。
+func modelNotFound(body string) bool {
+	b := strings.ToLower(body)
+	return strings.Contains(b, "model") && (strings.Contains(b, "not found") || strings.Contains(b, "not_found"))
+}
+
 // withoutModelList は、モデルの一覧を読めなかったとき(一覧の API がない 404・405 か、鍵に一覧を読む権限がない 403)に、
 // 答えを作る API に空の要求を送って(probe)、URL のまちがいや使えない鍵と見分ける。答えを作る API があり鍵も使えるなら
 // ErrNoModelList。status はエラーの HTTP のステータス(返事がなければ 0)、missing は答えを作る API がないという返事か。

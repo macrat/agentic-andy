@@ -312,30 +312,32 @@ func TestCompatibleWithoutModelList(t *testing.T) {
 // Anthropic 互換で一覧の API がないゲートウェイと、一覧を読む権限のない OpenAI の鍵も、答えを作る API が使えれば
 // ErrNoModelList(つながっている)とする。
 func TestModelListUnavailable(t *testing.T) {
+	const apiErr = `{"type": "error", "error": {"type": "x", "message": "x"}}`
 	for _, c := range []struct {
 		name, provider, suffix string
 		listStatus, chatStatus int
+		chatBody               string
 		noList                 bool
 	}{
-		{"Anthropic 互換で一覧がない", "anthropic", "", http.StatusNotFound, http.StatusBadRequest, true},
-		{"Anthropic 互換で答えを作る API もない", "anthropic", "", http.StatusNotFound, http.StatusNotFound, false},
-		{"Anthropic 互換でモデルがないという 404", "anthropic", "", http.StatusNotFound, -http.StatusNotFound, true},
-		{"OpenAI の一覧を読めない鍵", "openai", "/v1", http.StatusForbidden, http.StatusBadRequest, true},
-		{"OpenAI の使えない鍵", "openai", "/v1", http.StatusForbidden, http.StatusForbidden, false},
+		{"Anthropic 互換で一覧がない", "anthropic", "", http.StatusNotFound, http.StatusBadRequest, apiErr, true},
+		{"Anthropic 互換で答えを作る API もない", "anthropic", "", http.StatusNotFound, http.StatusNotFound, apiErr, false},
+		{"Anthropic 互換でモデルがないという 404", "anthropic", "", http.StatusNotFound, http.StatusNotFound,
+			`{"type": "error", "error": {"type": "not_found_error", "message": "model: not found"}}`, true},
+		{"Anthropic の形でない、モデルがないという 404", "anthropic", "", http.StatusNotFound, http.StatusNotFound, `{"detail": "model '' not found"}`, true},
+		{"一覧の URL を勧める 404", "anthropic", "/models-gw", http.StatusNotFound, http.StatusNotFound, `{"error": {"message": "no handler; try /v1/models"}}`, false},
+		{"OpenAI の一覧を読めない鍵", "openai", "/v1", http.StatusForbidden, http.StatusBadRequest, apiErr, true},
+		{"OpenAI の使えない鍵", "openai", "/v1", http.StatusForbidden, http.StatusForbidden, apiErr, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			url := newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				msg := "x"
 				if strings.HasSuffix(r.URL.Path, "/models") {
 					w.WriteHeader(c.listStatus)
-				} else if c.chatStatus < 0 { // 負のステータスは、モデルがないという返事
-					w.WriteHeader(-c.chatStatus)
-					msg = "model: not found"
-				} else {
-					w.WriteHeader(c.chatStatus)
+					io.WriteString(w, apiErr)
+					return
 				}
-				io.WriteString(w, `{"type": "error", "error": {"type": "not_found_error", "message": "`+msg+`"}}`)
+				w.WriteHeader(c.chatStatus)
+				io.WriteString(w, c.chatBody)
 			}))
 			cl, err := llm.New(c.provider, url+c.suffix, "k", nil)
 			if err != nil {

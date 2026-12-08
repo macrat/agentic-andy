@@ -347,16 +347,7 @@ func (a *App) wakeAt(runID string, at time.Time) {
 		ar.timer.Stop()
 	}
 	ar.timer = time.AfterFunc(time.Until(at), func() {
-		err := a.resumeIf(runID, isWaiting)
-		switch {
-		case errors.Is(err, errDeleting):
-			// タスクを消している途中。消せなかったときのために、少しあとでもう一度確かめる(消せたら、実行の記録もない)。
-			a.wakeAt(runID, time.Now().Add(deletingRetry))
-		case errors.Is(err, store.ErrNotFound): // タスクごと消した
-			a.mu.Lock()
-			delete(a.active, runID)
-			a.mu.Unlock()
-		case err != nil && !notResumed(err):
+		if err := a.resumeIf(runID, isWaiting); err != nil && !errors.Is(err, errStateChanged) {
 			a.failToContinue(runID, "待機していた実行を再開できません: "+err.Error())
 		}
 	})
@@ -411,14 +402,6 @@ func (a *App) Resume(runID string) error { return a.resumeIf(runID, nil) }
 // errStateChanged は、再開すると決めたあとで、実行の状態がほかで変わったこと(再開しない)。
 var errStateChanged = errors.New("実行の状態が変わったので、再開しません")
 
-// notResumed は、再開しなかったのが想定どおり(状態がほかで変わったか、タスクを消している)か。
-func notResumed(err error) bool {
-	return errors.Is(err, errStateChanged) || errors.Is(err, errDeleting)
-}
-
-// deletingRetry は、タスクを消している途中で再開しなかった待機中の実行を、もう一度確かめるまでの時間。
-var deletingRetry = 10 * time.Second
-
 // resumeIf は、実行がまだ expect を満たしていれば再開する(決めたときに読んだ状態から変わっていれば errStateChanged)。
 func (a *App) resumeIf(runID string, expect func(*store.Run) bool) error {
 	a.lifecycle.Lock() // 同じ実行を二つ同時に始めない(launch で動いている印が付くまで)
@@ -439,9 +422,6 @@ func (a *App) resumeIf(runID string, expect func(*store.Run) bool) error {
 	}
 	if expect != nil && !expect(run) {
 		return errStateChanged
-	}
-	if run.TaskID != "" && a.deleting[run.TaskID] > 0 {
-		return errDeleting
 	}
 	raw := run.Scenario
 	if run.TaskID != "" {
@@ -560,20 +540,27 @@ func (a *App) cancelTaskRuns(taskID string) error {
 	if err != nil {
 		return err
 	}
-	var stopping []<-chan struct{}
-	defer func() {
+	// 中止している間に、待機や失敗から再開した実行もあるので、終わっていない実行がなくなるまで繰り返す
+	// (削除している途中のタスクの実行は新しく始めない。startRun)。
+	for len(runs) > 0 {
+		var stopping []<-chan struct{}
+		for _, r := range runs {
+			stopped, err := a.cancelRun(r.ID)
+			if err != nil && !errors.Is(err, errRunEnded) {
+				for _, c := range stopping {
+					<-c
+				}
+				return err
+			}
+			if stopped != nil {
+				stopping = append(stopping, stopped)
+			}
+		}
 		for _, c := range stopping {
 			<-c
 		}
-	}()
-	// 削除している途中のタスクの実行は、再開も始めもしない(resumeIf・startRun)ので、ここで中止したあとには動かない。
-	for _, r := range runs {
-		stopped, err := a.cancelRun(r.ID)
-		if err != nil && !errors.Is(err, errRunEnded) {
+		if runs, err = a.db.OpenRuns(taskID); err != nil {
 			return err
-		}
-		if stopped != nil {
-			stopping = append(stopping, stopped)
 		}
 	}
 	return nil
@@ -597,7 +584,7 @@ func (a *App) recoverRuns() error {
 	}
 	running, waiting = a.cancelProbes(running), a.cancelProbes(waiting)
 	for _, r := range running {
-		if err := a.resumeIf(r.ID, isRunning); err != nil && !notResumed(err) {
+		if err := a.resumeIf(r.ID, isRunning); err != nil && !errors.Is(err, errStateChanged) {
 			a.failToContinue(r.ID, "前回の実行を再開できません: "+err.Error())
 		}
 	}

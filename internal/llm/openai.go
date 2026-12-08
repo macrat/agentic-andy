@@ -211,8 +211,7 @@ func aboutModel(err error) bool {
 	if !errors.As(err, &apierr) {
 		return false
 	}
-	msg := strings.ToLower(apierr.Message)
-	return strings.Contains(msg, "model") && strings.Contains(msg, "not found") || apierr.Code == "model_not_found"
+	return modelNotFound(apierr.Message) || apierr.Code == "model_not_found"
 }
 
 // notFound は、API がない(404・405)という返事か。
