@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/signal"
 	"strings"
 	"unicode"
 
@@ -39,6 +40,11 @@ func StdIO() IO {
 	std := IO{In: os.Stdin, Out: os.Stdout, Err: os.Stderr}
 	if fd := int(os.Stdin.Fd()); term.IsTerminal(fd) {
 		std.ReadSecret = func(ctx context.Context) (string, error) {
+			// 表示を戻すまでは Ctrl+C で終わらせない(2 度目の Ctrl+C で、表示を止めたまま端末を残さない)。
+			// 1 度目の Ctrl+C は、呼んだ側が ctx を終わらせる。
+			sig := make(chan os.Signal, 1)
+			signal.Notify(sig, os.Interrupt)
+			defer signal.Stop(sig)
 			// 読み始める前に表示を止めておく(止めた途中で戻しても、あとから止め直されない)。
 			restore, err := noEcho(fd)
 			if err != nil {

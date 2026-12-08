@@ -8,6 +8,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/macrat/agentic-andy/internal/app"
 	"github.com/macrat/agentic-andy/internal/llm"
@@ -197,16 +198,30 @@ func fileName(title string) string {
 		}
 		return r
 	}, title)
+	// ファイル名の長さの上限(多くの OS で 255 バイト)に、拡張子を足しても収まるようにする。
+	for len(name) > maxFileName {
+		_, n := utf8.DecodeLastRuneInString(name)
+		name = name[:len(name)-n]
+	}
 	if name = strings.Trim(name, " ."); name == "" {
 		return "task"
 	}
-	// Windows で装置の名前になっているもの(CON、COM1 など)は、ファイル名に使えない。
+	// Windows で装置の名前になっているもの(CON、COM1、COM¹、CONIN$ など。後ろの空白と拡張子は見ない)は、ファイル名に使えない。
 	base, _, _ := strings.Cut(strings.ToUpper(name), ".")
-	if slices.Contains([]string{"CON", "PRN", "AUX", "NUL"}, base) ||
-		len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && base[3] >= '1' && base[3] <= '9' {
+	base = strings.TrimRight(base, " ")
+	if slices.Contains([]string{"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}, base) || deviceNumber(base, "COM") || deviceNumber(base, "LPT") {
 		name = "_" + name
 	}
 	return name
+}
+
+// maxFileName は、拡張子を除いたファイル名の長さ(バイト)の上限。
+const maxFileName = 200
+
+// deviceNumber は、name が prefix に 1〜9 か ¹²³ を付けた装置の名前か。
+func deviceNumber(name, prefix string) bool {
+	n, ok := strings.CutPrefix(name, prefix)
+	return ok && utf8.RuneCountInString(n) == 1 && strings.ContainsAny(n, "123456789¹²³")
 }
 
 // ImportTask はファイルからタスクを取り込む。取り込んだタスクは承認を待つ。選ぶのをやめたら nil。

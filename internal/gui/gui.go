@@ -336,8 +336,14 @@ func ShowError(msg string) bool {
 	}
 	wa := application.New(application.Options{Name: "Agentic Andy"})
 	wa.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
-		wa.Dialog.Error().SetTitle("Agentic Andy").SetMessage(msg).Show()
-		wa.Quit()
+		d := wa.Dialog.Error().SetTitle("Agentic Andy").SetMessage(msg)
+		ok := d.AddButton("OK").OnClick(wa.Quit)
+		d.SetDefaultButton(ok).SetCancelButton(ok) // どう閉じても終わる
+		d.Show()
+		if runtime.GOOS == "windows" {
+			// Windows のダイアログは閉じるまで戻らず、ボタンの OnClick を呼ばない。ほかの OS では Show は待たない
+			wa.Quit()
+		}
 	})
 	if err := wa.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "andy: ダイアログを出せません:", err)

@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/macrat/agentic-andy/internal/app"
 	"github.com/macrat/agentic-andy/internal/engine"
@@ -198,9 +199,14 @@ func TestDecideAsTheFrontendSendsIt(t *testing.T) {
 
 // エクスポートで勧めるファイル名には、どの OS でもファイル名に使えない文字を入れない。
 func TestExportFileName(t *testing.T) {
-	for title, want := range map[string]string{"日報/週報": "日報_週報", `a:b*c?"<>|\d`: "a_b_c______d", " ..": "task", "応募の送信": "応募の送信", "con": "_con", "COM1.x": "_COM1.x", "COM10": "COM10"} {
+	for title, want := range map[string]string{"日報/週報": "日報_週報", `a:b*c?"<>|\d`: "a_b_c______d", " ..": "task", "応募の送信": "応募の送信", "con": "_con", "COM1.x": "_COM1.x", "COM10": "COM10",
+		"CON .x": "_CON .x", "COM¹": "_COM¹", "conin$": "_conin$"} {
 		if got := fileName(title); got != want {
 			t.Errorf("%q: %q(期待は %q)", title, got, want)
 		}
+	}
+	// 長いタイトルは、文字の途中で切らずに、拡張子を足してもファイル名の上限に収まる長さにする。
+	if got := fileName(strings.Repeat("日", 200)); len(got) > maxFileName || !utf8.ValidString(got) {
+		t.Errorf("%d バイト: %q", len(got), got)
 	}
 }

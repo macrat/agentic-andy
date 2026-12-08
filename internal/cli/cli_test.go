@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	goio "io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -241,6 +242,63 @@ func TestServeKeepsRunningWithoutStdin(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("止めても終わりません")
+	}
+}
+
+// serve は、標準入力が /dev/null・閉じたもの・ないときは止められるまで動き続け、パイプなら、何も来ないまま閉じても終わる
+// (MCP のクライアントが何も送らずに落ちても、残り続けない)。
+func TestServeStdinKinds(t *testing.T) {
+	keyringMock(t)
+	devnull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devnull.Close()
+	closed, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed.Close()
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close()
+	pw.Close()
+	for _, c := range []struct {
+		name string
+		in   goio.Reader
+		ends bool
+	}{
+		{"/dev/null", devnull, false},
+		{"閉じた標準入力", closed, false},
+		{"標準入力がない", (*os.File)(nil), false},
+		{"何も来ないまま閉じたパイプ", pr, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan int, 1)
+			go func() {
+				var out, errb bytes.Buffer
+				done <- Run(ctx, []string{"-data", t.TempDir(), "serve"}, IO{In: c.in, Out: &out, Err: &errb})
+			}()
+			select {
+			case code := <-done:
+				if !c.ends || code != 0 {
+					t.Fatalf("終わりました: %d", code)
+				}
+				return
+			case <-time.After(500 * time.Millisecond):
+				if c.ends {
+					t.Fatal("終わりません")
+				}
+			}
+			cancel()
+			if code := <-done; code != 0 {
+				t.Fatalf("終了コード %d", code)
+			}
+		})
 	}
 }
 
