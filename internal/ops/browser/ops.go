@@ -203,6 +203,17 @@ var typeText = &engine.Op{
 		value = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(value)
 		clear, _ := args["clear"].(bool)
 		return nil, s.run(ctx, focus(sel), chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+			if strings.ContainsAny(value, "\r\n") {
+				// 1 行の入力欄では改行が Enter になり、フォームを送ってしまう(送ったことを記録しないまま)。
+				// 入れられないなら、消す前に断る。
+				multiline, err := chromedp.Evaluate[bool](fmt.Sprintf(`(e => e.tagName === "TEXTAREA" || e.isContentEditable)(%s)`, sel.one()))(ctx, t)
+				if err != nil {
+					return err
+				}
+				if !multiline {
+					return fmt.Errorf("%s は 1 行の入力欄なので、改行を含む文字は入れられません(送るときは browser.press で Enter を押してください)", sel)
+				}
+			}
 			if clear {
 				// 人が消したときと同じく input を起こす。chromedp.Clear は空の textarea で失敗するため使わない。
 				ok, err := chromedp.Evaluate[bool](fmt.Sprintf(`(e => {
@@ -219,16 +230,6 @@ var typeText = &engine.Op{
 				}
 				if !ok {
 					return fmt.Errorf("%s は入力欄ではありません", sel)
-				}
-			}
-			if strings.ContainsAny(value, "\r\n") {
-				// 1 行の入力欄では改行が Enter になり、フォームを送ってしまう(送ったことを記録しないまま)。
-				multiline, err := chromedp.Evaluate[bool](fmt.Sprintf(`(e => e.tagName === "TEXTAREA" || e.isContentEditable)(%s)`, sel.one()))(ctx, t)
-				if err != nil {
-					return err
-				}
-				if !multiline {
-					return fmt.Errorf("%s は 1 行の入力欄なので、改行を含む文字は入れられません(送るときは browser.press で Enter を押してください)", sel)
 				}
 			}
 			_, err := chromedp.KeyEvent(value)(ctx, t)

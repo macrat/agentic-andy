@@ -68,9 +68,10 @@ const findJS = `((kind, q, prefer) => {
 	const near = t => { t = (t || "").replace(/\s+/g, ""); return t.toLowerCase().includes(bare.toLowerCase()) || t.toUpperCase().includes(bare.toUpperCase()) };
 	const all = docs.flatMap(d => Array.from(d.body ? d.body.querySelectorAll("*") : []))
 		.filter(e => e.tagName === "INPUT" || near(e.textContent));
-	const text = new Map(all.map(e => [e, norm(e.tagName === "INPUT" && ["button", "submit", "reset"].includes(e.type) ? e.value : e.innerText)]));
+	const fold = s => s.toLowerCase();
+	const text = new Map(all.map(e => [e, fold(norm(e.tagName === "INPUT" && ["button", "submit", "reset"].includes(e.type) ? e.value : e.innerText))]));
 	const inner = xs => xs.filter(e => !xs.some(x => x !== e && e.contains(x)));
-	const same = e => text.get(e) === want, has = e => text.get(e).includes(want);
+	const same = e => text.get(e) === fold(want), has = e => text.get(e).includes(fold(want));
 	const shown = all.filter(e => !e.checkVisibility || e.checkVisibility());
 	const tiers = prefer ? [[shown, same], [shown, has], [all, same], [all, has]] : [[all, same], [all, has]];
 	for (const [xs, f] of tiers) {

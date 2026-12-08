@@ -85,6 +85,7 @@ func TestInteractions(t *testing.T) {
 		{"id": "csv", "op": "browser.click", "args": {"selector": "text=CSV"}},
 		{"id": "send", "op": "browser.click", "args": {"selector": "text=送る"}},
 		{"id": "upper", "op": "browser.click", "args": {"selector": "text=送る (SEND)"}},
+		{"id": "lower", "op": "browser.click", "args": {"selector": "text=送る (send)"}},
 		{"id": "pref", "op": "browser.select", "args": {"selector": "#pref", "label": "大阪府"}},
 		{"id": "table", "op": "browser.table", "args": {"selector": "#t"}, "as": "rows"},
 		{"id": "cell", "op": "browser.texts", "args": {"selector": "xpath=//table//tr[4]/td"}, "as": "third"},
@@ -110,7 +111,7 @@ func TestInteractions(t *testing.T) {
 		t.Fatalf("%+v %+v", out, j.Events)
 	}
 	got := out.Output.(map[string]any)
-	wantLog := "memo=a;memo=;memo=b;next;C+S+K;F5;dbl;ctx;shift-click;item;agree=true;login;news=true;send;send;pref=27;in;no;yes;name=アリス;submit;"
+	wantLog := "memo=a;memo=;memo=b;next;C+S+K;F5;dbl;ctx;shift-click;item;agree=true;login;news=true;send;send;send;pref=27;in;no;yes;name=アリス;submit;"
 	if got["log"] != wantLog {
 		t.Errorf("起きたこと:\n got %v\nwant %v", got["log"], wantLog)
 	}
@@ -171,6 +172,13 @@ func TestNewTabsStayInOrigins(t *testing.T) {
 				<button id="js" onclick="window.open('/popup')">開く</button>
 				<form action="%[1]s/x" target="_blank"><input id="q" name="q"><button id="go">送る</button></form>
 				<a id="out" href="%[1]s/y">外</a>`, other.URL)
+		case "/base":
+			fmt.Fprint(w, `<base target="_blank"><a id="based" href="/based">次へ</a>
+				<button id="checked" onclick="if (!window.open('/opened')) document.body.innerHTML = '<h1>止められた</h1>'">開く</button>`)
+		case "/frames":
+			fmt.Fprint(w, `<p id="top">外</p><iframe name="f" src="/empty"></iframe>
+				<button id="toframe" onclick="window.open('/framed', 'f')">開く</button>`)
+		case "/empty":
 		default:
 			fmt.Fprintf(w, `<h1>%s</h1>`, r.URL.Path)
 		}
@@ -182,10 +190,20 @@ func TestNewTabsStayInOrigins(t *testing.T) {
 		{"id": "h1", "op": "browser.text", "args": {"selector": "h1"}, "as": "a"},
 		{"id": "back", "op": "browser.back"},
 		{"id": "js", "op": "browser.click", "args": {"selector": "#js"}},
-		{"id": "h2", "op": "browser.text", "args": {"selector": "h1"}, "as": "b"}
-	], "output": "[$a, $b]"}`, srv.URL))
+		{"id": "h2", "op": "browser.text", "args": {"selector": "h1"}, "as": "b"},
+		{"id": "base", "op": "browser.open", "args": {"url": "%[1]s/base"}},
+		{"id": "based", "op": "browser.click", "args": {"selector": "#based"}},
+		{"id": "h3", "op": "browser.text", "args": {"selector": "h1"}, "as": "c"},
+		{"id": "back2", "op": "browser.back"},
+		{"id": "checked", "op": "browser.click", "args": {"selector": "#checked"}},
+		{"id": "h4", "op": "browser.wait", "args": {"selector": "text=/opened"}},
+		{"id": "frames", "op": "browser.open", "args": {"url": "%[1]s/frames"}},
+		{"id": "toframe", "op": "browser.click", "args": {"selector": "#toframe"}},
+		{"id": "h5", "op": "browser.text", "args": {"selector": "h1"}, "as": "d"},
+		{"id": "top", "op": "browser.text", "args": {"selector": "#top"}, "as": "e"}
+	], "output": "[$a, $b, $c, $d, $e]"}`, srv.URL))
 	out, j := testutil.Run(t, s, catalog(), testutil.NewServices())
-	if out.Status != engine.Succeeded || !reflect.DeepEqual(out.Output, []any{"/next", "/popup"}) {
+	if out.Status != engine.Succeeded || !reflect.DeepEqual(out.Output, []any{"/next", "/popup", "/based", "/framed", "外"}) {
 		t.Fatalf("%+v %+v", out, j.Events)
 	}
 	for _, step := range []string{
@@ -337,6 +355,20 @@ func TestTypeNewline(t *testing.T) {
 	]}`, srv.URL))
 	out, _ := testutil.Run(t, s, catalog(), testutil.NewServices())
 	if out.Status != engine.Failed || out.Step != "name" || !strings.Contains(out.Error, "1 行の入力欄") {
+		t.Fatalf("%+v", out)
+	}
+}
+
+// 入力の場所にできない要素でキーを押そうとしたら、何を指せばよいかを伝えて断る。
+func TestPressUnfocusable(t *testing.T) {
+	needBrowser(t)
+	srv := uiSite(t)
+	s := testutil.Parse(t, fmt.Sprintf(`{"steps": [
+		{"id": "open", "op": "browser.open", "args": {"url": "%s/"}},
+		{"id": "esc", "op": "browser.press", "args": {"selector": "#log", "key": "Escape"}}
+	]}`, srv.URL))
+	out, _ := testutil.Run(t, s, catalog(), testutil.NewServices())
+	if out.Status != engine.Failed || out.Step != "esc" || !strings.Contains(out.Error, "入力の場所にできない要素") {
 		t.Fatalf("%+v", out)
 	}
 }

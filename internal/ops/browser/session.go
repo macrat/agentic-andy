@@ -226,7 +226,9 @@ const sameTabJS = `(() => {
 		if (k === "" || k === "_self" || k === "_top" || k === "_parent") return false;
 		return k === "_blank" || !frameNamed(t);
 	};
-	const self = e => { if (e && opensNew(e.target)) e.target = "_self" };
+	// target を書いていなければ、base 要素の target で開く。
+	const targetOf = e => e.hasAttribute("target") ? e.target : (document.querySelector("base[target]")?.target ?? "");
+	const self = e => { if (e && opensNew(targetOf(e))) e.target = "_self" };
 	// Shift や Ctrl を押しながらのクリックと、リンクの中ボタンのクリックは新しいウィンドウで開くので、同じタブで開く。
 	// 右クリックは何も開かない。
 	for (const type of ["click", "auxclick"]) document.addEventListener(type, e => {
@@ -249,15 +251,18 @@ const sameTabJS = `(() => {
 	}, true);
 	const submit = HTMLFormElement.prototype.submit;
 	HTMLFormElement.prototype.submit = function () { self(this); return submit.call(this) };
-	// 開くページがなければ、あとで URL を入れたときに同じタブで開く代わりのウィンドウを返す(書き込みは
-	// 今のページに届かない、どこにも出ない文書にする)。
-	window.open = function (url) {
-		if (url && String(url) !== "about:blank") { location.assign(url); return null }
+	// 新しいウィンドウを開く代わりに、同じタブで開いて、代わりのウィンドウを返す(開くページがなければ、あとで
+	// URL を入れたときに同じタブで開く。書き込みは今のページに届かない、どこにも出ない文書にする)。
+	// フレームの名前・_self・_top・_parent を指すものは、そのまま指した所で開く。
+	const open = window.open;
+	window.open = function (url, target, features) {
+		if (target && !opensNew(target)) return open.call(this, url, target, features);
 		const go = u => location.assign(String(u));
 		const loc = { assign: go, replace: go, set href(u) { go(u) }, get href() { return "about:blank" } };
 		const w = { closed: false, opener: window, document: document.implementation.createHTMLDocument(""),
 			close() {}, focus() {}, blur() {}, print() {}, postMessage() {} };
 		Object.defineProperty(w, "location", { get: () => loc, set: go });
+		if (url && String(url) !== "about:blank") go(url);
 		return w;
 	};
 })()`
@@ -418,31 +423,35 @@ func (s *session) runSettled(ctx context.Context, find, send chromedp.Action[chr
 	moved := map[cdp.FrameID]bool{}
 	watched := func(f cdp.FrameID) bool { return s.isTop(f) || moved[f] }
 	loading := map[cdp.FrameID]bool{}
-	started, requested, loaded := false, false, false
+	requested := map[cdp.FrameID]bool{} // 移動を頼んだのに、まだ読み込みを始めていないフレーム
+	started := false
 	changed := make(chan struct{}, 1)
 	if err := chromedp.Listen(lctx, func(ev any) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch ev := ev.(type) {
 		case *page.EventFrameRequestedNavigation:
-			if ev.Disposition != page.ClientNavigationDispositionCurrentTab {
+			// 足した iframe が初めて読み込むのは、移動を頼んだのではない。
+			if ev.Disposition != page.ClientNavigationDispositionCurrentTab || ev.Reason == page.ClientNavigationReasonInitialFrameNavigation {
 				return
 			}
-			moved[ev.FrameID], started, requested = true, true, true
+			moved[ev.FrameID], requested[ev.FrameID], started = true, true, true
 		case *page.EventFrameStartedLoading:
 			if !watched(ev.FrameID) {
 				return
 			}
-			started, requested, loaded, loading[ev.FrameID] = true, false, true, true
+			started, loading[ev.FrameID] = true, true
+			delete(requested, ev.FrameID)
 		case *page.EventFrameStoppedLoading:
 			delete(loading, ev.FrameID)
 		case *page.EventFrameDetached: // 読み込みの途中で外された iframe は、読み込みを終えない
 			delete(loading, ev.FrameID)
+			delete(requested, ev.FrameID)
 		case *page.EventNavigatedWithinDocument: // ページの中の移動(#...)は読み込まない
 			if !watched(ev.FrameID) {
 				return
 			}
-			requested = false
+			delete(requested, ev.FrameID)
 		default:
 			return
 		}
@@ -475,16 +484,16 @@ func (s *session) runSettled(ctx context.Context, find, send chromedp.Action[chr
 	if err := s.do(ctx, steps...); err != nil {
 		return s.explain(err)
 	}
-	settled := func() (start, done, nothingLoaded bool) {
+	settled := func() (start, done bool) {
 		mu.Lock()
 		defer mu.Unlock()
-		return started, started && !requested && len(loading) == 0, !loaded
+		return started, started && len(requested) == 0 && len(loading) == 0
 	}
 	grace := time.After(navigationGrace)
 	var noLoad <-chan time.Time
 	timeout := time.After(opTimeout)
 	for {
-		start, done, _ := settled()
+		start, done := settled()
 		if done {
 			return finish()
 		}
@@ -497,9 +506,9 @@ func (s *session) runSettled(ctx context.Context, find, send chromedp.Action[chr
 			// 移動を頼んでも読み込みが始まらないもの(mailto: など、ブラウザの外で開くもの)は、少し待って終える。
 			noLoad = time.After(2 * time.Second)
 		case <-noLoad:
-			if _, _, nothing := settled(); nothing {
-				return finish()
-			}
+			mu.Lock()
+			clear(requested)
+			mu.Unlock()
 		case <-timeout:
 			// 働きかけはページに届いているので、要素が見つからないのではなく、読み込みが終わらない。
 			return s.explain(fmt.Errorf("働きかけたあと、ページの読み込みが %s たっても終わりませんでした", opTimeout))

@@ -57,18 +57,13 @@ func parseKey(s string) (keyCombo, error) {
 		parts = append(strings.Split(strings.TrimSuffix(s, "++"), "+"), "+")
 	}
 	for _, m := range parts[:len(parts)-1] {
-		if m == "ControlOrMeta" {
-			m = "Control"
-			if runtime.GOOS == "darwin" {
-				m = "Meta"
-			}
-		}
+		m = controlOrMeta(m)
 		if _, ok := modifierKeys[m]; !ok {
 			return k, fmt.Errorf("キー %q: %q は押したままにできるキー(Shift・Control・Alt・Meta・ControlOrMeta)ではありません", s, m)
 		}
 		k.mods = append(k.mods, m)
 	}
-	last := parts[len(parts)-1]
+	last := controlOrMeta(parts[len(parts)-1])
 	switch {
 	case namedKeys[last] != "":
 		k.key, _ = utf8.DecodeRuneInString(namedKeys[last])
@@ -77,7 +72,10 @@ func parseKey(s string) (keyCombo, error) {
 	case utf8.RuneCountInString(last) == 1:
 		k.key, _ = utf8.DecodeRuneInString(last)
 	case len(last) == 4 && strings.HasPrefix(last, "Key") && last[3] >= 'A' && last[3] <= 'Z':
-		k.key = rune(last[3] - 'A' + 'a')
+		k.key = rune(last[3]) // Shift を押したままなら大文字
+		if !slices.Contains(k.mods, "Shift") {
+			k.key += 'a' - 'A'
+		}
 	case len(last) == 6 && strings.HasPrefix(last, "Digit") && last[5] >= '0' && last[5] <= '9':
 		k.key = rune(last[5])
 	default:
@@ -88,6 +86,16 @@ func parseKey(s string) (keyCombo, error) {
 		k.key += 'a' - 'A'
 	}
 	return k, nil
+}
+
+// controlOrMeta は、ControlOrMeta を、macOS では Meta、ほかでは Control にする。
+func controlOrMeta(m string) string {
+	if m != "ControlOrMeta" {
+		return m
+	} else if runtime.GOOS == "darwin" {
+		return "Meta"
+	}
+	return "Control"
 }
 
 // press は、押したままにするキーを順に押し、キーを押して離し、押したままのキーを逆の順に離す。

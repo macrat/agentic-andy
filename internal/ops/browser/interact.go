@@ -230,16 +230,20 @@ var press = &engine.Op{
 
 // focus は要素に入力の場所を移す。すでに入力の場所なら移さない
 // (移すと選んでいた範囲が外れ、全選択してから入れ直すような操作ができない)。
+// 別の iframe に入力の場所があれば、その文書の activeElement のままでもキーは届かないので移す。
 func focus(sel target) chromedp.Action[chromedp.Void] {
 	return chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
 		if _, err := chromedp.WaitVisible(sel.one())(ctx, t); err != nil {
 			return err
 		}
-		active, err := chromedp.Evaluate[bool](fmt.Sprintf("(e => e && e.ownerDocument.activeElement === e)(%s)", sel.one()))(ctx, t)
-		if err != nil || active {
-			return err
+		ok, err := chromedp.Evaluate[bool](fmt.Sprintf(`(e => {
+			const d = e.ownerDocument;
+			if (d.activeElement !== e || !d.hasFocus()) e.focus();
+			return d.activeElement === e;
+		})(%s)`, sel.one()))(ctx, t)
+		if err == nil && !ok {
+			err = fmt.Errorf("%s は入力の場所にできない要素です(入力欄やボタンなどを指すか、selector を省いて今の入力の場所で押してください)", sel)
 		}
-		_, err = chromedp.Focus(sel.one())(ctx, t)
 		return err
 	})
 }
