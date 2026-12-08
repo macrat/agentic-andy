@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -41,12 +42,14 @@ type App struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+	bgMu   sync.Mutex // goBackground が閉じ始めたかを見てから wg に数えるまでを、Close と重ねない
 
 	mu     sync.Mutex
 	active map[string]*activeRun
 	// lifecycle は、実行を始める・終える・中止する・アプリを閉じるのを一つずつにする。
 	lifecycle sync.Mutex
-	closed    bool // andy.db を閉じた。lifecycle で守る
+	closed    bool           // andy.db を閉じた。lifecycle で守る
+	deleting  map[string]int // 削除している途中のタスク(実行を始めない)。lifecycle で守る
 	// alertMu は、知らせを足す・閉じるのと、それを画面に伝えるのを一つずつにする(伝わる順番が入れ替わらないように)。
 	alertMu sync.Mutex
 	alerts  []string // alertMu で守る
@@ -76,7 +79,7 @@ func Open(opts Options) (*App, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &App{db: db, keys: keys, bus: &Bus{}, ops: Catalog(), log: lg,
-		ctx: ctx, cancel: cancel, active: map[string]*activeRun{}}
+		ctx: ctx, cancel: cancel, active: map[string]*activeRun{}, deleting: map[string]int{}}
 	a.coord = newCoordinator(a)
 	if unreadable != nil {
 		a.Alert("前のバージョンの設定を読めないので、一時停止しています(設定を保存し直し、一時停止を外してください)", unreadable)
@@ -103,7 +106,13 @@ func (a *App) Start() error {
 	return nil
 }
 
+// goBackground は、Close が待つ処理を始める。閉じ始めたあとは始めない。
 func (a *App) goBackground(fn func(context.Context)) {
+	a.bgMu.Lock()
+	defer a.bgMu.Unlock()
+	if a.ctx.Err() != nil {
+		return
+	}
 	a.wg.Add(1)
 	go func() {
 		defer a.wg.Done()
@@ -121,7 +130,16 @@ func (a *App) Close() error {
 		r.stop()
 	}
 	a.mu.Unlock()
+	a.bgMu.Lock() // 閉じ始める前に始めかけた goBackground が、数え終えるのを待つ
+	a.bgMu.Unlock()
 	a.wg.Wait()
+	// 待っている実行や、失敗して対応を待つ実行が持ち続けているブラウザなども閉じる(作業フォルダは再開のために残す)。
+	a.mu.Lock()
+	ids := slices.Collect(maps.Keys(a.active))
+	a.mu.Unlock()
+	for _, id := range ids {
+		a.release(id, false)
+	}
 	a.lifecycle.Lock()
 	defer a.lifecycle.Unlock()
 	a.closed = true

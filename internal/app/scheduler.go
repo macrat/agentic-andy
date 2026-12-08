@@ -36,24 +36,27 @@ func (a *App) schedule(ctx context.Context) {
 				nextScan, sc = now.Add(scanInterval), scan
 				sc.round()
 			}
-			a.tick(last, now, sc, tr)
+			read := a.tick(last, now, sc, tr)
 			tr.sweep()
 			if sc != nil {
 				sc.troubles.sweep()
 			}
-			last = now
+			if read { // 読めなかった間に来たスケジュールは、読めたときに起動する
+				last = now
+			}
 		}
 	}
 }
 
 // tick は last より後で now までに来たスケジュールのタスクを起動する。scan があれば監視フォルダも見る。
-func (a *App) tick(last, now time.Time, scan *folderScan, tr *troubles) {
+// タスクを読めなかったら false。
+func (a *App) tick(last, now time.Time, scan *folderScan, tr *troubles) bool {
 	active, err := a.db.ActiveTriggers()
 	if tr.alert(a, troubleKey{at: "triggers"}, "スケジュールと監視フォルダのタスクを読めません", err) {
 		// 見られなかったので、前に見たものを覚えておく
 		tr.keep(scope{})
 		scan.keep(scope{})
-		return
+		return false
 	}
 	for taskID, raw := range active {
 		triggers, err := parseTriggers(raw)
@@ -74,6 +77,7 @@ func (a *App) tick(last, now time.Time, scan *folderScan, tr *troubles) {
 			}
 		}
 	}
+	return true
 }
 
 // troubles は、何度も確かめているトラブル(エラーの文)。確かめるたびに知らせ直さないよう、起きたときと変わったときにだけ

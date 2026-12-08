@@ -298,14 +298,34 @@ func (a *App) DeleteTask(author, id string) (approval string, err error) {
 	if author == AuthorAI {
 		return a.requestApproval(store.ApprovalDelete, id, 0, nil)
 	}
-	if err := a.cancelTaskRuns(id); err != nil {
-		return "", err
-	}
-	if err := a.db.DeleteTask(id); err != nil {
+	if err := a.deleteTask(id); err != nil {
 		return "", err
 	}
 	a.bus.Publish(TopicTasks, id)
 	return "", nil
+}
+
+// deleteTask はタスクの実行を中止してからタスクを消す。その間は、タスクの実行を始めない。
+// 消すと承認待ちも取り下げるので、チャットのカードに知らせる。
+func (a *App) deleteTask(id string) error {
+	a.lifecycle.Lock()
+	a.deleting[id]++
+	a.lifecycle.Unlock()
+	defer func() {
+		a.lifecycle.Lock()
+		if a.deleting[id]--; a.deleting[id] <= 0 {
+			delete(a.deleting, id)
+		}
+		a.lifecycle.Unlock()
+	}()
+	if err := a.cancelTaskRuns(id); err != nil {
+		return err
+	}
+	if err := a.db.DeleteTask(id); err != nil {
+		return err
+	}
+	a.bus.Publish(TopicChat, nil)
+	return nil
 }
 
 // TaskProgress はタスクの次の実行と、動いている実行。

@@ -125,6 +125,9 @@ func (a *App) startRun(run *store.Run, trigger RunTrigger, file string) (*store.
 	if a.closed || closing && (run.TaskID == "" || file != "") {
 		return nil, errors.Join(errClosing, os.RemoveAll(work))
 	}
+	if run.TaskID != "" && a.deleting[run.TaskID] > 0 {
+		return nil, errors.Join(errors.New("このタスクは削除しています"), os.RemoveAll(work))
+	}
 	if err := a.db.CreateRun(run); err != nil {
 		return nil, errors.Join(err, os.RemoveAll(work))
 	}
@@ -526,27 +529,7 @@ func (a *App) DecideFailure(runID, decision string) error {
 	a.bus.Publish(TopicChat, nil)
 	a.bus.Publish(TopicRuns, runID)
 	// 記録したあとに読む(記録する前に直ったバージョンが有効になっても、ここか versionActivated のどちらかで続ける)。
-	t, err := a.db.Task(run.TaskID)
-	if err != nil {
-		// 「修正」は記録したので、コーディネーターに直してもらう(押し直させない)。
-		a.log.Warn("直ったバージョンがあるかを確かめられません", "run", runID, "err", err)
-		a.coord.wake(fixRequest(run))
-		return nil
-	}
-	// 失敗のあとにタスクがもう直っていれば(調査セッションや人が直したとき)、そのバージョンですぐ続ける。
-	if t.ActiveVersion != run.Version {
-		if err := a.resumeIf(runID, awaitingFix); err != nil {
-			if errors.Is(err, errStateChanged) || !a.stillStopped(runID) { // ほかで再開した(か、アプリを閉じている)
-				return nil
-			}
-			// 今のバージョンでは続けられないので、コーディネーターに直してもらう。
-			a.coord.wake(fixRequest(run) + fmt.Sprintf("\nいま有効なバージョン %d では続けられません: %s", t.ActiveVersion, err))
-			return nil
-		}
-		a.coord.note(fmt.Sprintf("利用者が実行 %s の失敗に「修正」を選び、タスク「%s」はすでに直っていたので、バージョン %d で続けました。", runID, t.Title, t.ActiveVersion))
-		return nil
-	}
-	a.coord.wake(fixRequest(run))
+	a.continueFix(run)
 	return nil
 }
 
@@ -669,24 +652,29 @@ func (a *App) recoverRuns() error {
 	return nil
 }
 
-// continueFix は、前回「修正」を選んだまま終了した実行を続ける。タスクがもう直っていれば再開し、
-// 直したバージョンが承認を待っていれば待ち、どちらでもなければ直す依頼をコーディネーターに伝え直す(依頼は終了で消えるため)。
+// continueFix は、「修正」を選んだ実行を続ける(選んだときと、選んだまま終了した次の起動で呼ぶ)。
+// タスクがもう直っていれば(調査セッションや人が直したとき)そのバージョンで再開し、直したバージョンが承認を待っていれば待ち
+// (承認されたら versionActivated で続く)、どちらでもなければ直す依頼をコーディネーターに伝える(依頼は終了で消えるため、起動のたびに)。
 func (a *App) continueFix(r *store.Run) {
 	t, err := a.db.Task(r.TaskID)
 	if err != nil {
-		a.coord.wake(fixRequest(r))
+		a.log.Warn("直ったバージョンがあるかを確かめられません", "run", r.ID, "err", err)
+		a.coord.wake(fixRequest(r)) // 「修正」は記録したので、コーディネーターに直してもらう(押し直させない)
 		return
 	}
 	if t.ActiveVersion != r.Version {
-		err := a.resumeIf(r.ID, awaitingFix)
-		if err == nil || errors.Is(err, errStateChanged) {
+		if err := a.resumeIf(r.ID, awaitingFix); err != nil {
+			if errors.Is(err, errStateChanged) || !a.stillStopped(r.ID) { // ほかで再開した(か、アプリを閉じている)
+				return
+			}
+			a.coord.wake(fixRequest(r) + fmt.Sprintf("\nいま有効なバージョン %d では続けられません: %s", t.ActiveVersion, err))
 			return
 		}
-		a.coord.wake(fixRequest(r) + fmt.Sprintf("\nいま有効なバージョン %d では続けられません: %s", t.ActiveVersion, err))
+		a.coord.note(fmt.Sprintf("タスク「%s」の実行 %s は、失敗のあとにタスクが直っていたので、バージョン %d で続けました。", t.Title, r.ID, t.ActiveVersion))
 		return
 	}
 	if pending, err := a.db.PendingVersion(r.TaskID); err == nil && pending != nil {
-		return // 承認されたら versionActivated で続く
+		return
 	}
 	a.coord.wake(fixRequest(r))
 }

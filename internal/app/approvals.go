@@ -275,10 +275,7 @@ func (a *App) carryOut(ap *store.Approval, decision string, oneShot oneShotPaylo
 		}
 		a.coord.note(fmt.Sprintf("利用者がタスク「%s」の無効化を承認しました。", title))
 	case store.ApprovalDelete:
-		if err := a.cancelTaskRuns(ap.TaskID); err != nil {
-			return err
-		}
-		if err := a.db.DeleteTask(ap.TaskID); err != nil {
+		if err := a.deleteTask(ap.TaskID); err != nil {
 			return err
 		}
 		a.coord.note(fmt.Sprintf("利用者がタスク「%s」の削除を承認しました。", title))

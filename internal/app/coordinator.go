@@ -30,12 +30,24 @@ type coordinator struct {
 	notes   []string // 次の発言に添えるお知らせ
 	queue   []turn
 	working bool
+	// thinkingMu は、考えているかを読んで知らせるのを一つずつにする(知らせが入れ替わって、最後に古い状態が届かないように)。
+	thinkingMu sync.Mutex
+}
+
+// publishThinking は、いま考えているかを知らせる。
+func (c *coordinator) publishThinking() {
+	c.thinkingMu.Lock()
+	defer c.thinkingMu.Unlock()
+	c.mu.Lock()
+	w := c.working
+	c.mu.Unlock()
+	c.a.bus.Publish(TopicThinking, w)
 }
 
 type turn struct {
 	text   string
 	images []llm.Image
-	// after は、コーディネーターが答え終えたあと(答えられなくても)に呼ぶ。
+	// after は、コーディネーターが答え終えたあと(答えられなくても。アプリを閉じて止めたときは呼ばない)に呼ぶ。
 	after func()
 	// note は、利用者が求めていない知らせのとき、コーディネーターの LLM を選んでいなければ、答えさせずに
 	// 次に答えるときに添えるもの(選んでいないのは想定どおりの状態なので、エラーを出さない)。
@@ -132,12 +144,12 @@ func (c *coordinator) enqueue(t turn) {
 	}
 	c.working = true
 	c.mu.Unlock()
-	c.a.bus.Publish(TopicThinking, true)
+	c.publishThinking()
 	c.a.goBackground(c.loop)
 }
 
 func (c *coordinator) loop(ctx context.Context) {
-	defer c.a.bus.Publish(TopicThinking, false)
+	defer c.publishThinking()
 	for {
 		c.mu.Lock()
 		if len(c.queue) == 0 || ctx.Err() != nil {
@@ -168,7 +180,8 @@ func (c *coordinator) loop(ctx context.Context) {
 			c.a.log.Error("コーディネーターが答えられません", "err", err)
 			c.a.notify("答えられませんでした: " + err.Error())
 		}
-		if t.after != nil {
+		// アプリを閉じて答えを止めたら、あとのこと(失敗カードなど)はしない(次の起動で伝え直す)。
+		if t.after != nil && ctx.Err() == nil {
 			t.after()
 		}
 	}

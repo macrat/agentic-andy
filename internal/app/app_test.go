@@ -688,6 +688,39 @@ func TestFixResumesAtOnceIfAlreadyFixed(t *testing.T) {
 	}
 }
 
+// 「修正」を選んだときに直したバージョンが承認を待っていれば、コーディネーターにもう一度直させない(承認を待つ)。
+func TestFixWaitsForPendingFixedVersion(t *testing.T) {
+	a, e := openApp(t)
+	e.llm.Push(fakeai.Reply{Text: "調べました"})
+	e.llm.Push(fakeai.Reply{Text: `{"cause": "式のエラー", "confidence": "高", "fix": "fail を消す"}`})
+	e.llm.Push(fakeai.Reply{Text: "直しますか?"})
+	res, err := a.SaveTask(AuthorHuman, "", spec(`[{"id": "b", "fail": "\"だめ\""}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, _ := a.StartTask(res.Task.ID, RunTrigger{Type: TriggerManual}, "")
+	waitRun(t, a, run.ID, store.RunFailed)
+	waitFor(t, "失敗カードが出ない", func() bool {
+		msgs, _ := a.db.Chat(0, 10)
+		return len(msgs) > 0 && msgs[len(msgs)-1].CardKind == "failure"
+	})
+	fixed, err := a.SaveTask(AuthorAI, res.Task.ID, spec(`[{"id": "b", "op": "browser.open", "args": {"url": "https://example.com/"}}]`))
+	if err != nil || fixed.Approval == "" {
+		t.Fatalf("直したバージョンが承認を待たない: %+v %v", fixed, err)
+	}
+	asked := len(e.llm.Requests())
+	if err := a.DecideFailure(run.ID, FailureFix); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := len(e.llm.Requests()); n != asked {
+		t.Fatalf("承認を待つ直したバージョンがあるのに、コーディネーターにまた直させました(%d 回問い合わせ)", n-asked)
+	}
+	if v, _ := a.ApprovalView(fixed.Approval); v.Status != store.ApprovalPending {
+		t.Fatalf("承認カード: %s", v.Status)
+	}
+}
+
 // 調べ終えたが失敗カードを出す前に終了した失敗は、次に起動したときに調べ直さずに伝え直す。
 func TestInvestigatedFailureIsReportedAfterRestart(t *testing.T) {
 	e := newEnv(t)
