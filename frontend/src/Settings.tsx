@@ -94,7 +94,7 @@ function Connections({ s, saved, keys, onChange }: { s: S; saved: S; keys: strin
             onInput={(e) => set(i, { ...c, baseUrl: (e.target as HTMLInputElement).value || undefined })} />
           <input type="password" autocomplete="off" value={keys[i] ?? ""} placeholder={saved.keys[c.name] ? "API キー(保存済み。変えるときだけ入力)" : "API キー"}
             onInput={(e) => setKey(i, (e.target as HTMLInputElement).value)} />
-          <button title="削除" onClick={() => onChange({ ...s, connections: s.connections.filter((_, j) => j !== i) }, keys.filter((_, j) => j !== i))}><i class="codicon codicon-trash" /></button>
+          <button title="削除" onClick={() => onChange({ ...s, connections: s.connections.filter((_, j) => j !== i) }, s.connections.map((_, j) => keys[j] ?? "").filter((_, j) => j !== i))}><i class="codicon codicon-trash" /></button>
         </div>
         {saved.keyErrors?.[c.name] && <div class="error-text">API キーを確かめられません: {saved.keyErrors[c.name]}</div>}
       </Fragment>))}

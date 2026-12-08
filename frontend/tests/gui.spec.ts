@@ -357,6 +357,24 @@ test("新しい接続先は、API キーを入れてから名前を付けても�
   expect(save[2]).toEqual({ work: "sk-new" });
 });
 
+test("API キーを入れた接続先より前の接続先を消しても、キーはその接続先のまま", async ({ page }) => {
+  await open(page, {}, "#/settings");
+  await page.getByRole("button", { name: "接続先を足す" }).click();
+  await page.getByRole("button", { name: "接続先を足す" }).click();
+  await page.locator(".connection").nth(1).getByPlaceholder("名前").fill("b");
+  const c = page.locator(".connection").nth(2);
+  await c.getByPlaceholder("名前").fill("c");
+  await c.getByPlaceholder("API キー").fill("sk-c");
+  await page.locator(".connection").nth(1).getByTitle("削除").click();
+  await expect(page.locator(".connection").nth(1).getByPlaceholder("API キー")).toHaveValue("sk-c");
+  await page.locator(".connection").nth(0).getByTitle("削除").click();
+  await expect(page.locator(".connection").nth(0).getByPlaceholder("API キー")).toHaveValue("sk-c");
+  await page.getByRole("button", { name: "保存" }).click();
+  await expect(page.getByText("保存しました")).toBeVisible();
+  const save = (await calls(page)).find((c: unknown[]) => c[0] === "SaveSettings");
+  expect(save[2]).toEqual({ c: "sk-c" });
+});
+
 test("チャットのリンクの文字に書いた HTML は文字として出し、画像は読み込まない", async ({ page }) => {
   const loaded: string[] = [];
   page.on("request", (r) => { if (r.url().startsWith("https://attacker.example")) loaded.push(r.url()); });

@@ -218,7 +218,7 @@ function FailureCard({ runId, text }: { runId: string; text: string }) {
       {!inv && open && <div class="muted"><i class="codicon codicon-loading codicon-modifier-spin" /> 原因を調べています…</div>}
       <div>
         <b>すでに外へ送ったもの</b>
-        <SentList run={run} />
+        <SentList run={run} inline />
       </div>
       {open ? (
         <div class="row">

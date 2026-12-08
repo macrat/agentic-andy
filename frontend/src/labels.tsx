@@ -90,9 +90,10 @@ export function Investigation({ inv }: { inv: Inv }) {
 }
 
 // SentList は、実行がすでに外へ送ったもの(送ったか分からないものも含む)。
-export function SentList({ run }: { run: RunView }) {
+// inline なら、ないときの「なし」を見出しの横に並べる。
+export function SentList({ run, inline }: { run: RunView; inline?: boolean }) {
   const sent = run.events.filter((e) => e.kind === "sent" || e.kind === "uncertain");
-  if (sent.length === 0) return <div class="muted">なし</div>;
+  if (sent.length === 0) return inline ? <span class="muted"> なし</span> : <div class="muted">なし</div>;
   return (
     <ul>
       {sent.map((e) => (

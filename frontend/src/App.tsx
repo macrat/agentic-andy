@@ -13,24 +13,31 @@ export function App() {
   const [alerts] = useLive(() => api.alerts(), ["alerts"]);
   const [actError, , act] = useAction();
   const [dismissError, , dismiss] = useAction();
+  const [dismissing, setDismissing] = useState<string[]>(); // 閉じようとした知らせ(知らせが変わったら、閉じられなかったエラーは見せない)
   const route = useRoute();
   const [sideChat, setSideChat] = useState(false);
-  const [seen, setSeen] = useState(0);
+  // seen は見たチャットの最後の発言。アプリを開き直しても、見た発言を新しいものとしない。
+  const [seen, setSeen] = useState(() => Number(localStorage.getItem("andy.chatSeen")) || 0);
   // セットアップは、保存のあとの接続の確かめが終わるまで出したままにする(つながらなければ、そのエラーを見せる)。
   const [inSetup, setInSetup] = useState(false);
   const area = route[0];
   const chatVisible = area === "chat" || sideChat;
-  useEffect(() => { if (chatVisible && chats?.length) setSeen(chats[chats.length - 1].id); }, [chatVisible, chats]);
+  useEffect(() => {
+    if (!chatVisible || !chats?.length) return;
+    const id = chats[chats.length - 1].id;
+    setSeen(id);
+    localStorage.setItem("andy.chatSeen", String(id));
+  }, [chatVisible, chats]);
   useEffect(() => { if (state?.setupNeeded) setInSetup(true); }, [state?.setupNeeded]);
   // チャットに出せなかった知らせ。上端に、ページを押し下げて出す。状態を読めないページでは、エラーと読み直すボタンを隠さないよう中身の前に置く。
   const banner = (inline: boolean) => !!alerts?.length && (
     <div class={`alerts notice error${inline ? " inline" : ""}`} role="alert">
       <i class="codicon codicon-error" />
       <div class="alerts-body">
-        {alerts.map((t) => <p key={t}>{t}</p>)}
-        {dismissError && <p>{dismissError}</p>}
+        {alerts.map((t, i) => <p key={i}>{t}</p>)}
+        {dismissError && JSON.stringify(dismissing) === JSON.stringify(alerts) && <p>{dismissError}</p>}
       </div>
-      <button title="閉じる" onClick={() => dismiss(() => api.dismissAlerts(alerts))}><i class="codicon codicon-close" /></button>
+      <button title="閉じる" onClick={() => { setDismissing(alerts); dismiss(() => api.dismissAlerts(alerts)); }}><i class="codicon codicon-close" /></button>
     </div>
   );
   if (!state) {

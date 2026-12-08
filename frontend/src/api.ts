@@ -208,16 +208,19 @@ export function useRun(id: string): [RunView | undefined, string | undefined] {
   const [run, error, reload] = useLive(() => api.run(id), ["runs"], [id], id);
   const [events, setEvents] = useState<RunEvent[]>([]);
   const last = useRef(0);
-  const shownRun = useRef<string>();
+  // 別の実行に移ったら、記録を空にする(このあとの記録は、すべてこの実行のもの)。
   useEffect(() => {
-    const ev = run?.events ?? [];
+    setEvents([]);
+    last.current = 0;
+  }, [id]);
+  useEffect(() => {
+    if (!run || run.id !== id) return;
+    const ev = run.events;
     const end = ev.length ? ev[ev.length - 1].seq : 0;
-    // 同じ実行を読み直したときは、読み直す間に足した記録を残す(読み直しの方が古いことがある)。
-    const same = !!run && run.id === shownRun.current;
-    shownRun.current = run?.id;
-    setEvents((cur) => (same ? [...ev, ...cur.filter((e) => e.seq > end)] : ev));
-    last.current = same ? Math.max(end, last.current) : end;
-  }, [run]);
+    // 読み込む間に足した記録は残す(読み込んだものの方が古いことがある。初めて読むときも)。
+    setEvents((cur) => [...ev, ...cur.filter((e) => e.seq > end)]);
+    last.current = Math.max(end, last.current);
+  }, [run, id]);
   useEffect(() => {
     let timer: number | undefined;
     const off = onChange((t, data) => {
