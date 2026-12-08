@@ -422,6 +422,9 @@ func (s *session) runSettled(ctx context.Context, find, send chromedp.Action[chr
 	// 働きかけたことによらないため)。
 	moved := map[cdp.FrameID]bool{}
 	watched := func(f cdp.FrameID) bool { return s.isTop(f) || moved[f] }
+	// 働きかける前からあったフレーム。働きかけで開いたページの JavaScript が足した iframe(広告など)の移動は、
+	// 働きかけによらないので見ない。
+	existed := map[cdp.FrameID]bool{}
 	loading := map[cdp.FrameID]bool{}
 	requested := map[cdp.FrameID]bool{} // 移動を頼んだのに、まだ読み込みを始めていないフレーム
 	started := false
@@ -432,7 +435,8 @@ func (s *session) runSettled(ctx context.Context, find, send chromedp.Action[chr
 		switch ev := ev.(type) {
 		case *page.EventFrameRequestedNavigation:
 			// 足した iframe が初めて読み込むのは、移動を頼んだのではない。
-			if ev.Disposition != page.ClientNavigationDispositionCurrentTab || ev.Reason == page.ClientNavigationReasonInitialFrameNavigation {
+			if ev.Disposition != page.ClientNavigationDispositionCurrentTab || ev.Reason == page.ClientNavigationReasonInitialFrameNavigation ||
+				!s.isTop(ev.FrameID) && !existed[ev.FrameID] {
 				return
 			}
 			moved[ev.FrameID], requested[ev.FrameID], started = true, true, true
@@ -465,6 +469,18 @@ func (s *session) runSettled(ctx context.Context, find, send chromedp.Action[chr
 	if err := s.takeTrouble(); err != nil {
 		return err
 	}
+	tctx, tcancel := s.opContext(ctx)
+	tree, err := chromedp.Call(tctx, page.GetFrameTree, cdp.Empty{})
+	tcancel()
+	if err != nil {
+		return s.explain(err)
+	}
+	mu.Lock()
+	for todo := []*page.FrameTree{tree.FrameTree}; len(todo) > 0; todo = todo[1:] {
+		existed[todo[0].Frame.ID] = true
+		todo = append(todo, todo[0].ChildFrames...)
+	}
+	mu.Unlock()
 	s.takeBlockedFrame(nil) // 働きかける前に止めた iframe は、この働きかけによらない
 	// finish は、働きかけて移動した iframe を止めていれば、そのエラーを返す。
 	finish := func() error {

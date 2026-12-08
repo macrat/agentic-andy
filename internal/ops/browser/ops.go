@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -381,16 +382,22 @@ var items = &engine.Op{
 			return nil, err
 		}
 		q, _ := json.Marshal(fields)
-		js := fmt.Sprintf(`((fields) => {
+		sel, err := selector(args)
+		if err != nil {
+			return nil, err
+		}
+		// text= で指したのは文字を持ついちばん内側の要素なので、要素そのものの属性は、その属性を持つ外側の要素から読む。
+		js := fmt.Sprintf(`((fields, lift) => {
 			const read = (e, f) => {
-				const t = f.selector === "" ? e : e.querySelector(f.selector);
+				let t = f.selector === "" ? e : e.querySelector(f.selector);
+				if (t && lift && f.selector === "" && f.attr) t = t.closest("[" + CSS.escape(f.attr) + "]") ?? t;
 				if (!t) return null;
 				if (!f.attr) return %s(t);
 				if (f.attr === "href" || f.attr === "src") return t[f.attr] || null;
 				return t.getAttribute(f.attr);
 			};
 			return Object.fromEntries(Object.entries(fields).map(([k, f]) => [k, read(e, f)]));
-		})(%s)`, textJS, q)
+		})(%s, %t)`, textJS, q, sel.kind == "text")
 		return evalAll(ctx, c, args, js)
 	},
 }
@@ -481,6 +488,13 @@ var attr = &engine.Op{
 			return nil, err
 		}
 		q, _ := json.Marshal(name)
+		sel, err := selector(args)
+		if err != nil {
+			return nil, err
+		}
+		if sel.kind == "text" { // 文字を持ついちばん内側の要素なので、その属性を持つ外側の要素から読む
+			return evalAll(ctx, c, args, fmt.Sprintf(`(e.closest("[" + CSS.escape(%s) + "]") ?? e).getAttribute(%s)`, q, q))
+		}
 		return evalAll(ctx, c, args, fmt.Sprintf("e.getAttribute(%s)", q))
 	},
 }
@@ -488,7 +502,7 @@ var attr = &engine.Op{
 var links = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "browser.links",
-		Summary: "セレクタに当てはまるすべてのリンク(a 要素)の行き先を、絶対 URL の配列で読む",
+		Summary: "セレクタに当てはまるすべてのリンク(a 要素。中の要素を指せばそれを含むリンク)の行き先を、絶対 URL の配列で読む",
 		Output:  TArray(TString),
 		Doc:     noWaitDoc,
 		Args:    []ArgSpec{selectorArg},
@@ -498,7 +512,12 @@ var links = &engine.Op{
 		},
 	},
 	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
-		return evalAll(ctx, c, args, "e.href")
+		// 指した要素を含むリンク(text= ならリンクの中の文字の要素)の行き先。リンクでない要素は飛ばす。
+		v, err := evalAll(ctx, c, args, `e.closest("a[href], area[href]")?.href ?? null`)
+		if err != nil {
+			return nil, err
+		}
+		return slices.DeleteFunc(v.([]any), func(x any) bool { return x == nil }), nil
 	},
 }
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
@@ -303,8 +304,8 @@ var check = &engine.Op{
 			return nil, err
 		}
 		// ラベル(かその中の文字)を指したときは、そのラベルの入力欄を使う。
-		box := chromedp.JSPath(fmt.Sprintf("(e => !e || 'checked' in e ? e : (e.closest('label')?.control ?? e))(%s)", sel.one()))
-		state, err := runValue(ctx, s, chromedp.Evaluate[any](fmt.Sprintf("(%s)?.checked", box)))
+		box := chromedp.JSPath(fmt.Sprintf("(e => !e || e instanceof HTMLInputElement ? e : (e.closest('label')?.control ?? e))(%s)", sel.one()))
+		state, err := runValue(ctx, s, chromedp.Evaluate[any](fmt.Sprintf("(b => b?.type === 'checkbox' || b?.type === 'radio' ? b.checked : null)(%s)", box)))
 		if err != nil {
 			return nil, err
 		}
@@ -430,8 +431,13 @@ var table = &engine.Op{
 			const norm = s => s.replace(/\s+/g, " ").trim();
 			const rows = Array.from(t.rows);
 			const headRow = rows.find(r => r.cells.length > 0 && Array.from(r.cells).every(c => c.tagName === "TH"));
-			const head = headRow ? Array.from(headRow.cells).map((c, i) => norm(c.innerText) || String(i + 1)) : [];
-			return rows.filter(r => r !== headRow && r.cells.length > 0).map(r => Object.fromEntries(Array.from(r.cells).map((c, i) => [head[i] ?? String(i + 1), norm(c.innerText)])));
+			// 列の名前は見出しの文字(空なら列の番号)。同じ名前は後ろのものに _ を足して分ける(csv.read と同じ)。
+			const used = new Set();
+			const unique = k => { while (used.has(k)) k += "_"; used.add(k); return k; };
+			const head = headRow ? Array.from(headRow.cells).map((c, i) => unique(norm(c.innerText) || String(i + 1))) : [];
+			const body = rows.filter(r => r !== headRow && r.cells.length > 0);
+			for (let i = head.length; i < Math.max(0, ...body.map(r => r.cells.length)); i++) head.push(unique(String(i + 1)));
+			return body.map(r => Object.fromEntries(Array.from(r.cells).map((c, i) => [head[i], norm(c.innerText)])));
 		})(%s)`, sel.one())
 		v, err := runValue(ctx, s, chromedp.Evaluate[[]any](js))
 		if err != nil {
@@ -519,9 +525,10 @@ var wait = &engine.Op{
 	},
 }
 
-// historyOp は、履歴を移動して読み込みを待ち、移動した先のページの URL とタイトルを返す操作を作る。
-// フォームを送った結果のページを読み込み直すと送信をやり直すので、そうなるときは止めてエラーにする。
-func historyOp(name, summary string, offset int64, step chromedp.Action[chromedp.Void]) *engine.Op {
+// historyOp は、履歴を offset だけ移動して(0 なら読み込み直して)読み込みを待ち、移動した先のページの URL と
+// タイトルを返す操作を作る。フォームを送った結果のページを読み込み直すと送信をやり直すので、そうなるときは止めてエラーにする。
+// 同じページの中の移動(#... や、ページの JavaScript が足した履歴)は、読み込みを待たない(runSettled)。
+func historyOp(name, summary string, offset int64) *engine.Op {
 	return &engine.Op{
 		OpSpec: &OpSpec{
 			Name:    name,
@@ -537,7 +544,23 @@ func historyOp(name, summary string, offset int64, step chromedp.Action[chromedp
 			if err != nil {
 				return nil, err
 			}
-			if err := s.withoutResend(ctx, offset, func() error { return s.run(ctx, step) }); err != nil {
+			step := chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+				if offset == 0 {
+					_, err := cdp.Call(ctx, t, page.Reload, page.ReloadParams{})
+					return err
+				}
+				h, err := cdp.Call(ctx, t, page.GetNavigationHistory, cdp.Empty{})
+				if err != nil {
+					return err
+				}
+				i := h.CurrentIndex + offset
+				if i < 0 || i >= int64(len(h.Entries)) {
+					return errors.New(map[bool]string{true: "戻るページがありません", false: "進むページがありません"}[offset < 0])
+				}
+				_, err = cdp.Call(ctx, t, page.NavigateToHistoryEntry, page.NavigateToHistoryEntryParams{EntryID: h.Entries[i].ID})
+				return err
+			})
+			if err := s.withoutResend(ctx, offset, func() error { return s.runSettled(ctx, nil, step, func() {}) }); err != nil {
 				return nil, err
 			}
 			return info(ctx, s)
@@ -546,7 +569,7 @@ func historyOp(name, summary string, offset int64, step chromedp.Action[chromedp
 }
 
 var (
-	back    = historyOp("browser.back", "前のページに戻る", -1, chromedp.NavigateBack())
-	forward = historyOp("browser.forward", "戻る前のページに進む", 1, chromedp.NavigateForward())
-	reload  = historyOp("browser.reload", "ページを読み込み直す", 0, chromedp.Reload())
+	back    = historyOp("browser.back", "前のページに戻る", -1)
+	forward = historyOp("browser.forward", "戻る前のページに進む", 1)
+	reload  = historyOp("browser.reload", "ページを読み込み直す", 0)
 )

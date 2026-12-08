@@ -494,3 +494,48 @@ func TestClearEditableAndAlertLog(t *testing.T) {
 		t.Fatalf("%s", logs)
 	}
 }
+
+// 同じページの中の履歴(#...)を戻れる。text= で指したリンクの行き先と属性を読める。同じ見出しの列を分ける。
+// 文字の入力欄はチェックボックスとして扱わない。開いたページの JavaScript が足した iframe の移動は、働きかけの
+// エラーにしない。
+func TestSameDocumentHistoryAndTextTargets(t *testing.T) {
+	needBrowser(t)
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "広告") }))
+	t.Cleanup(other.Close)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if r.URL.Path == "/article" {
+			fmt.Fprintf(w, `<p id="a">記事</p><script>const f = document.createElement("iframe"); document.body.append(f); f.src = %q;</script>`, other.URL+"/ad")
+			return
+		}
+		fmt.Fprint(w, `<a href="#details" id="hash">詳細へ</a><a href="/report" data-kind="r"><span>報告書</span></a>
+			<a href="/article">記事へ</a><input id="email">
+			<table id="t"><tr><th>金額</th><th>税</th><th>金額</th><th></th></tr><tr><td>100</td><td>10</td><td>110</td><td>x</td><td>y</td></tr></table>
+			<p id="details" style="margin-top: 2000px">下</p>`)
+	}))
+	t.Cleanup(srv.Close)
+	s := testutil.Parse(t, fmt.Sprintf(`{"steps": [
+		{"id": "open", "op": "browser.open", "args": {"url": "%s/"}},
+		{"id": "hash", "op": "browser.click", "args": {"selector": "#hash"}},
+		{"id": "back", "op": "browser.back", "as": "back"},
+		{"id": "links", "op": "browser.links", "args": {"selector": "text=報告書"}, "as": "links"},
+		{"id": "attr", "op": "browser.attr", "args": {"selector": "text=報告書", "name": "data-kind"}, "as": "attr"},
+		{"id": "table", "op": "browser.table", "args": {"selector": "#t"}, "as": "rows"},
+		{"id": "article", "op": "browser.click", "args": {"selector": "text=記事へ"}},
+		{"id": "a", "op": "browser.text", "args": {"selector": "#a"}, "as": "a"}
+	], "output": "{back: ($back.url | endswith(\"/\")), links: ($links | map(endswith(\"/report\"))), $attr, $rows, $a}"}`, srv.URL))
+	out, j := testutil.Run(t, s, catalog(), testutil.NewServices())
+	want := map[string]any{"back": true, "links": []any{true}, "attr": []any{"r"},
+		"rows": []any{map[string]any{"金額": "100", "税": "10", "金額_": "110", "4": "x", "5": "y"}}, "a": "記事"}
+	if out.Status != engine.Succeeded || !reflect.DeepEqual(out.Output, want) {
+		t.Fatalf("%+v %+v", out, j.Events)
+	}
+	s = testutil.Parse(t, fmt.Sprintf(`{"steps": [
+		{"id": "open", "op": "browser.open", "args": {"url": "%s/"}},
+		{"id": "check", "op": "browser.check", "args": {"selector": "#email"}}
+	]}`, srv.URL))
+	out, j = testutil.Run(t, s, catalog(), testutil.NewServices())
+	if out.Status != engine.Failed || !strings.Contains(out.Error, "チェックボックスかラジオボタンではありません") {
+		t.Fatalf("%+v %+v", out, j.Events)
+	}
+}
