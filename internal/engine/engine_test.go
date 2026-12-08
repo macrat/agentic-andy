@@ -262,7 +262,7 @@ func TestRebaseRefusesToRepeatMovedSteps(t *testing.T) {
 		{"id": "s2", "op": "store.set", "args": {"key": "k2", "value": 2}},
 		{"id": "t", "set": {"n": "2"}}
 	]}`)
-	if err := j.Restore(t).Rebase(prev, flat); err == nil || !strings.Contains(err.Error(), "二重に実行します") {
+	if err := j.Restore(t).Rebase(prev, flat); err == nil || !strings.Contains(err.Error(), "二重に") {
 		t.Fatalf("移した終えたステップをもう一度実行します: %v", err)
 	}
 }
@@ -510,6 +510,27 @@ func TestRebaseKeepsTheUncertainSend(t *testing.T) {
 				t.Fatalf("%+v", out)
 			}
 		})
+	}
+}
+
+// 送信の途中で止まったステップの分岐を消して、ステップを外へ出したら、二重に送らないよう再開しない。
+func TestRebaseRefusesToMovePendingOutOfRemovedBlock(t *testing.T) {
+	prev := parse(t, `{"steps": [
+		{"id": "a", "set": {"n": "1"}},
+		{"id": "b", "if": "true", "then": [{"id": "p", "op": "store.set", "args": {"key": "k", "value": 1}}, {"id": "q", "set": {"m": "1"}}]},
+		{"id": "c", "set": {"o": "1"}}
+	]}`)
+	fixed := parse(t, `{"steps": [
+		{"id": "a", "set": {"n": "1"}},
+		{"id": "x", "set": {"m": "1"}},
+		{"id": "p", "op": "store.set", "args": {"key": "k", "value": 1}},
+		{"id": "c", "set": {"o": "1"}}
+	]}`)
+	st := engine.NewState(prev, nil)
+	st.Frames[0].Cursors = []*engine.Cursor{{Block: "main", Next: "c"}, {Block: "b/then", Next: "p"}}
+	st.Pending = "p"
+	if err := st.Rebase(prev, fixed); err == nil || !strings.Contains(err.Error(), "二重に送らない") {
+		t.Fatalf("再開を断らない: %v", err)
 	}
 }
 

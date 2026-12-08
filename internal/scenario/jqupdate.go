@@ -129,11 +129,11 @@ func (in *inferer) updateFunc(f *gojq.Func, t *Type, fn func(*Type) *Type) *Type
 	case "select":
 		ks, ok := typeTest(f.Args[0])
 		if !ok {
-			return Union(t, fn(t))
+			return maybe(t, fn(t))
 		}
-		return Union(t, fn(narrow(t, ks)))
+		return maybe(t, fn(narrow(t, ks)))
 	case "values", "nulls", "booleans", "numbers", "strings", "arrays", "objects", "iterables", "scalars", "finites", "normals":
-		return Union(t, fn(in.builtin(f, t)))
+		return maybe(t, fn(in.builtin(f, t)))
 	case "recurse":
 		if n == 0 {
 			return updateDeep(t, fn, 0)
@@ -156,6 +156,15 @@ func (in *inferer) updateFunc(f *gojq.Func, t *Type, fn func(*Type) *Type) *Type
 		}
 	}
 	return TUnknown
+}
+
+// maybe は、当てはまるときだけ fn で置き換える t の型。fn が消す(値を返さない)なら、消えたかもしれないので
+// null も含める(消えたキーを読むと null)。
+func maybe(t, v *Type) *Type {
+	if isNever(v) {
+		return Union(t, TNull)
+	}
+	return Union(t, v)
 }
 
 func (in *inferer) setIndex(i *gojq.Index, t, root *Type, fn func(*Type) *Type) *Type {

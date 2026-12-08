@@ -27,10 +27,6 @@ func (c *checker) structure() {
 		if !ValidIdent(name) {
 			c.errorf("", "関数名 %q は使えません(英数字と _ だけ)", name)
 		}
-		if f == nil {
-			c.errorf("", "関数 %s の中身がありません", name)
-			continue
-		}
 		for _, p := range f.Params {
 			if !ValidIdent(p) {
 				c.errorf("", "関数 %s の引数名 %q は使えません", name, p)
@@ -50,10 +46,6 @@ func (c *checker) structure() {
 		}
 	}
 	s.Walk(func(st *Step, b Block) {
-		if st == nil {
-			c.errorf("", "%s に空のステップがあります", b.Ref())
-			return
-		}
 		if !ValidIdent(st.ID) {
 			c.errorf(st.ID, "ステップの id %q は使えません(英数字と _ だけで、必ず付けます)", st.ID)
 		} else if ids[st.ID] {

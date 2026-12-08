@@ -434,6 +434,7 @@ func TestInferredTypeContainsValue(t *testing.T) {
 		`[$o | paths(type == "boolean")]`, `$o | getpath(["b", 1])`, `$o | delpaths([["a"]])`,
 		`[$xs[] | {(.name): .n}] | add`, `$o | .b |= map(length)`, `[$o | .b[], .c[]]`,
 		`$o | flatten`, `$xs | flatten`, `$s as $k | {$k: [1]}`,
+		`$o | del(.a | select(. == 1)) | .a`, `$o | del(.[] | numbers) | .a`,
 	} {
 		e, err := scenario.CompileExpr(src, []string{"o", "xs", "s"})
 		if err != nil {
@@ -502,5 +503,18 @@ func TestPathOutputsKeepArgSources(t *testing.T) {
 	}
 	if !contains(sendsFor(r, "artifact"), "store") {
 		t.Fatalf("%+v", r.Sends)
+	}
+}
+
+// null のステップと関数は、読むときに断る(静的チェックや実行に渡さない)。
+func TestParseRejectsNulls(t *testing.T) {
+	for src, want := range map[string]string{
+		`{"steps": [null]}`: "main に空のステップ",
+		`{"steps": [{"id": "c", "if": "true", "then": [null]}]}`: "c/then に空のステップ",
+		`{"functions": {"f": null}, "steps": []}`:                "関数 f の中身がありません",
+	} {
+		if _, err := scenario.Parse([]byte(src)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", src, err)
+		}
 	}
 }

@@ -171,7 +171,41 @@ func Parse(data []byte) (*Scenario, error) {
 	if dec.More() {
 		return nil, fmt.Errorf("シナリオの JSON の後ろに余計なものがあります")
 	}
+	if err := s.noNulls(); err != nil {
+		return nil, err
+	}
 	return &s, nil
+}
+
+// noNulls は、null のステップと関数がないかを確かめる(ほかの処理はどれも、ステップと関数があるものとして読む)。
+func (s *Scenario) noNulls() error {
+	var walk func(Block) error
+	walk = func(b Block) error {
+		for _, st := range b.Steps {
+			if st == nil {
+				return fmt.Errorf("%s に空のステップ(null)があります", b.Ref())
+			}
+			for _, inner := range []Block{{st.ID, "then", st.Then}, {st.ID, "else", st.Else}, {st.ID, "do", st.Do}} {
+				if err := walk(inner); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if err := walk(Block{Owner: MainRef, Steps: s.Steps}); err != nil {
+		return err
+	}
+	for _, name := range sortedKeys(s.Functions) {
+		f := s.Functions[name]
+		if f == nil {
+			return fmt.Errorf("関数 %s の中身がありません", name)
+		}
+		if err := walk(Block{Owner: FuncRef(name), Steps: f.Steps}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Walk はすべてのステップを、それを含むステップの列とともに深さ優先でたどる。

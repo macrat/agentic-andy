@@ -141,10 +141,15 @@ func (st *State) Rebase(prev, next *scenario.Scenario) error {
 			return fmt.Errorf("止まった位置の関数 %s が、直したシナリオにありません", fr.Func)
 		}
 		n := &Frame{Func: fr.Func, Vars: fr.Vars, As: fr.As}
-		for _, c := range fr.Cursors {
+		for j, c := range fr.Cursors {
 			b, ok := after[c.Block]
 			if !ok {
-				break // 列ごと消えたので、終えたものとして抜ける
+				// 列ごと消えたので、終えたものとして抜ける。送信の途中のステップをほかの所へ移したなら、
+				// 送ったものとして飛ばせなくなる。
+				if _, moved := newRef[st.Pending]; moved && slices.ContainsFunc(fr.Cursors[j:], func(c *Cursor) bool { return c.Next == st.Pending }) {
+					return pendingMoved(st.Pending)
+				}
+				break
 			}
 			if root := rootOf(after, newRef, c.Block); root != frameRoot(fr) {
 				return fmt.Errorf("止まった位置の列 %s が、直したシナリオでは別の関数(か本体)に移っています。止まった関数の中で直してください", c.Block)
@@ -156,7 +161,7 @@ func (st *State) Rebase(prev, next *scenario.Scenario) error {
 					return err
 				}
 			} else if indexOf(b.Steps, c.Next) < 0 {
-				return fmt.Errorf("送信の途中で止まったステップ %s が、直したシナリオの同じ場所にありません。二重に送らないよう再開しません(送ったかを確かめ、id を変えずに直してください)", c.Next)
+				return pendingMoved(c.Next)
 			}
 			if c.Loop != nil && newKind[c.Loop.Step] != oldKind[c.Loop.Step] {
 				// for と while では止まった位置の持ち方が違うので、種類を変えたら続けられない。
@@ -191,6 +196,10 @@ func (st *State) Rebase(prev, next *scenario.Scenario) error {
 		st.Counted = true
 	}
 	return nil
+}
+
+func pendingMoved(id string) error {
+	return fmt.Errorf("送信の途中で止まったステップ %s が、直したシナリオの同じ場所にありません。二重に送らないよう再開しません(送ったかを確かめ、id を変えずに直してください)", id)
 }
 
 // frameRoot は、フレームのステップの列の根(本体か関数)。
