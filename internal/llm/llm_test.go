@@ -287,6 +287,8 @@ func TestCompatibleWithoutModelList(t *testing.T) {
 		{"API がない", http.StatusNotFound, `404 page not found`, false},
 		{"detail だけのモデルがないという 404", http.StatusNotFound, `{"detail": "The model does not exist"}`, true},
 		{"モデルを知らないという 404", http.StatusNotFound, `{"error": "unknown model ''"}`, true},
+		{"URL を知らないという 404", http.StatusNotFound, `{"error": {"message": "Unknown request URL: POST /models-gw/v1/chat/completions", "code": "unknown_url"}}`, false},
+		{"文字のモデルがないという 404", http.StatusNotFound, `model not found`, true},
 		{"URL を含む 404", http.StatusNotFound, `{"status": 404, "error": "Not Found", "path": "/models-gw/v1/chat/completions"}`, false},
 		{"相手が動いていない", http.StatusBadGateway, `bad gateway`, false},
 		{"混んでいる", http.StatusTooManyRequests, `{"error": {"message": "rate limited"}}`, false},
@@ -374,7 +376,8 @@ func TestToolCallsWithoutID(t *testing.T) {
 
 // OpenAI の形でないエラーの返事でも、エラーの文を見せる。
 func TestCompatibleErrorText(t *testing.T) {
-	for _, body := range []string{`{"error": "context is too long"}`, `{"detail": "context is too long"}`, `{"message": "context is too long"}`} {
+	for _, body := range []string{`{"error": "context is too long"}`, `{"detail": "context is too long"}`, `{"message": "context is too long"}`,
+		`{"error": null, "message": "context is too long"}`, `{"status": 400, "error": "Bad Request", "message": "context is too long"}`} {
 		url := newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)

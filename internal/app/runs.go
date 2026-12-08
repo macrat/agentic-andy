@@ -426,8 +426,8 @@ func (a *App) resumeIf(runID string, expect func(*store.Run) bool) error {
 	if run.EndedAt != nil {
 		return errRunEnded
 	}
-	if expect != nil && !expect(run) || run.TaskID != "" && a.deleting[run.TaskID] > 0 {
-		return errStateChanged // 消している途中のタスクの実行は、消し終えるまで中止を繰り返すので、再開しない
+	if expect != nil && !expect(run) {
+		return errStateChanged
 	}
 	raw := run.Scenario
 	if run.TaskID != "" {

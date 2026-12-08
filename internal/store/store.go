@@ -114,11 +114,9 @@ func privateFiles(path string) (exposed, err error) {
 	var errs []error
 	for _, p := range []string{path, path + "-wal", path + "-shm"} {
 		if err := private(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			// 書き込めないファイル(sudo で開いたときの -wal など)があると andy.db を使えないので、ここで理由を知らせる。
-			if f, werr := os.OpenFile(p, os.O_WRONLY, 0); werr != nil {
-				return nil, fmt.Errorf("%s に書き込めません: %w", filepath.Base(p), werr)
-			} else if werr := f.Close(); werr != nil {
-				return nil, werr
+			// ほかの利用者のファイル(sudo で開いたときの -wal など)は、開いてもほかの利用者から読めたままなので開かない。
+			if info, serr := os.Stat(p); serr == nil && ownedByOther(info) {
+				return nil, fmt.Errorf("%s はほかの利用者のファイルなので、ほかの利用者から読めないようにできません: %w", filepath.Base(p), err)
 			}
 			errs = append(errs, err)
 		}

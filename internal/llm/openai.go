@@ -66,9 +66,9 @@ func errorObject(req *http.Request, next option.MiddlewareNext) (*http.Response,
 	if e := v["error"]; len(e) > 0 && e[0] == '{' {
 		return res, nil
 	}
-	for _, k := range []string{"error", "detail", "message"} {
+	for _, k := range []string{"message", "detail", "error"} { // error が文字列なら、ステータスの名前だけのことがある
 		var msg string
-		if json.Unmarshal(v[k], &msg) != nil {
+		if json.Unmarshal(v[k], &msg) != nil || msg == "" {
 			continue
 		}
 		if v["error"], err = json.Marshal(map[string]string{"message": msg}); err != nil {
