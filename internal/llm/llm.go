@@ -69,10 +69,11 @@ type Client interface {
 var ErrNoModelList = errors.New("接続先はモデルの一覧を返しません")
 
 // errorTexts は、エラーの返事の本文(JSON)の、エラーの文と種類を入れる項目(error.message・error.type・error.code・
-// 文字列の error・detail・message)。ほかの項目(要求の URL など)は返さない。JSON でなければ空。
+// 文字列の error・detail・message・errors)。ほかの項目(要求の URL など)は返さない。JSON でなければ空。
 func errorTexts(body []byte) []string {
 	var v struct {
 		Error   json.RawMessage `json:"error"`
+		Errors  json.RawMessage `json:"errors"`
 		Detail  json.RawMessage `json:"detail"`
 		Message json.RawMessage `json:"message"`
 	}
@@ -86,7 +87,7 @@ func errorTexts(body []byte) []string {
 	}
 	_ = json.Unmarshal(v.Error, &inner) // error がオブジェクトでなければ空のまま
 	var texts []string
-	for _, raw := range []json.RawMessage{v.Error, v.Detail, v.Message, inner.Message, inner.Type, inner.Code} {
+	for _, raw := range []json.RawMessage{v.Error, v.Errors, v.Detail, v.Message, inner.Message, inner.Type, inner.Code} {
 		if t := messageText(raw); t != "" {
 			texts = append(texts, t)
 		}
@@ -107,26 +108,28 @@ func messageText(raw json.RawMessage) string {
 	}
 	var parts []string
 	for _, item := range list {
+		var s string
 		var o struct{ Msg, Message string }
-		if json.Unmarshal(item, &t) == nil {
-			parts = append(parts, t)
-		} else if json.Unmarshal(item, &o) == nil && o.Msg+o.Message != "" {
-			parts = append(parts, o.Msg+o.Message)
+		if json.Unmarshal(item, &s) != nil && json.Unmarshal(item, &o) == nil {
+			s = o.Msg + o.Message
+		}
+		if s != "" {
+			parts = append(parts, s)
 		}
 	}
 	return strings.Join(parts, "; ")
 }
 
-// modelNotFound は、エラーの文と種類(errorTexts など)が、モデルがない・知らない・要るという内容か。
-// モデルの語は model・models か、models/ で始まる名前(Google の形)。
+// modelNotFound は、エラーの文と種類(errorTexts)が、モデルがない・知らない・要るという内容か。
+// モデルの語は model か、models/ で始まる名前(Google の形)。models だけの語は、一覧の API の名前のことがあるので数えない。
 func modelNotFound(texts []string) bool {
 	t := strings.ToLower(strings.Join(texts, " "))
 	model := slices.ContainsFunc(strings.Fields(t), func(w string) bool {
 		w = strings.Trim(w, "\"'`()[]{},.:;")
-		return w == "model" || w == "models" || strings.HasPrefix(w, "models/")
+		return w == "model" || strings.HasPrefix(w, "models/")
 	})
 	return strings.Contains(t, "model_not_found") || model && slices.ContainsFunc(
-		[]string{"not found", "not_found", "does not exist", "doesn't exist", "unknown model", "no such model", "invalid model", "model is required", "model required"},
+		[]string{"not found", "not_found", "not exist", "unknown", "no such", "invalid", "required", "missing"},
 		func(w string) bool { return strings.Contains(t, w) })
 }
 

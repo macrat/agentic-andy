@@ -55,22 +55,29 @@ func errorObject(req *http.Request, next option.MiddlewareNext) (*http.Response,
 	}
 	body, err := io.ReadAll(res.Body)
 	res.Body.Close()
+	if err != nil { // 読み切れなかったことは、SDK が本文を読むときに同じエラーで知る
+		res.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), failingReader{err}))
+		return res, nil
+	}
 	res.Body = io.NopCloser(bytes.NewReader(body))
 	var v map[string]json.RawMessage
-	if err != nil || json.Unmarshal(body, &v) != nil || v == nil {
-		return res, nil // 読めた分を SDK に渡す(ステータスは残る)
+	if json.Unmarshal(body, &v) != nil || v == nil {
+		return res, nil
 	}
 	var obj map[string]json.RawMessage
 	isObj := json.Unmarshal(v["error"], &obj) == nil && obj != nil
-	if isObj && messageText(obj["message"]) != "" {
+	var current string
+	if isObj && json.Unmarshal(obj["message"], &current) == nil && current != "" {
 		return res, nil
 	}
-	var msg string
-	for _, k := range []string{"message", "detail", "error"} { // 文字列の error はステータスの名前だけのことがあるので後に回す
-		if t := messageText(v[k]); msg == "" && !strings.EqualFold(t, http.StatusText(res.StatusCode)) {
-			msg = t
+	// 文の項目をすべてつなぐ。ステータスの名前だけの文(文字列の error に多い)は除く。
+	var texts []string
+	for _, raw := range []json.RawMessage{obj["message"], v["message"], v["detail"], v["errors"], v["error"]} {
+		if t := messageText(raw); t != "" && !strings.EqualFold(t, http.StatusText(res.StatusCode)) && !slices.Contains(texts, t) {
+			texts = append(texts, t)
 		}
 	}
+	msg := strings.Join(texts, "; ")
 	if _, ok := v["error"]; msg == "" && (!ok || isObj) {
 		return res, nil // SDK が読める
 	}
@@ -91,6 +98,11 @@ func errorObject(req *http.Request, next option.MiddlewareNext) (*http.Response,
 	res.Header.Del("Content-Length")
 	return res, nil
 }
+
+// failingReader は、読むと err を返す。
+type failingReader struct{ err error }
+
+func (r failingReader) Read([]byte) (int, error) { return 0, r.err }
 
 func (c *openAIClient) Chat(ctx context.Context, req Request) (*Response, error) {
 	if err := checkMessages(req.Messages); err != nil {
@@ -255,10 +267,17 @@ func openAIStatus(err error) int {
 	return 0
 }
 
-// aboutModel は、モデルがないというエラーか。OpenAI の形でない返事の文も、errorObject が error.message に入れている。
+// aboutModel は、モデルがないというエラーか。
 func aboutModel(err error) bool {
 	apierr := (*openai.Error)(nil)
-	return errors.As(err, &apierr) && modelNotFound([]string{apierr.Message, apierr.Type, apierr.Code})
+	if !errors.As(err, &apierr) || apierr.Response == nil || apierr.Response.Body == nil {
+		return false
+	}
+	// RawJSON は error の中身だけなので、返事の本文の全体を読む。SDK と errorObject は本文を読み直せる形で
+	// Response に戻しているので、読んだあとも同じ形に戻す。
+	body, rerr := io.ReadAll(apierr.Response.Body)
+	apierr.Response.Body = io.NopCloser(bytes.NewReader(body))
+	return rerr == nil && modelNotFound(errorTexts(body))
 }
 
 // notFound は、API がない(404・405)という返事か。

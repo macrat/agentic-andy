@@ -292,6 +292,11 @@ func TestCompatibleWithoutModelList(t *testing.T) {
 		{"model の項目がある 404", http.StatusNotFound, `{"message": "Missing Authentication Token", "model": null}`, false},
 		{"ホスト名の URL を知らないという 404", http.StatusNotFound, `{"error": {"message": "Unknown request URL: POST localhost:8080/models-gw/v1/chat/completions"}}`, false},
 		{"配列のモデルがないという 404", http.StatusNotFound, `{"detail": [{"msg": "model not found"}]}`, true},
+		{"errors のモデルがないという 404", http.StatusNotFound, `{"errors": [{"msg": "model not found"}]}`, true},
+		{"ほかの項目のモデルがないという 404", http.StatusNotFound, `{"message": "Request failed", "error": "model 'x' not found"}`, true},
+		{"モデルを知らないという別の言い方の 404", http.StatusNotFound, `{"error": "model 'x' is unknown"}`, true},
+		{"モデルが要るという 404", http.StatusNotFound, `{"detail": "model: Field required"}`, true},
+		{"一覧の API の名前を含む 404", http.StatusNotFound, `{"error": "route not found; see models"}`, false},
 		{"Google の形のモデルがないという 404", http.StatusNotFound, `{"error": {"code": 404, "message": "models/ is not found for API version v1beta", "status": "NOT_FOUND"}}`, true},
 		{"URL を含む 404", http.StatusNotFound, `{"status": 404, "error": "Not Found", "path": "/models-gw/v1/chat/completions"}`, false},
 		{"相手が動いていない", http.StatusBadGateway, `bad gateway`, false},
@@ -382,7 +387,8 @@ func TestToolCallsWithoutID(t *testing.T) {
 func TestCompatibleErrorText(t *testing.T) {
 	for _, body := range []string{`{"error": "context is too long"}`, `{"detail": "context is too long"}`, `{"message": "context is too long"}`,
 		`{"error": null, "message": "context is too long"}`, `{"error": {"code": 400}, "detail": "context is too long"}`,
-		`{"statusCode": 400, "message": ["context is too long"], "error": "Bad Request"}`, `{"detail": [{"msg": "context is too long"}]}`, `{"status": 400, "error": "Bad Request", "message": "context is too long"}`} {
+		`{"statusCode": 400, "message": [null, "context is too long"], "error": "Bad Request"}`,
+		`{"error": {"message": ["context is too long"]}}`, `{"detail": [{"msg": "context is too long"}]}`, `{"status": 400, "error": "Bad Request", "message": "context is too long"}`} {
 		url := newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
