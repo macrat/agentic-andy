@@ -10,7 +10,6 @@ import (
 	"maps"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/macrat/agentic-andy/internal/engine"
 	"github.com/macrat/agentic-andy/internal/llm"
@@ -338,40 +337,4 @@ func (s services) Connection(name string) (*engine.Connection, error) {
 		}
 	}
 	return nil, fmt.Errorf("接続 %s が設定にありません", name)
-}
-
-// cleanupLoop は、起動時と 1 日ごとに Cleanup する。
-func (a *App) cleanupLoop(ctx context.Context) {
-	for {
-		if err := a.Cleanup(); err != nil {
-			a.Alert("古い記録を片付けられません", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(24 * time.Hour):
-		}
-	}
-}
-
-// Cleanup は前のバージョンのアーティファクトを今の置き方へ移し、保存期間を過ぎた実行の記録とアーティファクト、
-// 終わった実行の作業フォルダを消す。
-func (a *App) Cleanup() error {
-	var moveErr error
-	if err := a.db.MoveOldArtifacts(); err != nil {
-		moveErr = fmt.Errorf("前のバージョンのアーティファクトを移せません: %w", err)
-	}
-	if err := a.removeWorkDirs(); err != nil {
-		moveErr = errors.Join(moveErr, fmt.Errorf("終わった実行の作業フォルダを消せません: %w", err))
-	}
-	s, err := a.Settings()
-	if err != nil {
-		return errors.Join(moveErr, err)
-	}
-	now := time.Now()
-	if _, err := a.db.DeleteRunsBefore(now.AddDate(0, 0, -s.RunDays)); err != nil {
-		return errors.Join(moveErr, err)
-	}
-	_, err = a.db.DeleteArtifactsBefore(now.AddDate(0, 0, -s.ArtifactDays))
-	return errors.Join(moveErr, err)
 }

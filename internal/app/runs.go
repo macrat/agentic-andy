@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -337,44 +336,6 @@ func (a *App) release(runID string, done bool) {
 	if err := errors.Join(errs...); err != nil {
 		a.Alert(fmt.Sprintf("実行 %s の後片付けができません(一時ファイルが残っている可能性があります)", runID), err)
 	}
-}
-
-// workDir は実行の作業フォルダ。
-func (a *App) workDir(runID string) string {
-	return filepath.Join(a.dir, "runs", runID)
-}
-
-// removeWorkDirs は、終わったのに残っている作業フォルダと、記録の消えた実行の作業フォルダを消す。
-// ふだんは実行が終わるときに消すので、消しそこねたものや、実行の途中でタスクごと消したものを片付ける。
-func (a *App) removeWorkDirs() error {
-	root := filepath.Join(a.dir, "runs")
-	entries, err := os.ReadDir(root)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	var errs []error
-	for _, e := range entries {
-		id := e.Name()
-		a.mu.Lock()
-		busy := a.starting[id] || a.active[id] != nil
-		a.mu.Unlock()
-		if busy {
-			continue
-		}
-		r, err := a.db.Run(id)
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-		case err != nil:
-			errs = append(errs, err)
-			continue
-		case r.EndedAt == nil:
-			continue
-		}
-		errs = append(errs, os.RemoveAll(filepath.Join(root, id)))
-	}
-	return errors.Join(errs...)
 }
 
 // wakeAt は待機している実行を、時刻になったら再開する。
