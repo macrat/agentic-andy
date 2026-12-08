@@ -347,7 +347,13 @@ func (a *App) wakeAt(runID string, at time.Time) {
 		ar.timer.Stop()
 	}
 	ar.timer = time.AfterFunc(time.Until(at), func() {
-		if err := a.resumeIf(runID, isWaiting); err != nil && !errors.Is(err, errStateChanged) {
+		switch err := a.resumeIf(runID, isWaiting); {
+		case err == nil, errors.Is(err, errStateChanged):
+		case errors.Is(err, store.ErrNotFound): // タスクと一緒に消えた
+			a.mu.Lock()
+			delete(a.active, runID)
+			a.mu.Unlock()
+		default:
 			a.failToContinue(runID, "待機していた実行を再開できません: "+err.Error())
 		}
 	})
@@ -420,8 +426,8 @@ func (a *App) resumeIf(runID string, expect func(*store.Run) bool) error {
 	if run.EndedAt != nil {
 		return errRunEnded
 	}
-	if expect != nil && !expect(run) {
-		return errStateChanged
+	if expect != nil && !expect(run) || run.TaskID != "" && a.deleting[run.TaskID] > 0 {
+		return errStateChanged // 消している途中のタスクの実行は、消し終えるまで中止を繰り返すので、再開しない
 	}
 	raw := run.Scenario
 	if run.TaskID != "" {

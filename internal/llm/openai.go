@@ -1,11 +1,14 @@
 package llm
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -31,6 +34,7 @@ func newOpenAI(baseURL, apiKey string, httpClient *http.Client, compatible bool)
 		option.WithBaseURL(baseURL),
 		option.WithAPIKey(apiKey),
 		option.WithMaxRetries(maxRetries),
+		option.WithMiddleware(errorObject),
 	}
 	if compatible {
 		// 環境変数の OpenAI の組織やプロジェクトを、別のサーバーに送らない。
@@ -40,6 +44,45 @@ func newOpenAI(baseURL, apiKey string, httpClient *http.Client, compatible bool)
 		opts = append(opts, option.WithHTTPClient(httpClient))
 	}
 	return &openAIClient{client: openai.NewClient(opts...), compatible: compatible}
+}
+
+// errorObject は、OpenAI の形でないエラーの返事({"error": "..."} や {"detail": "..."})の文を、OpenAI の形の
+// error.message に入れる。SDK は error が文字列だと返事を読めず、error がなければエラーの文を拾えないため。
+func errorObject(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+	res, err := next(req)
+	if err != nil || res.StatusCode < 400 || res.Body == nil {
+		return res, err
+	}
+	body, err := io.ReadAll(res.Body)
+	res.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	res.Body = io.NopCloser(bytes.NewReader(body))
+	var v map[string]json.RawMessage
+	if json.Unmarshal(body, &v) != nil {
+		return res, nil
+	}
+	if e := v["error"]; len(e) > 0 && e[0] == '{' {
+		return res, nil
+	}
+	for _, k := range []string{"error", "detail", "message"} {
+		var msg string
+		if json.Unmarshal(v[k], &msg) != nil {
+			continue
+		}
+		if v["error"], err = json.Marshal(map[string]string{"message": msg}); err != nil {
+			return nil, err
+		}
+		if body, err = json.Marshal(v); err != nil {
+			return nil, err
+		}
+		res.Body = io.NopCloser(bytes.NewReader(body))
+		res.ContentLength = int64(len(body))
+		res.Header.Del("Content-Length")
+		break
+	}
+	return res, nil
 }
 
 func (c *openAIClient) Chat(ctx context.Context, req Request) (*Response, error) {
@@ -205,13 +248,23 @@ func openAIStatus(err error) int {
 	return 0
 }
 
-// aboutModel は、モデルがないというエラーか(OpenAI の形の error.message で、model と not found を含む)。
+// aboutModel は、モデルがないというエラーか。
 func aboutModel(err error) bool {
 	apierr := (*openai.Error)(nil)
 	if !errors.As(err, &apierr) {
 		return false
 	}
-	return modelNotFound(apierr.Message) || apierr.Code == "model_not_found"
+	if apierr.Code == "model_not_found" {
+		return true
+	}
+	// RawJSON は error の中身だけなので、返事の本文の全体を読む(detail だけを返すサーバーもある)。
+	// SDK は本文を読み直せる形で Response に戻しているので、読んだあとも同じ形に戻す。
+	if apierr.Response == nil || apierr.Response.Body == nil {
+		return false
+	}
+	body, rerr := io.ReadAll(apierr.Response.Body)
+	apierr.Response.Body = io.NopCloser(bytes.NewReader(body))
+	return rerr == nil && modelNotFound(string(body))
 }
 
 // notFound は、API がない(404・405)という返事か。

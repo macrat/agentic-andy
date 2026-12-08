@@ -285,6 +285,9 @@ func TestCompatibleWithoutModelList(t *testing.T) {
 		{"要求のエラー", http.StatusBadRequest, `{"error": {"message": "messages is required"}}`, true},
 		{"モデルがないという 404", http.StatusNotFound, `{"error": {"message": "model \"\" not found, try pulling it first", "type": "api_error"}}`, true},
 		{"API がない", http.StatusNotFound, `404 page not found`, false},
+		{"detail だけのモデルがないという 404", http.StatusNotFound, `{"detail": "The model does not exist"}`, true},
+		{"モデルを知らないという 404", http.StatusNotFound, `{"error": "unknown model ''"}`, true},
+		{"URL を含む 404", http.StatusNotFound, `{"status": 404, "error": "Not Found", "path": "/models-gw/v1/chat/completions"}`, false},
 		{"相手が動いていない", http.StatusBadGateway, `bad gateway`, false},
 		{"混んでいる", http.StatusTooManyRequests, `{"error": {"message": "rate limited"}}`, false},
 	} {
@@ -324,6 +327,10 @@ func TestModelListUnavailable(t *testing.T) {
 		{"Anthropic 互換でモデルがないという 404", "anthropic", "", http.StatusNotFound, http.StatusNotFound,
 			`{"type": "error", "error": {"type": "not_found_error", "message": "model: not found"}}`, true},
 		{"Anthropic の形でない、モデルがないという 404", "anthropic", "", http.StatusNotFound, http.StatusNotFound, `{"detail": "model '' not found"}`, true},
+		{"URL を含む 404", "anthropic", "/models-gw", http.StatusNotFound, http.StatusNotFound,
+			`{"timestamp": "2026-01-01T00:00:00Z", "status": 404, "error": "Not Found", "path": "/models-gw/v1/messages"}`, false},
+		{"Anthropic 互換でモデルが要るという 404", "anthropic", "", http.StatusNotFound, http.StatusNotFound,
+			`{"type": "error", "error": {"type": "invalid_request_error", "message": "model is required"}}`, true},
 		{"一覧の URL を勧める 404", "anthropic", "/models-gw", http.StatusNotFound, http.StatusNotFound, `{"error": {"message": "no handler; try /v1/models"}}`, false},
 		{"OpenAI の一覧を読めない鍵", "openai", "/v1", http.StatusForbidden, http.StatusBadRequest, apiErr, true},
 		{"OpenAI の使えない鍵", "openai", "/v1", http.StatusForbidden, http.StatusForbidden, apiErr, false},
@@ -362,5 +369,24 @@ func TestToolCallsWithoutID(t *testing.T) {
 	}
 	if len(res.ToolCalls) != 2 || res.ToolCalls[0].ID == "" || res.ToolCalls[0].ID == res.ToolCalls[1].ID {
 		t.Fatalf("%+v", res.ToolCalls)
+	}
+}
+
+// OpenAI の形でないエラーの返事でも、エラーの文を見せる。
+func TestCompatibleErrorText(t *testing.T) {
+	for _, body := range []string{`{"error": "context is too long"}`, `{"detail": "context is too long"}`, `{"message": "context is too long"}`} {
+		url := newServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, body)
+		}))
+		cl, err := llm.New(llm.ProviderOpenAICompatible, url+"/v1", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = cl.Chat(context.Background(), llm.Request{Model: "m", Messages: []llm.Message{{Role: "user", Text: "x"}}})
+		if err == nil || !strings.Contains(err.Error(), "context is too long") {
+			t.Fatalf("%s: %v", body, err)
+		}
 	}
 }

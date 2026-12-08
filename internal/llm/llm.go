@@ -67,10 +67,43 @@ type Client interface {
 // ErrNoModelList は、接続先にモデルの一覧の API がないこと。つながってはいる。
 var ErrNoModelList = errors.New("接続先はモデルの一覧を返しません")
 
-// modelNotFound は、返事の本文が、モデルがないという内容か(model と not found を含む)。
+// modelNotFound は、エラーの返事の本文(JSON)が、モデルがないという内容か。見るのは、エラーの文を入れる項目
+// (error.message・error・detail・message)とエラーの種類(error.code・error.type・code)だけ。本文のほかの項目には
+// 要求の URL などが入るので見ない。
 func modelNotFound(body string) bool {
-	b := strings.ToLower(body)
-	return strings.Contains(b, "model") && (strings.Contains(b, "not found") || strings.Contains(b, "not_found"))
+	var v struct {
+		Error   json.RawMessage `json:"error"`
+		Detail  json.RawMessage `json:"detail"`
+		Message json.RawMessage `json:"message"`
+		Code    json.RawMessage `json:"code"`
+	}
+	if json.Unmarshal([]byte(body), &v) != nil {
+		return false
+	}
+	var inner struct {
+		Message json.RawMessage `json:"message"`
+		Code    json.RawMessage `json:"code"`
+		Type    json.RawMessage `json:"type"`
+	}
+	_ = json.Unmarshal(v.Error, &inner) // error が文字列ならオブジェクトでない
+	var texts []string
+	for _, raw := range []json.RawMessage{v.Error, v.Detail, v.Message, v.Code, inner.Message, inner.Code, inner.Type} {
+		var t string
+		if json.Unmarshal(raw, &t) == nil {
+			texts = append(texts, strings.ToLower(t))
+		}
+	}
+	for _, t := range texts {
+		if !strings.Contains(t, "model") {
+			continue
+		}
+		for _, w := range []string{"not found", "not_found", "not exist", "unknown", "no such", "required", "missing"} {
+			if strings.Contains(t, w) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // withoutModelList は、モデルの一覧を読めなかったとき(一覧の API がない 404・405 か、鍵に一覧を読む権限がない 403)に、
