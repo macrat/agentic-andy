@@ -2,6 +2,7 @@ package scenario_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -225,6 +226,17 @@ func TestVariableKeyCarriesSources(t *testing.T) {
 	if !contains(sendsFor(r, "store"), "artifact") {
 		t.Fatalf("%+v", r.Sends)
 	}
+	// 分解して束ねる形のキーに使った変数も、送るデータに影響する。
+	for _, expr := range []string{`{a: 1} | . as {($k): $v} | $v`, `reduce ({a: 1}) as {($k): $v} (0; . + $v)`} {
+		b, _ := json.Marshal(expr)
+		r := check(t, `{"steps": [
+			{"id": "ar", "op": "artifact.read", "args": {"name": "secret"}, "as": "k"},
+			{"id": "send", "op": "store.set", "args": {"key": "x"}, "with": {"value": `+string(b)+`}}
+		]}`)
+		if !contains(sendsFor(r, "store"), "artifact") {
+			t.Errorf("%s: %+v %v", expr, r.Sends, r.Err())
+		}
+	}
 }
 
 func TestStructuralErrors(t *testing.T) {
@@ -262,6 +274,22 @@ func TestTypeGuardedBranchInFunction(t *testing.T) {
 			{"id": "b", "call": "label", "with": {"v": "{name: \"n\"}"}, "as": "y"}]}`)
 	if !r.OK() {
 		t.Fatal(r.Err())
+	}
+}
+
+// いつも空の配列か null を繰り返す for の中は実行しないので、その中の値を返さない式はエラーにしない。
+func TestIdleLoopBodyIsNotNever(t *testing.T) {
+	for _, src := range []string{
+		`{"steps": [{"id": "f", "for": "x", "in": "[]", "do": [{"id": "s", "set": {"k": "$x | keys"}}]}]}`,
+		`{"steps": [{"id": "a", "set": {"o": "{}"}}, {"id": "f", "for": "x", "in": "$o.items", "do": [{"id": "s", "set": {"k": "$x | to_entries"}}]}]}`,
+	} {
+		if r := check(t, src); !r.OK() {
+			t.Errorf("%s: %v", src, r.Err())
+		}
+	}
+	// 中を実行する繰り返しでは、今までどおりエラーにする。
+	if r := check(t, `{"steps": [{"id": "f", "for": "x", "in": "[1]", "do": [{"id": "s", "set": {"k": "$x | keys"}}]}]}`); r.OK() {
+		t.Error("値を返さない式をエラーにしません")
 	}
 }
 

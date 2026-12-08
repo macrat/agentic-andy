@@ -128,6 +128,21 @@ func walkQuery(q *gojq.Query, fn func(*gojq.Term)) {
 	walkTerm(q.Term, fn)
 	walkQuery(q.Left, fn)
 	walkQuery(q.Right, fn)
+	walkPatterns(q.Patterns, fn)
+}
+
+// walkPatterns は、分解して束ねる形(. as {($k): $v} など)の中の式をたどる。
+func walkPatterns(ps []*gojq.Pattern, fn func(*gojq.Term)) {
+	for _, p := range ps {
+		walkPatterns(p.Array, fn)
+		for _, o := range p.Object {
+			walkQuery(o.KeyQuery, fn)
+			walkString(o.KeyString, fn)
+			if o.Val != nil {
+				walkPatterns([]*gojq.Pattern{o.Val}, fn)
+			}
+		}
+	}
 }
 
 func walkTerm(t *gojq.Term, fn func(*gojq.Term)) {
@@ -172,11 +187,13 @@ func walkTerm(t *gojq.Term, fn func(*gojq.Term)) {
 	}
 	if t.Reduce != nil {
 		walkQuery(t.Reduce.Query, fn)
+		walkPatterns(t.Reduce.Patterns, fn)
 		walkQuery(t.Reduce.Start, fn)
 		walkQuery(t.Reduce.Update, fn)
 	}
 	if t.Foreach != nil {
 		walkQuery(t.Foreach.Query, fn)
+		walkPatterns(t.Foreach.Patterns, fn)
 		walkQuery(t.Foreach.Start, fn)
 		walkQuery(t.Foreach.Update, fn)
 		walkQuery(t.Foreach.Extract, fn)

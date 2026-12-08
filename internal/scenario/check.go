@@ -236,6 +236,8 @@ type checker struct {
 	// 調べるので、型で分けた分岐の中の式は、ある呼び出しでは値を返さなくてもよい。どの呼び出しでも返さなければエラーにする。
 	nevers []Problem
 	yields map[Problem]bool
+	// idle は、いつも空の配列を繰り返すので実行しない中を調べている数(そのあいだは、値を返さない式をエラーにしない)。
+	idle int
 }
 
 type state struct {
@@ -549,7 +551,7 @@ func (c *checker) eval(step string, e *Expr, st *state) Value {
 	key := Problem{Step: step, Message: e.Src}
 	if t.Unknown && c.widening == 0 || t.Kinds != 0 {
 		c.yields[key] = true
-	} else if !slices.Contains(c.nevers, key) {
+	} else if c.idle == 0 && !slices.Contains(c.nevers, key) {
 		c.nevers = append(c.nevers, key)
 	}
 	return Value{Type: t, Sources: srcs}
@@ -583,6 +585,7 @@ func (c *checker) step(s *Step, st *state, fr *frame) *state {
 		return join(c.block(s.Then, st.clone(), fr), c.block(s.Else, st.clone(), fr))
 	case KindFor:
 		var item Value
+		idle := false
 		if e := c.expr(s.ID, s.In, fr.scope); e != nil {
 			list := c.eval(s.ID, e, st)
 			if !list.Type.Unknown && list.Type.Kinds&^(KArray|KNull) != 0 {
@@ -592,6 +595,13 @@ func (c *checker) step(s *Step, st *state, fr *frame) *state {
 			if !list.Type.Unknown && list.Type.Kinds&KArray != 0 && list.Type.Elem != nil {
 				item.Type = list.Type.Elem
 			}
+			// いつも空の配列か null なら、中は実行しない。
+			idle = !list.Type.Unknown && (list.Type.Kinds&KArray == 0 || list.Type.Elem == nil ||
+				!list.Type.Elem.Unknown && list.Type.Elem.Kinds == 0)
+		}
+		if idle {
+			c.idle++
+			defer func() { c.idle-- }()
 		}
 		return c.loop(s, st, fr, func(in *state) *state {
 			in = in.clone()
