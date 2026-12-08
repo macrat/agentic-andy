@@ -8,6 +8,7 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -17,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/macrat/agentic-andy/internal/engine"
 	. "github.com/macrat/agentic-andy/internal/scenario"
@@ -135,7 +137,7 @@ var csvRead = &engine.Op{
 		Name:    "csv.read",
 		Summary: "作業フォルダの CSV ファイル(UTF-8)を読む。既定では 1 行目を見出しとして、見出しをキーにしたオブジェクトの配列を返す",
 		Doc: `header を false にすると、1 行目も含めて、行ごとの文字列の配列を返す。引用符で囲んだ値(カンマや改行を含む値)も読める。` +
-			`先頭の BOM は除く。見出しが空の列は、列の番号(1 から。ほかの列の見出しと同じなら末尾に _ を足す)をキーにする。見出しのある CSV で、列の数が見出しと違う行があれば失敗する。CSV を書くときは、jq の @csv で行を作って file.write か artifact.save で書く。`,
+			`先頭の BOM は除く。見出しが空の列は、列の番号(1 から)をキーにする。同じキーになる列は、あとの列のキーの末尾に _ を足す。見出しのある CSV で、列の数が見出しと違う行があれば失敗する。CSV を書くときは、jq の @csv で行を作って file.write か artifact.save で書く。`,
 		Args: []ArgSpec{{Name: "path", Type: TString, Required: true, Doc: "作業フォルダの中の相対パス"},
 			{Name: "header", Type: TBool, Literal: true, Doc: "1 行目を見出しにするか(既定 true)"}},
 		Output:    Union(csvRows, csvRecords),
@@ -165,51 +167,57 @@ var csvRead = &engine.Op{
 
 // parseCSV は CSV を読む。header なら 1 行目を見出しにしたオブジェクトの配列、でなければ文字列の配列の配列。
 func parseCSV(data []byte, header bool) (any, error) {
-	r := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(data, []byte("\uFEFF"))))
-	r.FieldsPerRecord = -1
-	records, err := r.ReadAll()
-	if err != nil {
-		return nil, fmt.Errorf("CSV を読めません: %w", err)
+	data = bytes.TrimPrefix(data, []byte("\uFEFF"))
+	if !utf8.Valid(data) {
+		return nil, errors.New("CSV が UTF-8 ではありません(Excel なら「CSV UTF-8」の形式で保存してください)")
 	}
+	r := csv.NewReader(bytes.NewReader(data))
+	r.FieldsPerRecord = -1
+	r.LazyQuotes = true // 引用符で囲んでいない値の中の " (5" のねじ、など)はそのまま読む
+	var head []string
 	out := []any{}
-	if !header {
-		for _, rec := range records {
+	for {
+		rec, err := r.Read()
+		if errors.Is(err, io.EOF) {
+			return out, nil
+		} else if err != nil {
+			return nil, fmt.Errorf("CSV を読めません: %w", err)
+		}
+		switch {
+		case !header:
 			row := make([]any, len(rec))
 			for i, v := range rec {
 				row[i] = v
 			}
 			out = append(out, row)
+		case head == nil:
+			head = csvHead(rec)
+		case len(rec) != len(head):
+			line, _ := r.FieldPos(0)
+			return nil, fmt.Errorf("CSV の %d 行目の列の数(%d)が、見出しの列の数(%d)と違います", line, len(rec), len(head))
+		default:
+			row := map[string]any{}
+			for i, v := range rec {
+				row[head[i]] = v
+			}
+			out = append(out, row)
 		}
-		return out, nil
 	}
-	if len(records) == 0 {
-		return out, nil
-	}
-	head := slices.Clone(records[0])
+}
+
+// csvHead は見出しの行からキーを作る。見出しのない列は列の番号(1 から)にし、ほかの列と同じキーには _ を足す。
+func csvHead(rec []string) []string {
+	head := slices.Clone(rec)
 	for i, h := range head {
 		if h == "" {
-			// 見出しのない列は列の番号(1 から)にする。ほかの列の見出しと同じなら _ を足す。
 			h = strconv.Itoa(i + 1)
-			for slices.Contains(records[0], h) || slices.Contains(head[:i], h) {
-				h += "_"
-			}
-			head[i] = h
 		}
-		if slices.Contains(head[:i], h) {
-			return nil, fmt.Errorf("CSV の見出し %q が重複しています", h)
+		for slices.Contains(head[:i], h) || h != rec[i] && slices.Contains(rec[i+1:], h) {
+			h += "_"
 		}
+		head[i] = h
 	}
-	for n, rec := range records[1:] {
-		if len(rec) != len(head) {
-			return nil, fmt.Errorf("CSV の見出しの次から %d 件目の行の列の数(%d)が、見出しの列の数(%d)と違います", n+1, len(rec), len(head))
-		}
-		row := map[string]any{}
-		for i, v := range rec {
-			row[head[i]] = v
-		}
-		out = append(out, row)
-	}
-	return out, nil
+	return head
 }
 
 func pathArg(args map[string]any) (string, error) {
@@ -259,6 +267,7 @@ var fileList = &engine.Op{
 		Output:  TArray(TString),
 		Analyze: func(c *OpCheck) *Type {
 			c.From(c.Pool(PoolFile)...)
+			c.From(c.Arg("pattern").Sources...)
 			if p, ok := c.LitString("pattern"); ok {
 				if _, err := path.Match(p, ""); err != nil {
 					c.Errorf("pattern %q は正しいパターンではありません", p)
@@ -328,6 +337,7 @@ var storeGet = &engine.Op{
 		Args:      []ArgSpec{keyArg},
 		Analyze: func(c *OpCheck) *Type {
 			c.Read(SrcStore, TUnknown)
+			c.From(c.Arg("key").Sources...)
 			return TUnknown
 		},
 	},
@@ -493,8 +503,9 @@ var artifactRead = &engine.Op{
 		Output: TString,
 		Analyze: func(c *OpCheck) *Type {
 			c.Read(SrcArtifact, TString)
+			c.From(c.Arg("name").Sources...) // どのアーティファクトを読むか
 			if c.Has("path") {
-				c.AddPool(PoolFile, []string{SrcArtifact})
+				c.AddPool(PoolFile, append([]string{SrcArtifact}, c.Arg("name").Sources...))
 				c.From(c.Arg("path").Sources...)
 			}
 			return nil

@@ -120,6 +120,7 @@ var images = &engine.Op{
 		Output:  TArray(TString),
 		Analyze: func(c *OpCheck) *Type {
 			c.AddPool(PoolFile, c.Args("path", "dpi", "dir").Sources)
+			c.From(c.Pool(PoolFile)...) // パスの数は PDF のページの数
 			c.From(c.Args("path", "dir").Sources...)
 			return nil
 		},
@@ -133,11 +134,23 @@ var images = &engine.Op{
 			return nil, fmt.Errorf("dpi は 10 から 600 の間にしてください")
 		}
 		src, _ := engine.ArgString(args, "path")
+		if src, err = core.CleanPath(src); err != nil {
+			return nil, err
+		}
 		dir, _ := engine.ArgString(args, "dir")
 		if dir == "" {
 			dir = "pdf-images/" + strings.TrimSuffix(path.Base(src), path.Ext(src))
 		}
 		if dir, err = core.CleanPath(dir); err != nil {
+			return nil, err
+		}
+		// 保存先を作れないなら、描く前に断る。
+		root, err := core.OpenWork(c)
+		if err != nil {
+			return nil, err
+		}
+		defer root.Close()
+		if err := root.MkdirAll(dir, 0o700); err != nil {
 			return nil, err
 		}
 		out := []any{}
@@ -153,8 +166,8 @@ var images = &engine.Op{
 				if err != nil {
 					return err
 				}
-				name, err := core.WriteWork(c, fmt.Sprintf("%s/%d.png", dir, i+1), buf.Bytes())
-				if err != nil {
+				name := fmt.Sprintf("%s/%d.png", dir, i+1)
+				if err := root.WriteFile(name, buf.Bytes(), 0o600); err != nil {
 					return err
 				}
 				out = append(out, name)

@@ -60,9 +60,21 @@ func TestCSVRead(t *testing.T) {
 		t.Fatalf("見出しの番号と同じ見出し: %+v", clash)
 	}
 
-	bad := run(t, `{"steps": [{"id": "rows", "op": "csv.read", "args": {"path": "b.csv"}}]}`, map[string]string{"b.csv": "sku,qty\nA-1\n"})
-	if bad.Status != engine.Failed || !strings.Contains(bad.Error, "列の数") {
+	// 同じ見出しの列と、引用符で囲んでいない値の中の " も読める。
+	dup := run(t, `{"steps": [{"id": "rows", "op": "csv.read", "args": {"path": "d.csv"}, "as": "rows"}], "output": "$rows[0]"}`,
+		map[string]string{"d.csv": "sku,備考,備考_,備考\nA-1,5\" ねじ,x,y\n"})
+	if dup.Status != engine.Succeeded || !reflect.DeepEqual(dup.Output, map[string]any{"sku": "A-1", "備考": "5\" ねじ", "備考_": "x", "備考__": "y"}) {
+		t.Fatalf("同じ見出し: %+v", dup)
+	}
+
+	// 列の数が違う行は、ファイルの行の番号を示して失敗する(前の値の中の改行も数える)。
+	bad := run(t, `{"steps": [{"id": "rows", "op": "csv.read", "args": {"path": "b.csv"}}]}`, map[string]string{"b.csv": "sku,qty\nA-1,\"1\n2\"\nB-2\n"})
+	if bad.Status != engine.Failed || !strings.Contains(bad.Error, "4 行目の列の数") {
 		t.Fatalf("列の数が違う行で失敗しません: %+v", bad)
+	}
+	sjis := run(t, `{"steps": [{"id": "rows", "op": "csv.read", "args": {"path": "j.csv"}}]}`, map[string]string{"j.csv": "\x95\x69\x94\xd4\n"})
+	if sjis.Status != engine.Failed || !strings.Contains(sjis.Error, "UTF-8 ではありません") {
+		t.Fatalf("UTF-8 でない CSV: %+v", sjis)
 	}
 
 	// header の有無で型が変わる。
