@@ -33,6 +33,7 @@ type Options struct {
 
 // App は開いているデータフォルダ。
 type App struct {
+	dir  string // データフォルダ
 	db   *store.DB
 	keys secret.Store
 	bus  *Bus
@@ -78,7 +79,7 @@ func Open(opts Options) (*App, error) {
 		lg = slog.Default()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &App{db: db, keys: keys, bus: &Bus{}, ops: Catalog(), log: lg,
+	a := &App{dir: opts.DataDir, db: db, keys: keys, bus: &Bus{}, ops: Catalog(), log: lg,
 		ctx: ctx, cancel: cancel, active: map[string]*activeRun{}, deleting: map[string]int{}}
 	a.coord = newCoordinator(a)
 	if unreadable != nil {
@@ -344,11 +345,15 @@ func (a *App) cleanupLoop(ctx context.Context) {
 	}
 }
 
-// Cleanup は前のバージョンのアーティファクトを今の置き方へ移し、保存期間を過ぎた実行の記録とアーティファクトを消す。
+// Cleanup は前のバージョンのアーティファクトを今の置き方へ移し、保存期間を過ぎた実行の記録とアーティファクト、
+// 終わった実行の作業フォルダを消す。
 func (a *App) Cleanup() error {
 	var moveErr error
 	if err := a.db.MoveOldArtifacts(); err != nil {
 		moveErr = fmt.Errorf("前のバージョンのアーティファクトを移せません: %w", err)
+	}
+	if err := a.removeWorkDirs(); err != nil {
+		moveErr = errors.Join(moveErr, fmt.Errorf("終わった実行の作業フォルダを消せません: %w", err))
 	}
 	s, err := a.Settings()
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -94,8 +95,9 @@ func (a *App) startRun(run *store.Run, trigger RunTrigger, file string) (*store.
 	if a.ctx.Err() != nil && (run.TaskID == "" || file != "") { // 下で断るものは、ファイルを写す前に断る
 		return nil, errClosing
 	}
-	work, err := os.MkdirTemp("", "andy-run-")
-	if err != nil {
+	id := store.NewID("r")
+	work := a.workDir(id)
+	if err := os.MkdirAll(work, 0o700); err != nil {
 		return nil, err
 	}
 	if file != "" {
@@ -105,7 +107,7 @@ func (a *App) startRun(run *store.Run, trigger RunTrigger, file string) (*store.
 		}
 		trigger.File, trigger.Name = "trigger/"+name, name
 	}
-	run.ID, run.Trigger, run.Status, run.WorkDir = store.NewID("r"), mustJSON(trigger), store.RunRunning, work
+	run.ID, run.Trigger, run.Status, run.WorkDir = id, mustJSON(trigger), store.RunRunning, work
 	vars, err := triggerVars(run.Trigger)
 	if err != nil {
 		return nil, errors.Join(err, os.RemoveAll(work))
@@ -324,6 +326,52 @@ func (a *App) release(runID string, done bool) {
 	if err := errors.Join(errs...); err != nil {
 		a.Alert(fmt.Sprintf("実行 %s の後片付けができません(一時ファイルが残っている可能性があります)", runID), err)
 	}
+}
+
+// workDir は実行の作業フォルダ。
+func (a *App) workDir(runID string) string {
+	return filepath.Join(a.dir, "runs", runID)
+}
+
+// orphanAge を過ぎた作業フォルダは、記録がなければ消す(記録する前の、始めている途中の実行のものは消さない)。
+const orphanAge = time.Hour
+
+// removeWorkDirs は、終わったのに残っている作業フォルダと、記録の消えた実行の作業フォルダを消す。
+// ふだんは実行が終わるときに消すので、消しそこねたものや、実行の途中でタスクごと消したものを片付ける。
+func (a *App) removeWorkDirs() error {
+	root := filepath.Join(a.dir, "runs")
+	entries, err := os.ReadDir(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range entries {
+		id := e.Name()
+		if a.activeFor(id, false) != nil {
+			continue
+		}
+		r, err := a.db.Run(id)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			info, err := e.Info()
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if time.Since(info.ModTime()) < orphanAge {
+				continue
+			}
+		case err != nil:
+			errs = append(errs, err)
+			continue
+		case r.EndedAt == nil:
+			continue
+		}
+		errs = append(errs, os.RemoveAll(filepath.Join(root, id)))
+	}
+	return errors.Join(errs...)
 }
 
 // wakeAt は待機している実行を、時刻になったら再開する。

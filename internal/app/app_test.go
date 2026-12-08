@@ -171,7 +171,7 @@ func TestApprovalOfAIChanges(t *testing.T) {
 }
 
 func TestRunTaskAndCleanup(t *testing.T) {
-	a, _ := openApp(t)
+	a, e := openApp(t)
 	res, err := a.SaveTask(AuthorHuman, "", spec(artifactSteps))
 	if err != nil {
 		t.Fatal(err)
@@ -181,6 +181,9 @@ func TestRunTaskAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := waitRun(t, a, run.ID, store.RunSucceeded)
+	if r.WorkDir != filepath.Join(e.dir, "runs", run.ID) {
+		t.Fatal("作業フォルダがデータフォルダにない", r.WorkDir)
+	}
 	if _, err := os.Stat(r.WorkDir); !os.IsNotExist(err) {
 		t.Fatal("作業フォルダが残っている")
 	}
@@ -190,6 +193,32 @@ func TestRunTaskAndCleanup(t *testing.T) {
 	v, _ := a.TaskView(res.Task.ID)
 	if v.LastRun == nil || v.LastRun.Status != store.RunSucceeded {
 		t.Fatal(v.LastRun)
+	}
+
+	// 片付けは、消しそこねた終わった実行と、記録のない古い作業フォルダを消し、待っている実行と始めている途中のものは残す。
+	wait, err := a.SaveTask(AuthorHuman, "", spec(`[{"id": "w", "op": "time.sleep", "args": {"seconds": 3600}}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting, _ := a.StartTask(wait.Task.ID, RunTrigger{Type: TriggerManual}, "")
+	waitRun(t, a, waiting.ID, store.RunWaiting)
+	oldOrphan, newOrphan := filepath.Join(e.dir, "runs", "r-old"), filepath.Join(e.dir, "runs", "r-new")
+	for _, d := range []string{r.WorkDir, oldOrphan, newOrphan} {
+		if err := os.MkdirAll(filepath.Join(d, "sub"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-2 * orphanAge)
+	if err := os.Chtimes(oldOrphan, past, past); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Cleanup(); err != nil {
+		t.Fatal(err)
+	}
+	for d, want := range map[string]bool{r.WorkDir: false, oldOrphan: false, newOrphan: true, a.workDir(waiting.ID): true} {
+		if _, err := os.Stat(d); (err == nil) != want {
+			t.Errorf("%s: 残っているか %v、残すべきか %v", d, err == nil, want)
+		}
 	}
 }
 
@@ -468,11 +497,19 @@ func TestFolderTrigger(t *testing.T) {
 	b := filepath.Join(folder, "b.txt")
 	os.WriteFile(b, []byte("second"), 0o600)
 	os.Chtimes(b, old, old)
-	setTempDir(t, filepath.Join(folder, "missing")) // 作業フォルダを作れない
+	runsDir := filepath.Join(a.dir, "runs")
+	if err := os.RemoveAll(runsDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(runsDir, nil, 0o600); err != nil { // 作業フォルダを作れない
+		t.Fatal(err)
+	}
 	scan()
 	scan()
 	scan()
-	setTempDir(t, t.TempDir())
+	if err := os.Remove(runsDir); err != nil {
+		t.Fatal(err)
+	}
 	if !chatContains(t, a, "b.txt で起動できませんでした") {
 		t.Fatal("起動できなかったことを知らせない")
 	}
@@ -934,13 +971,6 @@ func TestWaitingRunThatCannotContinueFails(t *testing.T) {
 	waitFor(t, "失敗カードが出ない", func() bool { ok, _ := a.db.HasCard(store.CardFailure, run.ID, time.Time{}); return ok })
 	if r, _ := a.db.Run(run.ID); r.Status != store.RunFailed || r.Error != "待機していた実行を再開できません: x" {
 		t.Fatalf("実行: %s %s", r.Status, r.Error)
-	}
-}
-
-// setTempDir は os.TempDir が返すフォルダを変える(Windows は TMP、ほかは TMPDIR を読む)。
-func setTempDir(t *testing.T, dir string) {
-	for _, k := range []string{"TMPDIR", "TMP", "TEMP"} {
-		t.Setenv(k, dir)
 	}
 }
 
