@@ -8,7 +8,7 @@ import (
 // OS の通知を使えないときは、ウィンドウを前に出して画面の知らせを見せる。アプリが起動する前の知らせは、起動したときに出す。
 func TestAlerterWithoutOSNotifications(t *testing.T) {
 	shown := 0
-	n := &alerter{show: func() bool { shown++; return true }, lg: slog.New(slog.DiscardHandler)}
+	n := &alerter{show: func() { shown++ }, lg: slog.New(slog.DiscardHandler)}
 	n.alert("起動する前の知らせ")
 	if shown != 0 {
 		t.Fatal("アプリが起動する前にウィンドウを出そうとした")
@@ -32,37 +32,17 @@ func TestAlerterWithoutOSNotifications(t *testing.T) {
 	}
 }
 
-// アプリを終えたあとの知らせは、出さずに次の起動で知らせるよう残す。
+// アプリを終えたあとの知らせは出さない(データフォルダを閉じるときに、次の起動で知らせるよう残す)。
 func TestAlerterAfterShutdown(t *testing.T) {
 	shown := 0
-	var recorded []string
-	n := &alerter{show: func() bool { shown++; return true }, record: func(err error) error { recorded = append(recorded, err.Error()); return nil },
-		lg: slog.New(slog.DiscardHandler)}
+	n := &alerter{show: func() { shown++ }, lg: slog.New(slog.DiscardHandler)}
 	n.ready(func() []string { return nil })
 	if err := n.ServiceShutdown(); err != nil {
 		t.Fatal(err)
 	}
 	n.alert("閉じている間の知らせ")
-	if shown != 0 || len(recorded) != 1 || recorded[0] != "閉じている間の知らせ" {
-		t.Fatalf("shown=%d recorded=%v", shown, recorded)
-	}
-}
-
-// データフォルダを閉じ始めたあと(ウィンドウを出さなくなったあと)の知らせも、出さずに残す。
-func TestAlerterWhileClosing(t *testing.T) {
-	shown, ending := 0, false
-	var recorded []string
-	n := &alerter{show: func() bool { shown++; return true }, record: func(err error) error { recorded = append(recorded, err.Error()); return nil },
-		ending: func() bool { return ending }, lg: slog.New(slog.DiscardHandler)}
-	n.ready(func() []string { return nil })
-	notify, _ := n.mark("閉じ始める前に受け取った知らせ")
-	ending = true
-	n.published("閉じ始めたあとの知らせ")
-	if notify {
-		n.send("閉じ始める前に受け取った知らせ")
-	}
-	n.sending.Wait()
-	if shown != 0 || len(recorded) != 2 {
-		t.Fatalf("shown=%d recorded=%v", shown, recorded)
+	n.published("閉じている間の知らせ 2")
+	if shown != 0 {
+		t.Fatalf("shown=%d", shown)
 	}
 }

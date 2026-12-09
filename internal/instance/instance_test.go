@@ -101,8 +101,9 @@ func TestExitErrorsShownAgainUntilDismissed(t *testing.T) {
 		t.Fatal(err)
 	}
 	inst.AlertExitErrors()
+	inst.App.Alert("監視フォルダを読めません", errors.New("permission denied")) // 閉じないまま終わる知らせも、次の起動で知らせる
 	closed = true
-	if err := errors.Join(inst.App.Close(), inst.RecordExitError(errors.New("二つめ")), inst.Unlock()); err != nil {
+	if err := errors.Join(inst.CloseApp(), inst.RecordExitError(errors.New("二つめ")), inst.Unlock()); err != nil {
 		t.Fatal(err)
 	}
 	next, err := Open(dir, slog.New(slog.DiscardHandler))
@@ -112,7 +113,8 @@ func TestExitErrorsShownAgainUntilDismissed(t *testing.T) {
 	t.Cleanup(func() { next.Close() })
 	inst = next
 	inst.AlertExitErrors()
-	if got := inst.App.Alerts(); len(got) != 1 || !strings.Contains(got[0], "一つめ") || !strings.Contains(got[0], "二つめ") {
+	if got := inst.App.Alerts(); len(got) != 1 || strings.Count(got[0], "一つめ") != 1 || !strings.Contains(got[0], "二つめ") ||
+		!strings.Contains(got[0], "監視フォルダを読めません: permission denied") {
 		t.Fatalf("%q", got)
 	}
 }

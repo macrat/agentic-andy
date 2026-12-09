@@ -256,7 +256,7 @@ type elemAt int
 
 const (
 	atHead   elemAt = iota // 先頭(.[0]、first)。範囲外でも null で埋まらない
-	atTail                 // 末尾から数えた位置(負の添字、last)。null と空の配列では、消すほかはエラー
+	atTail                 // 末尾から数えた位置(負の添字、last)。null と空の配列では、消すなら変わらず、ほかはエラー
 	anywhere               // 1 以上か、わからない添字(nth など)。範囲外なら null で埋まる
 )
 
@@ -265,11 +265,10 @@ func setElem(t *Type, fn func(*Type) *Type, at elemAt) *Type {
 	var r *Type
 	switch {
 	case t.Kinds&KArray == 0:
-	case at == atTail: // 空の配列では、消すほかはエラー
+	case at == atTail: // 空の配列では、消すなら変わらず、ほかはエラー
+		r = narrow(t, KArray)
 		if t.Elem != nil {
 			r = arrayOf(Union(t.Elem, fn(t.Elem)))
-		} else if isNever(fn(TNull)) {
-			r = narrow(t, KArray)
 		}
 	default: // 範囲外なら null を置き換える
 		old := TNull
@@ -283,9 +282,8 @@ func setElem(t *Type, fn func(*Type) *Type, at elemAt) *Type {
 	}
 	if t.Kinds&KNull != 0 {
 		switch v := fn(TNull); {
-		case isNever(v): // 消すなら null のまま
+		case isNever(v), at == atTail: // 消すなら null のまま(末尾からの位置に置くのはエラー)
 			r = Union(r, TNull)
-		case at == atTail:
 		case at == anywhere:
 			r = Union(r, TArray(Union(v, TNull)))
 		default:

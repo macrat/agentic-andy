@@ -277,10 +277,16 @@ func literalKey(i *gojq.Index) (any, bool) {
 
 // literal は式が文字列か数の定数ならその値を返す。
 func literal(q *gojq.Query) (any, bool) {
-	if q == nil || q.Term == nil || len(q.FuncDefs) > 0 || len(q.Term.SuffixList) > 0 {
+	if q == nil || q.Term == nil || len(q.FuncDefs) > 0 {
 		return nil, false
 	}
-	t := q.Term
+	return literalTerm(q.Term)
+}
+
+func literalTerm(t *gojq.Term) (any, bool) {
+	if len(t.SuffixList) > 0 {
+		return nil, false
+	}
 	switch t.Type {
 	case gojq.TermTypeString:
 		if t.Str != nil && len(t.Str.Queries) == 0 {
@@ -289,6 +295,15 @@ func literal(q *gojq.Query) (any, bool) {
 	case gojq.TermTypeNumber:
 		if f, err := strconv.ParseFloat(t.Number, 64); err == nil {
 			return f, true
+		}
+	case gojq.TermTypeUnary: // -1 は 1 に単項の - を付けたもの
+		if f, ok := literalTerm(t.Unary.Term); ok {
+			if n, ok := f.(float64); ok {
+				if t.Unary.Op == gojq.OpSub {
+					n = -n
+				}
+				return n, true
+			}
 		}
 	case gojq.TermTypeQuery:
 		return literal(t.Query)
