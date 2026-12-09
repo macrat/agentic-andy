@@ -295,8 +295,5 @@ func appendLine(path string, err error) error {
 		return ferr
 	}
 	_, werr := fmt.Fprintf(f, "%s %s\n", time.Now().Format(time.DateTime), err)
-	if werr == nil {
-		werr = f.Sync() // 終えた直後に電源が落ちても失わない
-	}
 	return errors.Join(werr, f.Close())
 }
