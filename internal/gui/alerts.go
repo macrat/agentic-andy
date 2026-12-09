@@ -15,8 +15,9 @@ import (
 // 通知を使えない(macOS で .app に入っていない、Linux で通知のデーモンがないなど)か、出せなかったときは、
 // ウィンドウを前に出して、画面の上端の知らせを見せる。
 type alerter struct {
-	ns       *notifications.NotificationService
-	show     func()
+	ns *notifications.NotificationService
+	// show はウィンドウを前に出す。アプリを終え始めて出せなければ false。
+	show     func() bool
 	relaunch []string // OS の通知を押してアプリを起動し直すときに付ける引数
 	// record は、アプリを終えたあとの知らせ(データフォルダを閉じている間のものなど)を、次の起動で知らせるよう残す。
 	record func(error) error
@@ -127,8 +128,8 @@ func (n *alerter) keep(text string) {
 func (n *alerter) send(text string) {
 	done := n.deliver(text)
 	n.sending.Done() // ウィンドウを出すのは待たせない(終える途中のメインスレッドを待ち合わせないため)
-	if !done {
-		n.show()
+	if !done && !n.show() {
+		n.keep(text) // 出そうとする間に終え始めた
 	}
 }
 

@@ -67,13 +67,14 @@ func Run(a *app.App, relaunch []string, exit Exit, lg *slog.Logger) (closed, clo
 		BackgroundColour:   application.NewRGB(0x1f, 0x1f, 0x1f),
 		UseApplicationMenu: true,
 	})
-	show := func() {
+	show := func() bool {
 		if quitting.Load() {
-			return
+			return false
 		}
 		win.Show()
 		win.UnMinimise()
 		win.Focus()
+		return true
 	}
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		e.Cancel()
@@ -162,7 +163,7 @@ func Run(a *app.App, relaunch []string, exit Exit, lg *slog.Logger) (closed, clo
 	}
 	st.SetTooltip("Agentic Andy")
 	st.SetMenu(trayMenu)
-	st.OnClick(show)
+	st.OnClick(func() { show() })
 
 	showPaused = func(p bool) {
 		trayPause.SetChecked(p)

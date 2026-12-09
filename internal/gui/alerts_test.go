@@ -8,7 +8,7 @@ import (
 // OS の通知を使えないときは、ウィンドウを前に出して画面の知らせを見せる。アプリが起動する前の知らせは、起動したときに出す。
 func TestAlerterWithoutOSNotifications(t *testing.T) {
 	shown := 0
-	n := &alerter{show: func() { shown++ }, lg: slog.New(slog.DiscardHandler)}
+	n := &alerter{show: func() bool { shown++; return true }, lg: slog.New(slog.DiscardHandler)}
 	n.alert("起動する前の知らせ")
 	if shown != 0 {
 		t.Fatal("アプリが起動する前にウィンドウを出そうとした")
@@ -36,7 +36,7 @@ func TestAlerterWithoutOSNotifications(t *testing.T) {
 func TestAlerterAfterShutdown(t *testing.T) {
 	shown := 0
 	var recorded []string
-	n := &alerter{show: func() { shown++ }, record: func(err error) error { recorded = append(recorded, err.Error()); return nil },
+	n := &alerter{show: func() bool { shown++; return true }, record: func(err error) error { recorded = append(recorded, err.Error()); return nil },
 		lg: slog.New(slog.DiscardHandler)}
 	n.ready(func() []string { return nil })
 	if err := n.ServiceShutdown(); err != nil {
@@ -52,7 +52,7 @@ func TestAlerterAfterShutdown(t *testing.T) {
 func TestAlerterWhileClosing(t *testing.T) {
 	shown, ending := 0, false
 	var recorded []string
-	n := &alerter{show: func() { shown++ }, record: func(err error) error { recorded = append(recorded, err.Error()); return nil },
+	n := &alerter{show: func() bool { shown++; return true }, record: func(err error) error { recorded = append(recorded, err.Error()); return nil },
 		ending: func() bool { return ending }, lg: slog.New(slog.DiscardHandler)}
 	n.ready(func() []string { return nil })
 	notify, _ := n.mark("閉じ始める前に受け取った知らせ")

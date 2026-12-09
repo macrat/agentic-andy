@@ -1,5 +1,5 @@
 // 画面の骨組み。左端のアクティビティバー(チャット・タスク・設定)、サイドバー、本体、右側に開けるチャット、下端のステータスバー。
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { api, errorText, useAction, useLive } from "./api";
 import { Chat } from "./Chat";
 import { RunDetail } from "./Run";
@@ -17,22 +17,22 @@ export function App() {
   const route = useRoute();
   const [sideChat, setSideChat] = useState(false);
   // seen は見たチャットの最後の発言。データフォルダに残すので、アプリを開き直しても見た発言を新しいものとしない。
-  const [stored, storedError] = useLive(() => api.chatSeen(), []);
-  const [seenNow, setSeenNow] = useState<number>();
+  const [seen, setSeen] = useState<number>();
   const [seenError, setSeenError] = useState<string>();
-  const seen = seenNow ?? stored ?? (storedError ? 0 : undefined);
+  const saving = useRef(Promise.resolve()); // 残すのは順に(古い発言を後から残さない)
+  useEffect(() => {
+    api.chatSeen().then(setSeen, (e) => { setSeen(0); setSeenError(errorText(e)); });
+  }, []);
   // セットアップは、保存のあとの接続の確かめが終わるまで出したままにする(つながらなければ、そのエラーを見せる)。
   const [inSetup, setInSetup] = useState(false);
   const area = route[0];
   const chatVisible = area === "chat" || sideChat;
   useEffect(() => {
-    if (!chats || seen === undefined) return;
-    const id = chats.length ? chats[chats.length - 1].id : 0;
-    // 覚えた発言が最後の発言より新しければ、作り直した andy.db のものなので、今ある発言を見たものとする。
-    if ((chatVisible || seen > id) && seen !== id) {
-      setSeenNow(id);
-      api.setChatSeen(id).then(() => setSeenError(undefined), (e) => setSeenError(errorText(e)));
-    }
+    if (!chatVisible || !chats?.length || seen === undefined) return;
+    const id = chats[chats.length - 1].id;
+    if (id === seen) return;
+    setSeen(id);
+    saving.current = saving.current.then(() => api.setChatSeen(id)).then(() => setSeenError(undefined), (e) => setSeenError(errorText(e)));
   }, [chatVisible, chats, seen]);
   useEffect(() => { if (state?.setupNeeded) setInSetup(true); }, [state?.setupNeeded]);
   // チャットに出せなかった知らせ。上端に、ページを押し下げて出す。状態を読めないページでは、エラーと読み直すボタンを隠さないよう中身の前に置く。
@@ -104,7 +104,7 @@ export function App() {
           </button>
         )}
         {actError && <span title={actError}><i class="codicon codicon-error" />{actError}</span>}
-        {(seenError ?? storedError) && <span title={seenError ?? storedError}><i class="codicon codicon-error" />見たチャットを覚えられません: {seenError ?? storedError}</span>}
+        {seenError && <span title={seenError}><i class="codicon codicon-error" />見たチャットを覚えられません: {seenError}</span>}
         {stateError && <span title={stateError}><i class="codicon codicon-error" />状態を読み直せません: {stateError}</span>}
         <span class="spacer" />
         {area !== "chat" && (

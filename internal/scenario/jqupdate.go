@@ -140,12 +140,15 @@ func (in *inferer) updateFunc(f *gojq.Func, t *Type, fn func(*Type) *Type) *Type
 		}
 	case "first", "last":
 		if n == 0 {
-			return setElem(t, fn, false)
+			if f.Name == "first" {
+				return setElem(t, fn, atHead)
+			}
+			return setElem(t, fn, atTail)
 		}
 		return in.update(f.Args[0], t, fn)
 	case "nth":
 		if n == 1 {
-			return setElem(t, fn, true)
+			return setElem(t, fn, anywhere)
 		}
 		return in.update(f.Args[1], t, fn)
 	case "limit", "skip":
@@ -180,7 +183,13 @@ func setKey(t *Type, k key, fn func(*Type) *Type) *Type {
 	case string:
 		return setField(t, l, fn)
 	case float64:
-		return setElem(t, fn, l >= 1) // 0 と負の添字は、範囲外でも null で埋まらない
+		switch {
+		case l >= 1:
+			return setElem(t, fn, anywhere)
+		case l < 0:
+			return setElem(t, fn, atTail)
+		}
+		return setElem(t, fn, atHead)
 	}
 	if k.typ.Unknown {
 		return TUnknown
@@ -190,7 +199,7 @@ func setKey(t *Type, k key, fn func(*Type) *Type) *Type {
 		r = Union(r, setAnyField(t, fn))
 	}
 	if k.typ.Has(KNumber) {
-		r = Union(r, setElem(t, fn, true))
+		r = Union(r, setElem(t, fn, anywhere))
 	}
 	if k.typ.Has(KObject) {
 		r = Union(r, setSlice(t, fn))
@@ -242,8 +251,17 @@ func setField(t *Type, key string, fn func(*Type) *Type) *Type {
 	return r
 }
 
-// setElem は配列の要素 1 つを置き換えた型。pad は、範囲外の添字で null で埋まりうるか(長さはわからない)。
-func setElem(t *Type, fn func(*Type) *Type, pad bool) *Type {
+// elemAt は、setElem で置き換える要素の位置。
+type elemAt int
+
+const (
+	atHead   elemAt = iota // 先頭(.[0]、first)。範囲外でも null で埋まらない
+	atTail                 // 末尾から数えた位置(負の添字、last)。null や空の配列ではエラー
+	anywhere               // 1 以上か、わからない添字(nth など)。範囲外なら null で埋まる
+)
+
+// setElem は配列の要素 1 つを置き換えた型。
+func setElem(t *Type, fn func(*Type) *Type, at elemAt) *Type {
 	var r *Type
 	if t.Kinds&KArray != 0 {
 		old := TNull
@@ -251,16 +269,17 @@ func setElem(t *Type, fn func(*Type) *Type, pad bool) *Type {
 			old = Union(t.Elem, TNull)
 		}
 		r = arrayOf(Union(t.Elem, fn(old)))
-		if pad {
+		if at == anywhere {
 			r = arrayOf(Union(r.Elem, TNull))
 		}
 	}
-	if t.Kinds&KNull != 0 {
-		if v := fn(TNull); isNever(v) {
+	if t.Kinds&KNull != 0 && at != atTail {
+		switch v := fn(TNull); {
+		case isNever(v):
 			r = Union(r, TNull)
-		} else if pad {
+		case at == anywhere:
 			r = Union(r, TArray(Union(v, TNull)))
-		} else {
+		default:
 			r = Union(r, TArray(v))
 		}
 	}
