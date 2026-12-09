@@ -4,6 +4,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -43,6 +44,8 @@ type Request struct {
 	System   string
 	Messages []Message
 	Tools    []Tool
+	// NoToolCalls なら、Tools は会話の中のツールの呼び出しを読ませるためだけに渡し、新しく呼ばせない。
+	NoToolCalls bool
 	// JSONSchema があるときは、この形の JSON で答えさせる。答えの JSON は Response.Text に入る。
 	JSONSchema map[string]any
 	// MaxTokens は答えの長さの上限。0 ならプロバイダーの既定値 (Anthropic は必須なので 8192)。
@@ -56,29 +59,90 @@ type Response struct {
 
 type Client interface {
 	Chat(ctx context.Context, req Request) (*Response, error)
+	// Models は、接続先で使えるモデルの名前(Request.Model に渡すもの)を返す。
+	// 接続先がモデルの一覧を返さない(一覧の API がない)ときは ErrNoModelList。
+	Models(ctx context.Context) ([]string, error)
 }
 
-// Providers は New に渡せるプロバイダーの名前。
-var Providers = []string{"openai", "anthropic", "google", "openai-compatible"}
+// ErrNoModelList は、接続先にモデルの一覧の API がないこと。つながってはいる。
+var ErrNoModelList = errors.New("接続先はモデルの一覧を返しません")
 
-// maxRetries は、混んでいる(429)ときやサーバーの誤り(5xx)のときにやり直す回数。
+// New に渡せるプロバイダーの名前。
+const (
+	ProviderOpenAI           = "openai"
+	ProviderAnthropic        = "anthropic"
+	ProviderGoogle           = "google"
+	ProviderOpenAICompatible = "openai-compatible"
+)
+
+// Providers は New に渡せるプロバイダーの名前の一覧。
+var Providers = []string{ProviderOpenAI, ProviderAnthropic, ProviderGoogle, ProviderOpenAICompatible}
+
+// maxRetries は、混んでいる(429)ときやサーバーのエラー(5xx)のときにやり直す回数。
 const maxRetries = 2
 
 // New はプロバイダーのクライアントを作る。
 // baseURL は openai-compatible では必須、ほかは空なら公式の URL を使う。httpClient が nil なら既定のものを使う。
 func New(provider, baseURL, apiKey string, httpClient *http.Client) (Client, error) {
+	c, err := newClient(provider, baseURL, apiKey, httpClient)
+	if err != nil || apiKey == "" {
+		return c, err
+	}
+	return hideKey{c, apiKey}, nil
+}
+
+// hideKey は、接続先がエラーの文に API キーを入れて返しても、キーを伏せる(エラーは実行の記録や画面に出るため)。
+type hideKey struct {
+	Client
+	key string
+}
+
+func (h hideKey) Chat(ctx context.Context, req Request) (*Response, error) {
+	res, err := h.Client.Chat(ctx, req)
+	return res, h.hide(err)
+}
+
+func (h hideKey) Models(ctx context.Context) ([]string, error) {
+	names, err := h.Client.Models(ctx)
+	return names, h.hide(err)
+}
+
+// minHiddenKey は、エラーの中で隠す API キーの短さの下限。ローカルの LLM に入れる "ollama" や "x" のような
+// ダミーのキーは、ふつうの言葉と同じなので隠さない(隠すと、エラーの文が読めなくなる)。
+const minHiddenKey = 8
+
+func (h hideKey) hide(err error) error {
+	if err == nil || len(h.key) < minHiddenKey || !strings.Contains(err.Error(), h.key) {
+		return err
+	}
+	return keyHidden{err, strings.ReplaceAll(err.Error(), h.key, "(API キー)")}
+}
+
+type keyHidden struct {
+	err error
+	msg string
+}
+
+func (e keyHidden) Error() string { return e.msg }
+func (e keyHidden) Unwrap() error { return e.err }
+
+func newClient(provider, baseURL, apiKey string, httpClient *http.Client) (Client, error) {
 	switch provider {
-	case "openai":
+	case ProviderOpenAI:
 		return newOpenAI(baseURL, apiKey, httpClient, false), nil
-	case "openai-compatible":
+	case ProviderOpenAICompatible:
 		if baseURL == "" {
 			return nil, fmt.Errorf("openai-compatible にはベース URL が必要です")
 		}
 		return newOpenAI(baseURL, apiKey, httpClient, true), nil
-	case "anthropic":
+	case ProviderAnthropic:
 		return newAnthropic(baseURL, apiKey, httpClient), nil
-	case "google":
-		return newGoogle(baseURL, apiKey, httpClient)
+	case ProviderGoogle:
+		c, err := newGoogle(baseURL, apiKey, httpClient)
+		if err != nil {
+			return nil, err // 型付きの nil を Client にしない
+		}
+		return c, nil
 	default:
 		return nil, fmt.Errorf("知らないプロバイダーです: %q (使えるもの: %s)", provider, strings.Join(Providers, ", "))
 	}
@@ -117,7 +181,7 @@ func argsJSON(args json.RawMessage) json.RawMessage {
 
 // parseArgs はモデルが返した引数の文字列を JSON にする。
 // JSON として読めないときは、その文字列を JSON の文字列にして返す。
-// こうすると呼ぶ側の引数の検査で誤りになり、モデルに直させられる。
+// こうすると呼ぶ側の引数の検査でエラーになり、モデルに直させられる。
 func parseArgs(s string) json.RawMessage {
 	if strings.TrimSpace(s) == "" {
 		return json.RawMessage("{}")

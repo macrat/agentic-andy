@@ -56,12 +56,7 @@ func open(ctx context.Context, c *engine.Call, args map[string]any, fn func(p pd
 	if p, err = core.CleanPath(p); err != nil {
 		return err
 	}
-	root, err := core.OpenWork(c)
-	if err != nil {
-		return err
-	}
-	data, err := root.ReadFile(p)
-	root.Close()
+	data, err := core.ReadWork(c, p)
 	if err != nil {
 		return err
 	}
@@ -124,7 +119,9 @@ var images = &engine.Op{
 		Args:    []ArgSpec{pathArg, {Name: "dpi", Type: TNumber}, {Name: "dir", Type: TString}},
 		Output:  TArray(TString),
 		Analyze: func(c *OpCheck) *Type {
-			c.AddPool(PoolFile, c.Pool(PoolFile))
+			c.AddPool(PoolFile, c.Args("path", "dpi", "dir").Sources)
+			c.From(c.Pool(PoolFile)...) // パスの数は PDF のページの数
+			c.From(c.Args("path", "dir").Sources...)
 			return nil
 		},
 	},
@@ -137,6 +134,9 @@ var images = &engine.Op{
 			return nil, fmt.Errorf("dpi は 10 から 600 の間にしてください")
 		}
 		src, _ := engine.ArgString(args, "path")
+		if src, err = core.CleanPath(src); err != nil {
+			return nil, err
+		}
 		dir, _ := engine.ArgString(args, "dir")
 		if dir == "" {
 			dir = "pdf-images/" + strings.TrimSuffix(path.Base(src), path.Ext(src))
@@ -144,6 +144,7 @@ var images = &engine.Op{
 		if dir, err = core.CleanPath(dir); err != nil {
 			return nil, err
 		}
+		// 保存先を作れないなら、描く前に断る。
 		root, err := core.OpenWork(c)
 		if err != nil {
 			return nil, err

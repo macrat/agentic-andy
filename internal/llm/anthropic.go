@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -59,6 +60,10 @@ func (c *anthropicClient) Chat(ctx context.Context, req Request) (*Response, err
 			tool.Description = anthropic.String(t.Description)
 		}
 		params.Tools = append(params.Tools, anthropic.ToolUnionParam{OfTool: &tool})
+	}
+	// 会話にツールの呼び出しがあれば、ツールの定義が要る。呼ばせないときは tool_choice で止める。
+	if req.NoToolCalls && len(params.Tools) > 0 {
+		params.ToolChoice = anthropic.ToolChoiceUnionParam{OfNone: &anthropic.ToolChoiceNoneParam{}}
 	}
 	if req.JSONSchema != nil {
 		// Anthropic の JSON 出力は、使えるスキーマの書き方が限られている
@@ -143,4 +148,34 @@ func anthropicMessages(msgs []Message) []anthropic.MessageParam {
 		}
 	}
 	return out
+}
+
+func (c *anthropicClient) Models(ctx context.Context) ([]string, error) {
+	var names []string
+	it := c.client.Models.ListAutoPaging(ctx, anthropic.ModelListParams{})
+	for it.Next() {
+		names = append(names, it.Current().ID)
+	}
+	if err := it.Err(); err != nil {
+		// Anthropic 互換のゲートウェイには、一覧の API がないものがある。
+		return nil, withoutModelList(err, anthropicStatus, func() error {
+			_, err := c.client.Messages.New(ctx, anthropic.MessageNewParams{}, option.WithMaxRetries(0))
+			return err
+		}, func(err error) bool {
+			// モデルがないという 404 を返すゲートウェイもある。それは API があるということ。
+			s := anthropicStatus(err)
+			apierr := (*anthropic.Error)(nil)
+			aboutModel := errors.As(err, &apierr) && modelNotFound([]byte(apierr.RawJSON())) // RawJSON は返事の本文の全体
+			return (s == http.StatusNotFound || s == http.StatusMethodNotAllowed) && !aboutModel
+		})
+	}
+	return names, nil
+}
+
+// anthropicStatus は API のエラーの HTTP のステータス。返事がなければ 0。
+func anthropicStatus(err error) int {
+	if apierr := (*anthropic.Error)(nil); errors.As(err, &apierr) {
+		return apierr.StatusCode
+	}
+	return 0
 }

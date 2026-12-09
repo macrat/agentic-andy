@@ -169,3 +169,80 @@ func TestUploadRejectsSymlinkOutside(t *testing.T) {
 		t.Fatalf("%+v", out)
 	}
 }
+
+// browser.html は、構造を調べるのに要らない script・style・svg の中身とコメントを除いた HTML を返し、長すぎる部分は省いたことを書く。
+func TestHTML(t *testing.T) {
+	needBrowser(t)
+	long := strings.Repeat("あ", 60000)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, `<!doctype html><html><body><ul id="list"><li class="row"><a href="/1">一</a></li><!-- メモ --></ul>`+
+			`<script>var secret = 1;</script><style>.row{}</style><svg><path d="M0"/></svg><p id="long">%s</p></body></html>`, long)
+	}))
+	t.Cleanup(srv.Close)
+	s := testutil.Parse(t, fmt.Sprintf(`{"steps": [
+		{"id": "open", "op": "browser.open", "args": {"url": "%s/"}},
+		{"id": "list", "op": "browser.html", "args": {"selector": "#list"}, "as": "list"},
+		{"id": "body", "op": "browser.html", "args": {"selector": "body"}, "as": "body"}
+	], "output": "{list: $list, body: $body}"}`, srv.URL))
+	out, j := testutil.Run(t, s, catalog(), testutil.NewServices())
+	if out.Status != engine.Succeeded {
+		t.Fatalf("%+v %+v", out, j.Events)
+	}
+	got := out.Output.(map[string]any)
+	if got["list"] != `<ul id="list"><li class="row"><a href="/1">一</a></li></ul>` {
+		t.Errorf("list: %q", got["list"])
+	}
+	body := got["body"].(string)
+	if strings.Contains(body, "secret") || strings.Contains(body, ".row{}") || strings.Contains(body, "M0") {
+		t.Errorf("script・style・svg の中身が残っています: %.300q", body)
+	}
+	if !strings.HasSuffix(body, "文字を省きました)") || len([]rune(body)) > 50100 {
+		t.Errorf("長い HTML を省いていません: 長さ %d、末尾 %q", len([]rune(body)), string([]rune(body)[len([]rune(body))-30:]))
+	}
+}
+
+// browser.items は一覧の 1 件ずつから複数の値をまとめて読む。中に要素がなければ null。fields は静的チェックで型になる。
+func TestItems(t *testing.T) {
+	needBrowser(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, `<!doctype html><html><body><ul>
+			<li class="notice" data-id="n1"><time>2026-12-07</time><a href="/n/1">停電のお知らせ</a></li>
+			<li class="notice" data-id="n2"><a href="/n/2">日付のないお知らせ</a></li>
+		</ul></body></html>`)
+	}))
+	t.Cleanup(srv.Close)
+	s := testutil.Parse(t, fmt.Sprintf(`{"steps": [
+		{"id": "open", "op": "browser.open", "args": {"url": "%s/"}},
+		{"id": "items", "op": "browser.items", "args": {"selector": "li.notice",
+			"fields": {"date": "time", "title": "a", "url": {"selector": "a", "attr": "href"}, "id": {"selector": "", "attr": "data-id"}}}, "as": "xs"}
+	], "output": "[$xs[] | select(.date != null) | .title]"}`, srv.URL))
+	r := scenario.Check(s, catalog(), scenario.CheckOptions{})
+	if !r.OK() || r.Output.String() != "(null | string)[]" {
+		t.Fatalf("型: %v %v", r.Output, r.Err())
+	}
+	m, _ := testutil.Machine(t, s, catalog(), testutil.NewServices())
+	out := m.Run(t.Context())
+	if out.Status != engine.Succeeded || !reflect.DeepEqual(out.Output, []any{"停電のお知らせ"}) {
+		t.Fatalf("%+v", out)
+	}
+	all := testutil.Parse(t, fmt.Sprintf(`{"steps": [
+		{"id": "open", "op": "browser.open", "args": {"url": "%s/"}},
+		{"id": "items", "op": "browser.items", "args": {"selector": "li.notice",
+			"fields": {"date": "time", "url": {"selector": "a", "attr": "href"}, "id": {"selector": "", "attr": "data-id"}}}, "as": "xs"}
+	], "output": "$xs"}`, srv.URL))
+	o2, _ := testutil.Run(t, all, catalog(), testutil.NewServices())
+	want := []any{
+		map[string]any{"date": "2026-12-07", "url": srv.URL + "/n/1", "id": "n1"},
+		map[string]any{"date": nil, "url": srv.URL + "/n/2", "id": "n2"},
+	}
+	if !reflect.DeepEqual(o2.Output, want) {
+		t.Fatalf("got %#v", o2.Output)
+	}
+	bad := testutil.Parse(t, `{"steps": [{"id": "open", "op": "browser.open", "args": {"url": "https://example.com/"}},
+		{"id": "items", "op": "browser.items", "args": {"selector": "li", "fields": {"x": {"selector": "a"}}}}]}`)
+	if r := scenario.Check(bad, catalog(), scenario.CheckOptions{}); r.OK() {
+		t.Fatal("attr のない fields を通します")
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -56,6 +57,10 @@ func testServer() *sdk.Server {
 	sdk.AddTool(s, &sdk.Tool{Name: "echo", Description: "そのまま返す"},
 		func(ctx context.Context, req *sdk.CallToolRequest, in textIn) (*sdk.CallToolResult, any, error) {
 			return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: in.Text}, &sdk.TextContent{Text: "!"}}}, nil, nil
+		})
+	sdk.AddTool(s, &sdk.Tool{Name: "echo_json", Description: "そのまま 1 つの文字として返す"},
+		func(ctx context.Context, req *sdk.CallToolRequest, in textIn) (*sdk.CallToolResult, any, error) {
+			return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: in.Text}}}, nil, nil
 		})
 	sdk.AddTool(s, &sdk.Tool{Name: "fail", Description: "必ず失敗する"},
 		func(ctx context.Context, req *sdk.CallToolRequest, in textIn) (*sdk.CallToolResult, any, error) {
@@ -128,6 +133,42 @@ func TestStdio(t *testing.T) {
 	}
 }
 
+// schema を書くと、結果をその型として静的チェックし、実行では結果が合うかを確かめる。文字列の結果は JSON として読む。
+func TestCallWithSchema(t *testing.T) {
+	const sum = `{"type": "object", "properties": {"sum": {"type": "number"}}, "required": ["sum"]}`
+	s := stdioScenario(t, `"steps": [
+		{"id": "a", "op": "mcp.call", "args": {"server": "local", "tool": "add", "arguments": {"a": 1, "b": 2}, "schema": `+sum+`}, "as": "r"},
+		{"id": "j", "op": "mcp.call", "args": {"server": "local", "tool": "echo_json", "schema": {"type": "object"}}, "as": "j"}
+	], "output": "$r.sum + 1"`)
+	r := scenario.Check(s, catalog(), scenario.CheckOptions{})
+	if !r.OK() || r.Output.String() != "number" {
+		t.Fatalf("結果の型: %q %v", r.Output, r.Err())
+	}
+
+	ok := stdioScenario(t, `"steps": [
+		{"id": "a", "op": "mcp.call", "args": {"server": "local", "tool": "add", "arguments": {"a": 1, "b": 2}, "schema": `+sum+`}, "as": "r"},
+		{"id": "e", "op": "mcp.call", "args": {"server": "local", "tool": "echo", "arguments": {"text": "{\"x\": 1}"},
+			"schema": {"type": "array"}}, "as": "e"}
+	], "output": "$r.sum"`)
+	out, _ := testutil.Run(t, ok, catalog(), testutil.NewServices())
+	if out.Status != engine.Failed || out.Step != "e" || !strings.Contains(out.Error, "ツールの結果が schema に合いません") {
+		t.Fatalf("schema に合わない結果で失敗しません: %+v", out)
+	}
+
+	parsed := stdioScenario(t, `"steps": [
+		{"id": "e", "op": "mcp.call", "args": {"server": "local", "tool": "echo_json", "arguments": {"text": "{\"x\": 1}"},
+			"schema": {"type": "object", "properties": {"x": {"type": "number"}}}}, "as": "e"}
+	], "output": "$e.x"`)
+	if out, _ := testutil.Run(t, parsed, catalog(), testutil.NewServices()); out.Status != engine.Succeeded || out.Output != 1.0 {
+		t.Fatalf("文字列の結果を JSON として読みません: %+v", out)
+	}
+
+	bad := stdioScenario(t, `"steps": [{"id": "a", "op": "mcp.call", "args": {"server": "local", "tool": "add", "schema": {"type": 5}}}]`)
+	if r := scenario.Check(bad, catalog(), scenario.CheckOptions{}); r.OK() || !strings.Contains(r.Err().Error(), "schema を読めません") {
+		t.Fatalf("読めない schema を通します: %v", r.Err())
+	}
+}
+
 func TestToolError(t *testing.T) {
 	s := stdioScenario(t, `"steps": [
 		{"id": "f", "op": "mcp.call", "args": {"server": "local", "tool": "fail", "arguments": {"text": "x"}}}
@@ -138,29 +179,33 @@ func TestToolError(t *testing.T) {
 	}
 }
 
+// mcp.tools はツールの名前・説明・引数と結果の形を返し、一覧を読んだことを送ったものとして記録する。
 func TestListTools(t *testing.T) {
-	s := stdioScenario(t, `"steps": []`)
-	env := &engine.Env{WorkDir: t.TempDir(), Services: testutil.NewServices()}
-	defer env.Close()
-	c := &engine.Call{Env: env, Scenario: s}
-	tools, err := mcp.ListTools(context.Background(), c, "local")
-	if err != nil {
-		t.Fatal(err)
+	s := stdioScenario(t, `"steps": [{"id": "l", "op": "mcp.tools", "args": {"server": "local"}, "as": "list"}], "output": "$list"`)
+	out, j := testutil.Run(t, s, catalog(), testutil.NewServices())
+	if out.Status != engine.Succeeded {
+		t.Fatalf("%+v", out)
 	}
-	byName := map[string]mcp.ToolInfo{}
-	for _, tl := range tools {
-		byName[tl.Name] = tl
+	byName := map[string]map[string]any{}
+	for _, tl := range out.Output.([]any) {
+		m := tl.(map[string]any)
+		byName[m["name"].(string)] = m
 	}
 	add, ok := byName["add"]
-	if !ok || add.Description != "足し算" {
-		t.Fatalf("%#v", tools)
+	if !ok || add["description"] != "足し算" {
+		t.Fatalf("%#v", out.Output)
 	}
-	props, _ := add.InputSchema.(map[string]any)["properties"].(map[string]any)
-	if _, ok := props["a"]; !ok {
-		t.Errorf("入力の形: %#v", add.InputSchema)
+	if props, _ := add["inputSchema"].(map[string]any)["properties"].(map[string]any); props["a"] == nil {
+		t.Errorf("入力の形: %#v", add["inputSchema"])
 	}
-	if _, err := mcp.ListTools(context.Background(), c, "none"); err == nil {
-		t.Error("ないサーバーで失敗しません")
+	if props, _ := add["outputSchema"].(map[string]any)["properties"].(map[string]any); props["sum"] == nil {
+		t.Errorf("結果の形: %#v", add["outputSchema"])
+	}
+	if echo := byName["echo"]; echo["outputSchema"] != nil {
+		t.Errorf("結果の形を持たないツールに outputSchema があります: %#v", echo["outputSchema"])
+	}
+	if !slices.ContainsFunc(j.Events, func(e engine.Event) bool { return e.Kind == engine.EventSent && e.Step == "l" }) {
+		t.Errorf("一覧を読んだことを記録しません: %v", j.Events)
 	}
 }
 

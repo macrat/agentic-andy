@@ -6,6 +6,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/macrat/agentic-andy/internal/engine"
 )
 
 // Run は 1 回の実行。
@@ -29,15 +31,16 @@ type Run struct {
 	EndedAt        *time.Time      `json:"endedAt,omitempty"`
 }
 
+// 実行の状態。実行が返した結果(engine.Status)をそのまま記録する。
 const (
 	RunRunning   = "running"
-	RunWaiting   = "waiting"
-	RunSucceeded = "succeeded"
-	RunFailed    = "failed"
-	RunCanceled  = "canceled"
+	RunWaiting   = string(engine.Waiting)
+	RunSucceeded = string(engine.Succeeded)
+	RunFailed    = string(engine.Failed)
+	RunCanceled  = string(engine.Canceled)
 )
 
-// Event は実行の手順ごとの記録。
+// Event は実行のステップごとの記録。
 type Event struct {
 	Seq     int             `json:"seq"`
 	At      time.Time       `json:"at"`
@@ -165,7 +168,8 @@ func (r *Run) Ended() bool {
 	return r.Status == RunSucceeded || r.Status == RunCanceled || (r.Status == RunFailed && r.TaskID == "")
 }
 
-// UpdateRun は実行の結果と状態を保存する。終わったなら終了時刻も入れる。
+// UpdateRun は実行の結果と状態を保存する(State が空なら状態はそのまま)。終わったなら終了時刻も入れる。
+// 動き始めた実行と、前と違うエラーで失敗した実行は、前の失敗の調べた結果を消す(新しい失敗を調べ直す)。
 func (d *DB) UpdateRun(r *Run) error {
 	var ended, wait any
 	if r.Ended() {
@@ -178,13 +182,41 @@ func (d *DB) UpdateRun(r *Run) error {
 	if r.Output != nil {
 		out = string(r.Output)
 	}
-	_, err := d.db.Exec(`UPDATE runs SET status = ?, output = ?, error_step = ?, error = ?, wait_until = ?, ended_at = ?, version = ?, scenario = ?, decision = ? WHERE id = ?`,
-		r.Status, out, r.ErrorStep, r.Error, wait, ended, r.Version, string(r.Scenario), r.Decision, r.ID)
+	if r.Status == RunRunning {
+		r.Investigation = nil
+	}
+	var state, scen any // 一覧で読んだ実行は状態とシナリオを持たないので、そのときは書き換えない
+	if len(r.State) > 0 {
+		state = string(r.State)
+	}
+	if len(r.Scenario) > 0 {
+		scen = string(r.Scenario)
+	}
+	// SET の右辺の列は、書き換える前の値。シナリオと状態は一緒に書く(直したシナリオと、それに合わせた状態)。
+	_, err := d.db.Exec(`UPDATE runs SET
+		investigation = CASE WHEN ?1 = ?2 OR (?1 = ?3 AND (error_step IS NOT ?4 OR error IS NOT ?5)) THEN NULL ELSE investigation END,
+		status = ?1, output = ?6, error_step = ?4, error = ?5, wait_until = ?7, ended_at = ?8, version = ?9, scenario = COALESCE(?10, scenario), decision = ?11,
+		state = COALESCE(?13, state)
+		WHERE id = ?12`,
+		r.Status, RunRunning, RunFailed, r.ErrorStep, r.Error, out, wait, ended, r.Version, scen, r.Decision, r.ID, state)
 	return err
 }
 
-func (d *DB) SetInvestigation(id string, v any) error {
-	_, err := d.db.Exec(`UPDATE runs SET investigation = ? WHERE id = ?`, toJSON(v), id)
+// SetInvestigation は、失敗した実行 r の調べた結果を残す。調べている間に実行が再開した(またはもう調べた結果がある・
+// 利用者が失敗カードで決めた)なら、残さずに偽を返す(前の失敗の結果で、今の状態を上書きしない)。
+func (d *DB) SetInvestigation(r *Run, v any) (bool, error) {
+	s, err := toJSON(v)
+	if err != nil {
+		return false, err
+	}
+	n, err := affected(d.db.Exec(`UPDATE runs SET investigation = ? WHERE id = ? AND status = ? AND error_step = ? AND error = ? AND investigation IS NULL AND decision = ''`,
+		s, r.ID, RunFailed, r.ErrorStep, r.Error))
+	return n > 0, err
+}
+
+// ClearInvestigation は、実行の調べた結果を消す(読めない結果を調べ直すとき)。
+func (d *DB) ClearInvestigation(id string) error {
+	_, err := d.db.Exec(`UPDATE runs SET investigation = NULL WHERE id = ?`, id)
 	return err
 }
 
@@ -220,22 +252,18 @@ func (d *DB) Events(runID string, after int) ([]Event, error) {
 	return out, rows.Err()
 }
 
-// CountOps は、手順 step の操作を since 以降に実行した回数。taskID があればそのタスクのすべての実行で、なければ runID の実行の中で数える。
+// CountOps は、ステップ step の操作を since 以降に実行した回数。taskID があればそのタスクのすべての実行で、なければ runID の実行の中で数える。
 func (d *DB) CountOps(taskID, runID, step string, since time.Time) (int, error) {
-	q, key := `SELECT COUNT(*) FROM run_events WHERE task_id = ? AND step = ? AND kind = 'op' AND at >= ?`, taskID
+	q, key := `SELECT COUNT(*) FROM run_events WHERE task_id = ? AND step = ? AND kind = ? AND at >= ?`, taskID
 	if taskID == "" {
-		q, key = `SELECT COUNT(*) FROM run_events WHERE run_id = ? AND step = ? AND kind = 'op' AND at >= ?`, runID
+		q, key = `SELECT COUNT(*) FROM run_events WHERE run_id = ? AND step = ? AND kind = ? AND at >= ?`, runID
 	}
 	var n int
-	err := d.db.QueryRow(q, key, step, since.UnixMilli()).Scan(&n)
+	err := d.db.QueryRow(q, key, step, engine.EventOp, since.UnixMilli()).Scan(&n)
 	return n, err
 }
 
 // DeleteRunsBefore は、t より前に終わった実行の記録を消す。
 func (d *DB) DeleteRunsBefore(t time.Time) (int64, error) {
-	res, err := d.db.Exec(`DELETE FROM runs WHERE ended_at IS NOT NULL AND ended_at < ?`, t.UnixMilli())
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+	return affected(d.db.Exec(`DELETE FROM runs WHERE ended_at IS NOT NULL AND ended_at < ?`, t.UnixMilli()))
 }

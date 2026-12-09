@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"google.golang.org/genai"
@@ -45,7 +46,8 @@ func (c *googleClient) Chat(ctx context.Context, req Request) (*Response, error)
 	if req.System != "" {
 		config.SystemInstruction = &genai.Content{Parts: []*genai.Part{{Text: req.System}}}
 	}
-	if len(req.Tools) > 0 {
+	// Gemini は会話の中の呼び出しにツールの定義を求めず、JSON の答えとツールを一緒に使えないモデルがあるので、呼ばせないときは渡さない。
+	if len(req.Tools) > 0 && !req.NoToolCalls {
 		tool := &genai.Tool{}
 		for _, t := range req.Tools {
 			tool.FunctionDeclarations = append(tool.FunctionDeclarations, &genai.FunctionDeclaration{
@@ -154,7 +156,7 @@ func googleContents(msgs []Message) ([]*genai.Content, error) {
 }
 
 // Gemini はツールを呼ぶとき、考えた内容の署名 (thought signature) を付けてくる。
-// 次に会話を送るとき、その署名を同じ呼び出しに付けて返さないと誤りになる。
+// 次に会話を送るとき、その署名を同じ呼び出しに付けて返さないとエラーになる。
 // ToolCall には署名を入れる所がないので、ID の後ろに "|" と署名の base64 を付けて持ち回る。
 // Gemini が ID を付けなかった呼び出しには、こちらで googleIDPrefix から始まる ID を付け、送り返すときに外す。
 const googleIDPrefix = "gemini-"
@@ -182,4 +184,21 @@ func splitGoogleCallID(s string) (id string, sig []byte) {
 		id = ""
 	}
 	return id, sig
+}
+
+// notText は、generateContent に対応していても文章を返さない Gemini のモデルの名前に含まれる語(音声や画像を作るもの)。
+var notText = []string{"tts", "image", "native-audio", "embedding"}
+
+// Models は、文章を作れる(generateContent に対応する)モデルの名前を返す。
+func (c *googleClient) Models(ctx context.Context) ([]string, error) {
+	var names []string
+	for m, err := range c.client.Models.All(ctx) {
+		if err != nil {
+			return nil, err
+		}
+		if slices.Contains(m.SupportedActions, "generateContent") && !slices.ContainsFunc(notText, func(w string) bool { return strings.Contains(m.Name, w) }) {
+			names = append(names, strings.TrimPrefix(m.Name, "models/"))
+		}
+	}
+	return names, nil
 }

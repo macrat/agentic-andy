@@ -1,4 +1,4 @@
-// シナリオをフロー図で示し、その場で編集する。入れ子の手順(分岐・繰り返し)は折りたためる。
+// シナリオをフロー図で示し、その場で編集する。入れ子のステップ(分岐・繰り返し)は折りたためる。
 import { useState } from "preact/hooks";
 import { errorText, type Scenario, type Step } from "./api";
 import { perLabel } from "./labels";
@@ -13,7 +13,7 @@ type Props = {
 };
 
 const blockKeys = ["then", "else", "do"] as const;
-const blockLabel: Record<string, string> = { then: "当てはまるとき", else: "当てはまらないとき", do: "繰り返す手順" };
+const blockLabel: Record<string, string> = { then: "当てはまるとき", else: "当てはまらないとき", do: "繰り返すステップ" };
 
 export function kindOf(s: Step): string {
   if (s.set) return "set";
@@ -53,10 +53,6 @@ function summary(s: Step): string {
 }
 
 type Path = (string | number)[];
-
-function getAt(root: unknown, path: Path): unknown {
-  return path.reduce<unknown>((v, k) => (v as Record<string | number, unknown>)?.[k], root);
-}
 
 function setAt<T>(root: T, path: Path, value: unknown): T {
   if (path.length === 0) return value as T;
@@ -112,19 +108,23 @@ export function Flow({ scenario, marks, onChange }: Props) {
 type BlockProps = { steps?: Step[]; path: Path; scenario: Scenario; marks?: Marks; edit?: (p: Path, v: unknown) => void };
 
 function Block({ steps = [], path, scenario, marks, edit }: BlockProps) {
-  const insert = (i: number) => {
-    const next = [...steps];
-    next.splice(i, 0, { id: newId(scenario), set: {} });
-    edit!(path, next);
+  const append = () => edit!(path, [...steps, { id: newId(scenario), set: {} }]);
+  // ステップは id で見分ける(消したり並べ替えたりしても、ほかのステップの開いた編集や畳んだ状態を保つ)。
+  // id が重なったもの(エラー)だけは位置で見分ける。
+  const seen = new Set<string>();
+  const keyOf = (st: Step, i: number) => {
+    const k = seen.has(st.id) ? `${st.id}\u0000${i}` : st.id;
+    seen.add(st.id);
+    return k;
   };
   return (
     <div class="flow-block">
       {steps.map((st, i) => (
-        <Node key={st.id + i} step={st} index={i} steps={steps} path={path} scenario={scenario} marks={marks} edit={edit} />
+        <Node key={keyOf(st, i)} step={st} index={i} steps={steps} path={path} scenario={scenario} marks={marks} edit={edit} />
       ))}
       {edit && (
-        <button class="flow-add" title="手順を足す" onClick={() => insert(steps.length)}>
-          <i class="codicon codicon-add" />{steps.length === 0 ? " 手順を足す" : ""}
+        <button class="flow-add" title="ステップを足す" onClick={append}>
+          <i class="codicon codicon-add" />{steps.length === 0 ? " ステップを足す" : ""}
         </button>
       )}
     </div>
@@ -169,7 +169,7 @@ function Node({ step, index, steps, path, scenario, marks, edit }: NodeProps) {
         </div>
         {step.note && <div class="flow-note">{step.note}</div>}
         {stopped && <div class="flow-stop"><i class="codicon codicon-debug-pause" /> ここで止まりました{marks?.stoppedReason ? `: ${marks.stoppedReason}` : ""}</div>}
-        {errors.map((e) => <div class="flow-error"><i class="codicon codicon-error" /> {e}</div>)}
+        {errors.map((e, i) => <div class="flow-error" key={i}><i class="codicon codicon-error" /> {e}</div>)}
         {editing && edit && <StepEditor step={step} onSave={(s) => { edit([...path, index], s); setEditing(false); }} onCancel={() => setEditing(false)} />}
       </div>
       {open && children.map((k) => (
@@ -182,7 +182,7 @@ function Node({ step, index, steps, path, scenario, marks, edit }: NodeProps) {
   );
 }
 
-// StepEditor は 1 つの手順の中身(入れ子の手順を除く)を JSON で直す。
+// StepEditor は 1 つのステップの中身(入れ子のステップを除く)を JSON で直す。
 function StepEditor({ step, onSave, onCancel }: { step: Step; onSave: (s: Step) => void; onCancel: () => void }) {
   const own = { ...step };
   blockKeys.forEach((k) => delete own[k]);
@@ -191,7 +191,7 @@ function StepEditor({ step, onSave, onCancel }: { step: Step; onSave: (s: Step) 
   const save = () => {
     try {
       const v = JSON.parse(text) as Step;
-      if (typeof v !== "object" || !v || Array.isArray(v)) throw new Error("手順はオブジェクトで書いてください");
+      if (typeof v !== "object" || !v || Array.isArray(v)) throw new Error("ステップはオブジェクトで書いてください");
       const next: Step = { ...v };
       blockKeys.forEach((k) => { if (step[k] !== undefined && next[k] === undefined) next[k] = step[k]; });
       onSave(next);
@@ -213,7 +213,7 @@ function StepEditor({ step, onSave, onCancel }: { step: Step; onSave: (s: Step) 
   );
 }
 
-// errorMarks は静的チェックの誤りを手順ごとにまとめる。
+// errorMarks は静的チェックのエラーをステップごとにまとめる。
 export function errorMarks(problems?: { step?: string; message: string }[]): { byStep: Record<string, string[]>; general: string[] } {
   const byStep: Record<string, string[]> = {};
   const general: string[] = [];
@@ -223,5 +223,3 @@ export function errorMarks(problems?: { step?: string; message: string }[]): { b
   }
   return { byStep, general };
 }
-
-export { getAt };

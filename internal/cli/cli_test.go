@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	goio "io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -90,12 +93,99 @@ func TestCheckAndRun(t *testing.T) {
 		t.Fatal(r)
 	}
 	failing := write(t, "f.json", `{"steps": [{"id": "a", "fail": "\"x\""}]}`)
-	if r := andy(t, dir, "", "run", failing); r.code != 1 || !strings.Contains(r.err, "手順 a") {
+	if r := andy(t, dir, "", "run", failing); r.code != 1 || !strings.Contains(r.err, "ステップ a") {
 		t.Fatal(r)
 	}
 	if r := andy(t, dir, "", "nope"); r.code != 2 {
 		t.Fatal(r)
 	}
+	// タスクのファイルは実行せず、登録するよう示す。エクスポートしたファイルも確かめられる。
+	task := write(t, "task.json", `{"format": "agentic-andy-task", "title": "t", "scenario": {"steps": [{"id": "a", "set": {"x": "1 + 1"}}], "output": "$x"}}`)
+	if r := andy(t, dir, "", "run", task); r.code != 2 || !strings.Contains(r.err, "task add") {
+		t.Fatal(r)
+	}
+	if r := andy(t, dir, "", "check", task); r.code != 0 {
+		t.Fatal(r)
+	}
+	// 書き間違えた項目を黙って捨てない。
+	typo := write(t, "typo.json", `{"title": "t", "trigers": [], "scenario": {"steps": [{"id": "a", "set": {"x": "1"}}]}}`)
+	if r := andy(t, dir, "", "check", typo); r.code != 1 || !strings.Contains(r.err, "trigers") {
+		t.Fatal(r)
+	}
+	// タイトルのないタスクは、check でも断り、task add は確認を出す前に断る。
+	untitled := write(t, "untitled.json", `{"scenario": {"steps": [{"id": "a", "set": {"x": "1"}}]}}`)
+	if r := andy(t, dir, "", "check", untitled); r.code != 1 || !strings.Contains(r.err, "title") {
+		t.Fatal(r)
+	}
+	if r := andy(t, dir, "", "run", untitled); r.code != 2 || !strings.Contains(r.err, "task add") {
+		t.Fatal(r)
+	}
+	other := write(t, "other.json", `{"format": "other-tool", "title": "t", "scenario": {"steps": [{"id": "a", "set": {"x": "1"}}]}}`)
+	if r := andy(t, dir, "", "check", other); r.code != 1 || !strings.Contains(r.err, "other-tool") {
+		t.Fatal(r)
+	}
+	if r := andy(t, dir, "y\n", "task", "add", untitled); r.code != 1 || strings.Contains(r.err, "保存しますか") {
+		t.Fatal(r)
+	}
+}
+
+func TestHelp(t *testing.T) {
+	for _, args := range [][]string{{"help"}, {"-h"}, {"--help"}} {
+		var out, errb bytes.Buffer
+		if code := Run(context.Background(), args, IO{In: strings.NewReader(""), Out: &out, Err: &errb}); code != 0 || !strings.Contains(out.String(), "使い方") {
+			t.Fatalf("%v: %d %q %q", args, code, out.String(), errb.String())
+		}
+	}
+	var out, errb bytes.Buffer
+	if code := Run(context.Background(), []string{"-x"}, IO{In: strings.NewReader(""), Out: &out, Err: &errb}); code != 2 || !strings.Contains(errb.String(), "使い方") {
+		t.Fatalf("%d %q", code, errb.String())
+	}
+}
+
+// 確認に答える前に止められたら、答えを待たずに終わる。
+func TestPromptIsCanceled(t *testing.T) {
+	keyringMock(t)
+	dir := t.TempDir()
+	f := write(t, "task.json", taskFile)
+	ctx, cancel := context.WithCancel(context.Background())
+	r, w, _ := os.Pipe()
+	defer w.Close()
+	errb := &syncBuffer{}
+	done := make(chan int)
+	go func() {
+		done <- Run(ctx, []string{"-data", dir, "task", "add", f}, IO{In: r, Out: &bytes.Buffer{}, Err: errb})
+	}()
+	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(errb.String(), "保存しますか"); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("確認を出しません: ", errb.String())
+		}
+	}
+	cancel()
+	select {
+	case code := <-done:
+		if code != 1 || !strings.Contains(errb.String(), "中止しました") {
+			t.Fatal(code, errb.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("止めても答えを待ち続けます")
+	}
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
 }
 
 func TestSecretCommands(t *testing.T) {
@@ -106,6 +196,10 @@ func TestSecretCommands(t *testing.T) {
 	}
 	if r := andy(t, dir, "pw\n", "secret", "add", "https://example.com", "password"); r.code == 0 {
 		t.Fatal("同じものを二度追加できる")
+	}
+	// 空の入力は保存しない。
+	if r := andy(t, dir, "", "secret", "add", "https://example.com", "other"); r.code != 1 || !strings.Contains(r.err, "入力がありません") {
+		t.Fatal(r)
 	}
 	if r := andy(t, dir, "", "secret", "update", "https://example.com", "none"); r.code == 0 {
 		t.Fatal("ないものを変更できる")
@@ -120,6 +214,84 @@ func TestSecretCommands(t *testing.T) {
 	if r := andy(t, dir, "", "secret", "delete", "https://example.com", "password"); r.code != 0 {
 		t.Fatal(r)
 	}
+	if r := andy(t, dir, "", "secret", "updte"); r.code == 0 || !strings.Contains(r.err, "secret updte はありません") {
+		t.Fatal(r)
+	}
+}
+
+// serve は、標準入力がなくても(MCP の接続が閉じても)、止められるまで動き続ける。
+func TestServeKeepsRunningWithoutStdin(t *testing.T) {
+	keyringMock(t)
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan int)
+	go func() {
+		var out, errb bytes.Buffer
+		done <- Run(ctx, []string{"-data", dir, "serve"}, IO{In: strings.NewReader(""), Out: &out, Err: &errb})
+	}()
+	select {
+	case code := <-done:
+		t.Fatalf("標準入力が閉じたら終わりました: %d", code)
+	case <-time.After(300 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("終了コード %d", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("止めても終わりません")
+	}
+}
+
+// serve は、標準入力が /dev/null・閉じたもの・ない・何も来ないまま閉じたパイプ(cron など)なら、止められるまで動き続ける。
+func TestServeStdinKinds(t *testing.T) {
+	keyringMock(t)
+	devnull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devnull.Close()
+	closed, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed.Close()
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close()
+	pw.Close()
+	for _, c := range []struct {
+		name string
+		in   goio.Reader
+	}{
+		{"/dev/null", devnull},
+		{"閉じた標準入力", closed},
+		{"標準入力がない", (*os.File)(nil)},
+		{"何も来ないまま閉じたパイプ", pr},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan int, 1)
+			go func() {
+				var out, errb bytes.Buffer
+				done <- Run(ctx, []string{"-data", t.TempDir(), "serve"}, IO{In: c.in, Out: &out, Err: &errb})
+			}()
+			select {
+			case code := <-done:
+				t.Fatalf("止める前に終わりました: %d", code)
+			case <-time.After(500 * time.Millisecond):
+			}
+			cancel()
+			if code := <-done; code != 0 {
+				t.Fatalf("終了コード %d", code)
+			}
+		})
+	}
 }
 
 func TestDoubleLaunch(t *testing.T) {
@@ -131,6 +303,11 @@ func TestDoubleLaunch(t *testing.T) {
 	}
 	defer unlock()
 	if r := andy(t, dir, "", "task", "list"); r.code != 1 || !strings.Contains(r.err, "すでに起動") {
+		t.Fatal(r)
+	}
+	// 静的チェックはデータフォルダを開かないので、起動している間も使える。
+	f := write(t, "s.json", `{"steps": [{"id": "a", "set": {"x": "1"}}]}`)
+	if r := andy(t, dir, "", "check", f); r.code != 0 {
 		t.Fatal(r)
 	}
 }
@@ -174,5 +351,26 @@ func TestMCPServer(t *testing.T) {
 	}
 	if out, isErr := call("check_scenario", map[string]any{"scenario": map[string]any{"steps": []any{map[string]any{"id": "a", "op": "x"}}}}); isErr || !strings.Contains(out, "errors") {
 		t.Fatal(out)
+	}
+}
+
+// serve は、つないでいた MCP のクライアントが閉じたら終わる。
+func TestServeEndsWhenTheClientCloses(t *testing.T) {
+	keyringMock(t)
+	in := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+`
+	done := make(chan int)
+	go func() {
+		var out, errb bytes.Buffer
+		done <- Run(context.Background(), []string{"-data", t.TempDir(), "serve"}, IO{In: strings.NewReader(in), Out: &out, Err: &errb})
+	}()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("終了コード %d", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("クライアントが閉じても終わりません")
 	}
 }

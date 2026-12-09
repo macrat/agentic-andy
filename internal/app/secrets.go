@@ -28,24 +28,31 @@ func (a *App) SetSecret(origin, name, value string) error {
 	if value == "" {
 		return errors.New("値が空です")
 	}
-	if err := a.Keys.Set(secret.Account(origin, name), value); err != nil {
+	if err := a.keys.Set(secret.Account(origin, name), value); err != nil {
 		return err
 	}
-	if err := a.DB.AddSecretRef(store.SecretRef{Origin: origin, Name: name}); err != nil {
+	if err := a.db.AddSecretRef(store.SecretRef{Origin: origin, Name: name}); err != nil {
 		return err
 	}
-	a.Bus.Publish(TopicSettings, nil)
+	a.bus.Publish(TopicSettings, nil)
 	return nil
 }
 
+// DeleteSecret は秘密情報を消す。キーチェーンから消せなければ一覧に残し、消し直せるようにする。
 func (a *App) DeleteSecret(origin, name string) error {
-	if err := a.DB.DeleteSecretRef(store.SecretRef{Origin: origin, Name: name}); err != nil {
+	ref := store.SecretRef{Origin: origin, Name: name}
+	if ok, err := a.db.HasSecretRef(ref); err != nil {
+		return err
+	} else if !ok {
+		return store.ErrNotFound
+	}
+	if err := a.keys.Delete(secret.Account(origin, name)); err != nil {
 		return err
 	}
-	if err := a.Keys.Delete(secret.Account(origin, name)); err != nil {
+	if err := a.db.DeleteSecretRef(ref); err != nil {
 		return err
 	}
-	a.Bus.Publish(TopicSettings, nil)
+	a.bus.Publish(TopicSettings, nil)
 	return nil
 }
 
@@ -55,22 +62,44 @@ func (a *App) RequestSecret(origin, name, reason string) error {
 		return err
 	}
 	r := &store.SecretRequest{ID: store.NewID("s"), Origin: origin, Name: name, Reason: reason}
-	if err := a.DB.CreateSecretRequest(r); err != nil {
+	if err := a.db.CreateSecretRequest(r); err != nil {
 		return err
 	}
-	return a.postCard(fmt.Sprintf("%s で使う「%s」を入力してください。", origin, name), "secret", r.ID)
+	return a.postCard(fmt.Sprintf("%s で使う「%s」を入力してください。", origin, name), store.CardSecret, r.ID)
 }
 
 // SubmitSecret は入力カードに入れた値を保存し、コーディネーターに知らせる(値は知らせない)。
 func (a *App) SubmitSecret(requestID, value string) error {
-	r, err := a.DB.SecretRequest(requestID)
+	r, err := a.db.SecretRequest(requestID)
 	if err != nil {
 		return err
 	}
+	if value == "" {
+		return errors.New("値が空です")
+	}
+	if ok, err := a.db.SetSecretRequestDone(requestID, true); err != nil {
+		return err
+	} else if !ok {
+		return errors.New("この入力はもう済んでいます。値を変えるときは、設定の秘密情報から入れ直してください")
+	}
 	if err := a.SetSecret(r.Origin, r.Name, value); err != nil {
+		if _, uerr := a.db.SetSecretRequestDone(requestID, false); uerr != nil {
+			err = errors.Join(err, fmt.Errorf("入力の依頼を入力前に戻せません: %w", uerr))
+		}
 		return err
 	}
-	a.Bus.Publish(TopicChat, nil)
+	a.bus.Publish(TopicChat, nil)
 	a.coord.wake(fmt.Sprintf("利用者が秘密情報 %s %s を入力しました。", r.Origin, r.Name))
 	return nil
 }
+
+// Secrets は秘密情報のオリジンと名前の一覧。値は返さない。
+func (a *App) Secrets() ([]store.SecretRef, error) { return a.db.Secrets() }
+
+// HasSecret は秘密情報があるか。
+func (a *App) HasSecret(origin, name string) (bool, error) {
+	return a.db.HasSecretRef(store.SecretRef{Origin: origin, Name: name})
+}
+
+// SecretRequest はコーディネーターが頼んだ秘密情報の入力。
+func (a *App) SecretRequest(id string) (*store.SecretRequest, error) { return a.db.SecretRequest(id) }

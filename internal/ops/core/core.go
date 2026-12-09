@@ -1,18 +1,24 @@
-// Package core は、外へつながらない操作(作業フォルダのファイル、データストア、アーティファクト、待機)。
+// Package core は、外へつながらない操作(作業フォルダのファイル、データストア、アーティファクト、待機、チャット画面へのメッセージ)。
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/csv"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/macrat/agentic-andy/internal/engine"
 	. "github.com/macrat/agentic-andy/internal/scenario"
@@ -20,8 +26,8 @@ import (
 
 // Ops はこのパッケージの操作。
 func Ops() []*engine.Op {
-	return []*engine.Op{fileRead, fileWrite, fileList, fileDelete, storeGet, storeSet, storeDelete, storeList,
-		artifactSave, artifactRead, artifactList, sleep}
+	return []*engine.Op{fileRead, fileWrite, fileList, fileDelete, csvRead, storeGet, storeSet, storeDelete, storeList,
+		artifactSave, artifactRead, artifactList, sleep, chatSend}
 }
 
 var encodingArg = ArgSpec{Name: "encoding", Type: TString, Literal: true, Doc: `"text"(既定)か "base64"`}
@@ -32,6 +38,16 @@ func OpenWork(c *engine.Call) (*os.Root, error) {
 		return nil, errors.New("作業フォルダがありません")
 	}
 	return os.OpenRoot(c.Env.WorkDir)
+}
+
+// ReadWork は作業フォルダの p を読む。
+func ReadWork(c *engine.Call, p string) ([]byte, error) {
+	root, err := OpenWork(c)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.ReadFile(p)
 }
 
 // WriteWork は作業フォルダの p にデータを書き、p を返す。フォルダがなければ作る。
@@ -102,18 +118,106 @@ var fileRead = &engine.Op{
 		if err != nil {
 			return nil, err
 		}
-		root, err := OpenWork(c)
-		if err != nil {
-			return nil, err
-		}
-		defer root.Close()
-		data, err := root.ReadFile(p)
+		data, err := ReadWork(c, p)
 		if err != nil {
 			return nil, err
 		}
 		enc, _ := engine.ArgString(args, "encoding")
 		return decode(data, enc)
 	},
+}
+
+var (
+	csvRows    = TArray(TMap(TString))
+	csvRecords = TArray(TArray(TString))
+)
+
+var csvRead = &engine.Op{
+	OpSpec: &OpSpec{
+		Name:    "csv.read",
+		Summary: "作業フォルダの CSV ファイル(UTF-8)を読む。既定では 1 行目を見出しとして、見出しをキーにしたオブジェクトの配列を返す",
+		Doc: `header を false にすると、1 行目も含めて、行ごとの文字列の配列を返す。引用符で囲んだ値(カンマや改行を含む値)も読める。` +
+			`先頭の BOM は除く。見出しが空の列は、列の番号(1 から)をキーにする。同じキーになる列は、あとの列のキーの末尾に _ を足す。見出しのある CSV で、列の数が見出しと違う行があれば失敗する。CSV を書くときは、jq の @csv で行を作って file.write か artifact.save で書く。`,
+		Args: []ArgSpec{{Name: "path", Type: TString, Required: true, Doc: "作業フォルダの中の相対パス"},
+			{Name: "header", Type: TBool, Literal: true, Doc: "1 行目を見出しにするか(既定 true)"}},
+		Output:    Union(csvRows, csvRecords),
+		OutputDoc: "header が true(既定)なら見出しをキーにしたオブジェクトの配列、false なら文字列の配列の配列",
+		Analyze: func(c *OpCheck) *Type {
+			c.From(c.Pool(PoolFile)...)
+			c.From(c.Arg("path").Sources...)
+			if h, ok := c.Lit("header").(bool); ok && !h {
+				return csvRecords
+			}
+			return csvRows
+		},
+	},
+	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+		p, err := pathArg(args)
+		if err != nil {
+			return nil, err
+		}
+		data, err := ReadWork(c, p)
+		if err != nil {
+			return nil, err
+		}
+		header, ok := args["header"].(bool)
+		return parseCSV(data, header || !ok)
+	},
+}
+
+// parseCSV は CSV を読む。header なら 1 行目を見出しにしたオブジェクトの配列、でなければ文字列の配列の配列。
+func parseCSV(data []byte, header bool) (any, error) {
+	data = bytes.TrimPrefix(data, []byte("\uFEFF"))
+	if !utf8.Valid(data) {
+		return nil, errors.New("CSV が UTF-8 ではありません(Excel なら「CSV UTF-8」の形式で保存してください)")
+	}
+	r := csv.NewReader(bytes.NewReader(data))
+	r.FieldsPerRecord = -1
+	r.LazyQuotes = true // 引用符で囲んでいない値の中の " (5" のねじ、など)はそのまま読む
+	var head []string
+	out := []any{}
+	for {
+		rec, err := r.Read()
+		if errors.Is(err, io.EOF) {
+			return out, nil
+		} else if err != nil {
+			return nil, fmt.Errorf("CSV を読めません: %w", err)
+		}
+		switch {
+		case !header:
+			row := make([]any, len(rec))
+			for i, v := range rec {
+				row[i] = v
+			}
+			out = append(out, row)
+		case head == nil:
+			head = csvHead(rec)
+		case len(rec) != len(head):
+			line, _ := r.FieldPos(0)
+			return nil, fmt.Errorf("CSV の %d 行目の列の数(%d)が、見出しの列の数(%d)と違います", line, len(rec), len(head))
+		default:
+			row := map[string]any{}
+			for i, v := range rec {
+				row[head[i]] = v
+			}
+			out = append(out, row)
+		}
+	}
+}
+
+// csvHead は見出しの行からキーを作る。見出しのない列は列の番号(1 から)にし、ほかの列と同じキーには _ を足す。
+func csvHead(rec []string) []string {
+	head := slices.Clone(rec)
+	for i, h := range head {
+		if h == "" {
+			h = strconv.Itoa(i + 1)
+		}
+		for slices.Contains(head[:i], h) || h != rec[i] && slices.Contains(rec[i+1:], h) {
+			h += "_"
+		}
+		head[i] = h
+	}
+	return head
 }
 
 func pathArg(args map[string]any) (string, error) {
@@ -133,6 +237,7 @@ var fileWrite = &engine.Op{
 		Output: TString,
 		Analyze: func(c *OpCheck) *Type {
 			c.AddPool(PoolFile, c.Args("content", "path").Sources)
+			c.From(c.Arg("path").Sources...)
 			return nil
 		},
 	},
@@ -162,6 +267,12 @@ var fileList = &engine.Op{
 		Output:  TArray(TString),
 		Analyze: func(c *OpCheck) *Type {
 			c.From(c.Pool(PoolFile)...)
+			c.From(c.Arg("pattern").Sources...)
+			if p, ok := c.LitString("pattern"); ok {
+				if _, err := path.Match(p, ""); err != nil {
+					c.Errorf("pattern %q は正しいパターンではありません", p)
+				}
+			}
 			return nil
 		},
 	},
@@ -169,6 +280,9 @@ var fileList = &engine.Op{
 		pattern, err := engine.ArgString(args, "pattern")
 		if err != nil {
 			return nil, err
+		}
+		if _, err := path.Match(pattern, ""); err != nil {
+			return nil, fmt.Errorf("pattern %q は正しいパターンではありません", pattern)
 		}
 		root, err := OpenWork(c)
 		if err != nil {
@@ -181,7 +295,7 @@ var fileList = &engine.Op{
 				return err
 			}
 			if pattern != "" {
-				if ok, _ := path.Match(pattern, p); !ok {
+				if ok, _ := path.Match(pattern, p); !ok { // パターンは先に確かめた
 					return nil
 				}
 			}
@@ -216,11 +330,14 @@ var keyArg = ArgSpec{Name: "key", Type: TString, Required: true}
 
 var storeGet = &engine.Op{
 	OpSpec: &OpSpec{
-		Name:    "store.get",
-		Summary: "全タスク共通のデータストアから値を読む。なければ null",
-		Args:    []ArgSpec{keyArg},
+		Name:      "store.get",
+		Summary:   "全タスク共通のデータストアから値を読む。なければ null",
+		Output:    TUnknown,
+		OutputDoc: "保存した値。なければ null",
+		Args:      []ArgSpec{keyArg},
 		Analyze: func(c *OpCheck) *Type {
 			c.Read(SrcStore, TUnknown)
+			c.From(c.Arg("key").Sources...)
 			return TUnknown
 		},
 	},
@@ -258,7 +375,11 @@ var storeSet = &engine.Op{
 		if err != nil {
 			return nil, err
 		}
-		return nil, c.Env.Services.StoreSet(key, args["value"])
+		if err := c.Env.Services.StoreSet(key, args["value"]); err != nil {
+			return nil, err
+		}
+		c.Sent(DestStore, "キー "+key+" に書きました")
+		return nil, nil
 	},
 }
 
@@ -278,7 +399,11 @@ var storeDelete = &engine.Op{
 		if err != nil {
 			return nil, err
 		}
-		return nil, c.Env.Services.StoreDelete(key)
+		if err := c.Env.Services.StoreDelete(key); err != nil {
+			return nil, err
+		}
+		c.Sent(DestStore, "キー "+key+" を消しました")
+		return nil, nil
 	},
 }
 
@@ -286,6 +411,7 @@ var storeList = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "store.list",
 		Summary: "全タスク共通のデータストアのキーの一覧",
+		Output:  TArray(TString),
 		Args:    []ArgSpec{{Name: "prefix", Type: TString, Doc: "この文字列で始まるキーだけ"}},
 		Analyze: func(c *OpCheck) *Type {
 			c.Read(SrcStore, TArray(TString))
@@ -310,7 +436,7 @@ var artifactSave = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "artifact.save",
 		Summary: "ファイルをアーティファクトとして残す(作業フォルダは実行が終わると消える)",
-		Doc:     "path(作業フォルダのファイル)か content(文字列)のどちらかを渡す。同じ名前があれば上書きする。",
+		Doc:     "path(作業フォルダのファイル。PDF などもそのまま残す)か content(文字列。encoding で読み方を決める)のどちらかを渡す。同じ名前があれば上書きする。",
 		Args: []ArgSpec{{Name: "name", Type: TString, Required: true, Doc: `アーティファクトの名前(例: "reports/2026-12.pdf")`},
 			{Name: "path", Type: TString, Doc: "作業フォルダの中の相対パス"},
 			{Name: "content", Type: TString}, encodingArg},
@@ -338,12 +464,7 @@ var artifactSave = &engine.Op{
 			if err != nil {
 				return nil, err
 			}
-			root, err := OpenWork(c)
-			if err != nil {
-				return nil, err
-			}
-			defer root.Close()
-			if data, err = root.ReadFile(p); err != nil {
+			if data, err = ReadWork(c, p); err != nil {
 				return nil, err
 			}
 		} else {
@@ -356,7 +477,11 @@ var artifactSave = &engine.Op{
 				return nil, err
 			}
 		}
-		return nil, c.Env.Services.ArtifactSave(name, data, c.Env.TaskID)
+		if err := c.Env.Services.ArtifactSave(name, data); err != nil {
+			return nil, err // 失敗したら前のものが残っている
+		}
+		c.Sent(DestArtifact, name+" を残しました")
+		return nil, nil
 	},
 }
 
@@ -372,17 +497,17 @@ func ArtifactName(args map[string]any) (string, error) {
 var artifactRead = &engine.Op{
 	OpSpec: &OpSpec{
 		Name:    "artifact.read",
-		Summary: "アーティファクトを読む。path を渡すと作業フォルダに書き出してそのパスを返す",
+		Summary: "アーティファクトを読む。path を渡すと作業フォルダに書き出してそのパスを返す。なければ失敗する(あるかは artifact.list で調べる)",
 		Args: []ArgSpec{{Name: "name", Type: TString, Required: true},
 			{Name: "path", Type: TString, Doc: "書き出す先(作業フォルダの中の相対パス)"}, encodingArg},
 		Output: TString,
 		Analyze: func(c *OpCheck) *Type {
-			if c.Has("path") {
-				c.AddPool(PoolFile, []string{SrcArtifact})
-				c.Read(SrcArtifact, TString)
-				return TString
-			}
 			c.Read(SrcArtifact, TString)
+			c.From(c.Arg("name").Sources...) // どのアーティファクトを読むか
+			if c.Has("path") {
+				c.AddPool(PoolFile, append([]string{SrcArtifact}, c.Arg("name").Sources...))
+				c.From(c.Arg("path").Sources...)
+			}
 			return nil
 		},
 	},
@@ -411,9 +536,11 @@ var artifactInfoType = TArray(TObject(map[string]*Type{"name": TString, "size": 
 
 var artifactList = &engine.Op{
 	OpSpec: &OpSpec{
-		Name:    "artifact.list",
-		Summary: "アーティファクトの一覧",
-		Args:    []ArgSpec{{Name: "prefix", Type: TString}},
+		Name:      "artifact.list",
+		Summary:   "アーティファクトの一覧",
+		Output:    artifactInfoType,
+		OutputDoc: "name は名前、size はバイト数、savedAt は保存した日時(RFC 3339)",
+		Args:      []ArgSpec{{Name: "prefix", Type: TString}},
 		Analyze: func(c *OpCheck) *Type {
 			c.Read(SrcArtifact, artifactInfoType)
 			return artifactInfoType
@@ -470,5 +597,32 @@ var sleep = &engine.Op{
 			return nil, nil
 		}
 		return nil, &engine.ErrWait{Until: until}
+	},
+}
+
+var chatSend = &engine.Op{
+	OpSpec: &OpSpec{
+		Name:    "chat.send",
+		Summary: "アプリのチャット画面にメッセージを送る(結果の報告など)。Markdown で書ける",
+		Args:    []ArgSpec{{Name: "text", Type: TString, Required: true}},
+		Analyze: func(c *OpCheck) *Type {
+			c.Chat()
+			return TNull
+		},
+	},
+	Sends: true, // 再開で同じメッセージを二度出さない
+	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
+		text, err := engine.ArgString(args, "text")
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(text) == "" {
+			return nil, errors.New("text が空です")
+		}
+		if err := c.Env.Services.PostChat(c.Env.TaskID, text); err != nil {
+			return nil, err
+		}
+		c.Sent(DestChat, "チャットに送りました")
+		return nil, nil
 	},
 }

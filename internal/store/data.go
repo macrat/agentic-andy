@@ -4,14 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"os"
-	"path"
-	"path/filepath"
-	"strings"
-	"time"
-
-	"github.com/macrat/agentic-andy/internal/engine"
 )
 
 // StoreGet は共有のデータストアの値を読む。
@@ -44,7 +36,13 @@ func (d *DB) StoreDelete(key string) error {
 }
 
 func (d *DB) StoreList(prefix string) ([]string, error) {
-	return queryStrings(d.db, `SELECT key FROM kv WHERE substr(key, 1, ?) = ? ORDER BY key`, len(prefix), prefix)
+	return queryStrings(d.db, `SELECT key FROM kv WHERE `+hasPrefix("key")+` ORDER BY key`, len(prefix), prefix)
+}
+
+// hasPrefix は、列 col が引数の文字列で始まるかの SQL。引数は、文字列のバイト数と文字列の 2 つ
+// (SQLite の substr は文字で数えるので、バイトで比べる)。
+func hasPrefix(col string) string {
+	return "substr(CAST(" + col + " AS BLOB), 1, ?) = CAST(? AS BLOB)"
 }
 
 func queryStrings(db *sql.DB, q string, args ...any) ([]string, error) {
@@ -62,106 +60,6 @@ func queryStrings(db *sql.DB, q string, args ...any) ([]string, error) {
 		out = append(out, s)
 	}
 	return out, rows.Err()
-}
-
-// artifactPath はアーティファクトのファイルの場所。name は作業フォルダと同じ規則の相対パス。
-func (d *DB) artifactPath(name string) (string, error) {
-	clean := path.Clean(filepath.ToSlash(name))
-	if name == "" || path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") || filepath.VolumeName(name) != "" {
-		return "", fmt.Errorf("アーティファクトの名前 %q は使えません", name)
-	}
-	return clean, nil
-}
-
-func (d *DB) artifactRoot() (*os.Root, error) {
-	dir := filepath.Join(d.dir, "artifacts")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	return os.OpenRoot(dir)
-}
-
-// ArtifactSave はアーティファクトをデータフォルダに保存する。
-func (d *DB) ArtifactSave(name string, data []byte, taskID string) error {
-	name, err := d.artifactPath(name)
-	if err != nil {
-		return err
-	}
-	root, err := d.artifactRoot()
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	if dir := path.Dir(name); dir != "." {
-		if err := root.MkdirAll(dir, 0o700); err != nil {
-			return err
-		}
-	}
-	if err := root.WriteFile(name, data, 0o600); err != nil {
-		return err
-	}
-	_, err = d.db.Exec(`INSERT INTO artifacts (name, size, task_id, saved_at) VALUES (?, ?, ?, ?)
-		ON CONFLICT(name) DO UPDATE SET size = excluded.size, task_id = excluded.task_id, saved_at = excluded.saved_at`,
-		name, len(data), taskID, now())
-	return err
-}
-
-func (d *DB) ArtifactRead(name string) ([]byte, error) {
-	name, err := d.artifactPath(name)
-	if err != nil {
-		return nil, err
-	}
-	root, err := d.artifactRoot()
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	b, err := root.ReadFile(name)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("アーティファクト %s がありません", name)
-	}
-	return b, err
-}
-
-func (d *DB) ArtifactList(prefix string) ([]engine.ArtifactInfo, error) {
-	rows, err := d.db.Query(`SELECT name, size, saved_at FROM artifacts WHERE substr(name, 1, ?) = ? ORDER BY name`, len(prefix), prefix)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []engine.ArtifactInfo{}
-	for rows.Next() {
-		var a engine.ArtifactInfo
-		var at int64
-		if err := rows.Scan(&a.Name, &a.Size, &at); err != nil {
-			return nil, err
-		}
-		a.SavedAt = Time(at)
-		out = append(out, a)
-	}
-	return out, rows.Err()
-}
-
-// DeleteArtifactsBefore は t より前に保存したアーティファクトを消す。
-func (d *DB) DeleteArtifactsBefore(t time.Time) (int, error) {
-	names, err := queryStrings(d.db, `SELECT name FROM artifacts WHERE saved_at < ?`, t.UnixMilli())
-	if err != nil || len(names) == 0 {
-		return 0, err
-	}
-	root, err := d.artifactRoot()
-	if err != nil {
-		return 0, err
-	}
-	defer root.Close()
-	for _, n := range names {
-		if err := root.Remove(n); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return 0, err
-		}
-		if _, err := d.db.Exec(`DELETE FROM artifacts WHERE name = ?`, n); err != nil {
-			return 0, err
-		}
-	}
-	return len(names), nil
 }
 
 // SecretRef は秘密情報の名前。値はキーチェーンにだけ置く。

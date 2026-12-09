@@ -1,49 +1,57 @@
 // 画面のテストで Go(internal/gui.Service)の代わりをする。ブラウザの中で動く。
-export function installMock(initial: { setupNeeded?: boolean } = {}) {
+// 返す値は src/api.ts の型に合わせる(型が Go の JSON とずれていれば、画面も同じようにずれる)。
+import type { Approval, ChatMessage, Report, Run, RunEvent, Scenario, SecretRef, SecretRequest, Settings, TaskView, Version } from "../src/api";
+
+export function installMock(initial: { setupNeeded?: boolean; chatSeen?: number } = {}) {
   type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
   const emit = (topic: string, data?: unknown) => setTimeout(() => (window as Any).__andyEmit?.(topic, data), 0);
   const now = () => new Date().toISOString();
-  const report = (extraDest?: string) => ({
+  const report = (extraDest?: string): Report => ({
     reads: [{ source: "https://example.com", type: "string" }],
-    sends: [{ dest: "https://example.com", data: [{ Type: "string", Sources: ["secret:https://example.com password"] }] },
-      ...(extraDest ? [{ dest: extraDest, data: [{ Type: "string", Sources: ["https://example.com"] }] }] : [])],
+    sends: [{ dest: "https://example.com", data: [{ type: "string", sources: ["secret:https://example.com password"] }] },
+      ...(extraDest ? [{ dest: extraDest, data: [{ type: "string", sources: ["https://example.com"] }] }] : [])],
     secrets: [{ origin: "https://example.com", name: "password" }],
     limits: [{ step: "send", op: "browser.click", max: 10, per: "day" }],
     output: "null",
   });
-  const scenario = {
+  const scenario: Scenario = {
     steps: [
       { id: "open", op: "browser.open", args: { url: "https://example.com/login" } },
       { id: "check", if: "$x > 1", then: [{ id: "send", op: "browser.click", args: { selector: "#send" }, limit: { max: 10, per: "day" } }], else: [] },
     ],
   };
+  const active: Version = { taskId: "t1", version: 1, scenario, triggers: [{ type: "schedule", cron: "0 9 * * *" }], report: report(), author: "human", status: "active", createdAt: now() };
+  const tasks: TaskView[] = [{
+    id: "t1", title: "応募の送信", description: "毎朝送る", enabled: true, browserVisible: false, activeVersion: 1, createdAt: now(), updatedAt: now(),
+    active, running: 0, waiting: [], nextRun: now(),
+  }];
+  const runs: (Run & { events: RunEvent[] })[] = [{ id: "r1", taskId: "t1", version: 1, trigger: { type: "schedule" }, status: "failed", errorStep: "send", error: "要素がありません", startedAt: now(),
+    investigation: { cause: "ボタンの id が変わった", confidence: "高", fix: "selector を #submit にする" }, scenario,
+    events: [{ seq: 1, at: now(), step: "open", kind: "op", message: "browser.open" }, { seq: 2, at: now(), step: "open", kind: "sent", message: "ページを開きました" }] }];
+  const approvals: Record<string, Approval> = {
+    a1: { id: "a1", kind: "task", taskId: "t1", status: "pending", createdAt: now(), task: tasks[0], previous: active,
+      version: { taskId: "t1", version: 2, scenario, triggers: [{ type: "schedule", cron: "0 9 * * *" }], report: report("llm:openai"), author: "ai", status: "pending", createdAt: now() } },
+    a2: { id: "a2", kind: "oneshot", status: "pending", createdAt: now(), oneShot: { scenario, report: report(), purpose: "ページの見出しを読む" } },
+  };
+  const secretRequests: Record<string, SecretRequest> = { s1: { id: "s1", origin: "https://example.com", name: "token", reason: "ログインに使う", done: false } };
+  const settings: Omit<Settings, "keys" | "providers" | "llmProviders"> = {
+    connections: [{ name: "openai", provider: "openai" }], coordinator: initial.setupNeeded ? "" : "openai/model", investigator: "", artifactDays: 365, runDays: 30,
+  };
   const s: Any = {
-    settings: { connections: [{ name: "openai", provider: "openai" }], coordinator: initial.setupNeeded ? "" : "openai/model", investigator: "", artifactDays: 365, runDays: 30, paused: false },
+    settings,
     keys: { openai: true } as Record<string, boolean>,
-    secrets: [{ origin: "https://example.com", name: "password" }],
+    secrets: [{ origin: "https://example.com", name: "password" }] as SecretRef[],
     secretValues: {} as Record<string, string>,
-    tasks: [{
-      id: "t1", title: "応募の送信", description: "毎朝送る", enabled: true, browserVisible: false, activeVersion: 1, createdAt: now(), updatedAt: now(),
-      active: { taskId: "t1", version: 1, scenario, triggers: [{ type: "schedule", cron: "0 9 * * *" }], report: report(), author: "human", status: "active" },
-      running: 0, waiting: [], nextRun: now(),
-    }],
-    runs: [{ id: "r1", taskId: "t1", version: 1, trigger: { type: "schedule" }, status: "failed", errorStep: "send", error: "要素がありません", startedAt: now(),
-      investigation: { cause: "ボタンの id が変わった", confidence: "高", fix: "selector を #submit にする" }, scenario,
-      events: [{ seq: 1, at: now(), step: "open", kind: "op", message: "browser.open" }, { seq: 2, at: now(), step: "open", kind: "sent", message: "ページを開きました" }] }],
-    approvals: {
-      a1: { id: "a1", kind: "task", taskId: "t1", status: "pending", createdAt: now(), task: null,
-        version: { taskId: "t1", version: 2, scenario, triggers: [{ type: "schedule", cron: "0 9 * * *" }], report: report("llm:openai"), author: "ai", status: "pending" } },
-      a2: { id: "a2", kind: "oneshot", status: "pending", createdAt: now(), oneShot: { scenario, report: report(), purpose: "ページの見出しを読む" } },
-    } as Record<string, Any>,
-    secretRequests: { s1: { id: "s1", origin: "https://example.com", name: "token", reason: "ログインに使う", done: false } } as Record<string, Any>,
-    chat: [] as Any[],
+    tasks, runs, approvals, secretRequests,
+    chat: [] as ChatMessage[],
     calls: [] as Any[],
     thinking: false,
+    paused: false,
+    alerts: [] as string[],
+    chatSeen: initial.chatSeen ?? 0,
   };
-  s.approvals.a1.task = s.tasks[0];
-  s.approvals.a1.previous = s.tasks[0].active;
   let nextId = 1;
-  const post = (m: Any) => { s.chat.push({ id: nextId++, at: now(), ...m }); emit("chat"); };
+  const post = (m: Omit<ChatMessage, "id" | "at">) => { s.chat.push({ id: nextId++, at: now(), ...m }); emit("chat"); };
   post({ role: "user", text: "毎朝送って" });
   post({ role: "coordinator", text: "タスクを**変更**しました。承認をお願いします。" });
   post({ role: "coordinator", text: "タスク「応募の送信」の承認をお願いします。", cardKind: "approval", cardRef: "a1" });
@@ -57,15 +65,28 @@ export function installMock(initial: { setupNeeded?: boolean } = {}) {
     return { ...r, events: [...r.events], taskTitle: "応募の送信", canCancel: open, canResume: open && r.status !== "running", awaitingDecision: open && r.status === "failed" && !r.decision };
   };
   const andy: Record<string, (...a: Any[]) => unknown> = {
-    State: () => ({ setupNeeded: s.settings.coordinator === "", paused: s.settings.paused, thinking: s.thinking }),
-    Settings: () => ({ ...s.settings, keys: s.keys, providers: ["openai", "anthropic", "google", "openai-compatible", "typesafe"] }),
+    State: () => {
+      if (s.failState) throw new Error("一時停止しているかを読めません: database is locked");
+      if (s.settingsProblem) return { setupNeeded: false, paused: s.paused, thinking: s.thinking, settingsProblem: s.settingsProblem };
+      return { setupNeeded: s.settings.coordinator === "", paused: s.paused, thinking: s.thinking };
+    },
+    Settings: () => ({ ...s.settings, keys: s.keys, providers: ["openai", "anthropic", "google", "openai-compatible", "typesafe"],
+      llmProviders: ["openai", "anthropic", "google", "openai-compatible"], problem: s.settingsProblem }),
     SaveSettings: (st: Any, keys: Record<string, string>) => {
+      if (s.saveGate) return s.saveGate.then(() => { s.saveGate = undefined; return andy.SaveSettings(st, keys); });
       s.calls.push(["SaveSettings", st, keys]);
+      s.settingsProblem = undefined;
       s.settings = { ...st };
       for (const k of Object.keys(keys)) if (keys[k]) s.keys[k] = true;
       emit("settings");
+      if (Object.values(keys).includes("bad")) throw new Error("保存しました。接続 openai につながりません: 401");
     },
-    SetPaused: (p: boolean) => { s.settings.paused = p; emit("settings"); },
+    SetPaused: (p: boolean) => {
+      if (s.failPause) throw new Error("一時停止を切り替えられません: disk full");
+      s.paused = p; emit("settings");
+    },
+    Alerts: () => [...s.alerts],
+    DismissAlerts: (texts: string[]) => { s.alerts = s.alerts.filter((t: string) => !texts.includes(t)); emit("alerts"); },
     Secrets: () => s.secrets,
     SetSecret: (origin: string, name: string, value: string) => {
       if (!/^https?:\/\/[^/]+$/.test(origin)) throw new Error("オリジンが正しくありません");
@@ -104,19 +125,27 @@ export function installMock(initial: { setupNeeded?: boolean } = {}) {
     CancelRun: (id: string) => { s.calls.push(["CancelRun", id]); },
     ResumeRun: (id: string) => { s.calls.push(["ResumeRun", id]); },
     Chat: () => s.chat,
-    SendChat: (text: string, files: Any[]) => {
+    ChatSeen: () => s.chatSeen,
+    SetChatSeen: (id: number) => { s.chatSeen = id; },
+    SendChat: (text: string, files: Any[]): unknown => {
+      if (s.sendGate) return s.sendGate.then(() => { s.sendGate = undefined; return andy.SendChat(text, files); });
       s.calls.push(["SendChat", text, files.map((f) => f.name)]);
       post({ role: "user", text, attachments: files.map((f) => `chat/x/${f.name}`) });
       s.thinking = true; emit("thinking");
       setTimeout(() => { s.thinking = false; post({ role: "coordinator", text: "了解しました。" }); emit("thinking"); }, 50);
     },
     Approval: (id: string) => s.approvals[id],
-    Decide: (id: string, d: string) => { s.calls.push(["Decide", id, d]); s.approvals[id].status = ["cancel", "reject"].includes(d) ? "rejected" : "approved"; emit("chat"); },
+    Decide: (id: string, d: string, edited: Any) => {
+      s.calls.push(edited ? ["Decide", id, d, JSON.stringify(edited)] : ["Decide", id, d]);
+      s.approvals[id].status = ["cancel", "reject"].includes(d) ? "rejected" : "approved"; emit("chat");
+    },
     DecideFailure: (id: string, d: string) => { s.calls.push(["DecideFailure", id, d]); s.runs[0].decision = d; emit("runs", id); },
     SecretRequest: (id: string) => s.secretRequests[id],
     SubmitSecret: (id: string, v: string) => { s.secretValues[id] = v; s.secretRequests[id].done = true; emit("settings"); },
     SaveArtifact: () => true,
   };
-  (window as Any).__andy = andy;
+  // Go の答えと同じく、呼ぶたびに新しいものを返す(同じものを返すと、画面が変化に気づかない)。
+  const fresh = (v: unknown): unknown => v instanceof Promise ? v.then(fresh) : structuredClone(v);
+  (window as Any).__andy = Object.fromEntries(Object.entries(andy).map(([k, f]) => [k, (...a: Any[]) => fresh(f(...a))]));
   (window as Any).__mock = s;
 }

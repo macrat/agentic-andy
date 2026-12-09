@@ -89,7 +89,7 @@ func TestAnthropicMaxTokensAndRefusal(t *testing.T) {
 	c, _ := llm.New("anthropic", url, "k", nil)
 	_, err := c.Chat(context.Background(), llm.Request{Model: "m", MaxTokens: 10, Messages: []llm.Message{{Role: "user", Text: "hi"}}})
 	if err == nil {
-		t.Error("断られたのに誤りになりませんでした")
+		t.Error("断られたのにエラーになりませんでした")
 	}
 	_, _, b := rec.last()
 	expect(t, b, "max_tokens", 10)

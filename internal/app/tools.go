@@ -5,100 +5,90 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
 	"github.com/macrat/agentic-andy/internal/agent"
 	"github.com/macrat/agentic-andy/internal/opdoc"
+	"github.com/macrat/agentic-andy/internal/scenario"
 	"github.com/macrat/agentic-andy/internal/store"
+	"github.com/macrat/agentic-andy/internal/text"
 )
 
-var (
-	strProp   = map[string]any{"type": "string"}
-	boolProp  = map[string]any{"type": "boolean"}
-	objProp   = map[string]any{"type": "object"}
-	taskProps = map[string]any{
-		"title": strProp, "description": strProp, "scenario": objProp,
-		"triggers": map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{
-			"type":   map[string]any{"type": "string", "enum": []any{TriggerSchedule, TriggerFolder}},
-			"cron":   map[string]any{"type": "string", "description": "schedule の時刻(分 時 日 月 曜日、ローカル時刻)"},
-			"folder": map[string]any{"type": "string", "description": "folder の監視するフォルダの絶対パス"}}}},
-		"browserVisible": map[string]any{"type": "boolean", "description": "ブラウザの画面を出すか(既定は出さない)"},
+// ツールの引数。コーディネーターのツールと MCP サーバーで共通のものは公開する。
+type (
+	TaskIDArgs struct {
+		ID string `json:"id" jsonschema:"タスクの ID"`
+	}
+	RunIDArgs struct {
+		RunID string `json:"run_id" jsonschema:"実行の ID"`
+	}
+	UpdateTaskArgs struct {
+		ID string `json:"id" jsonschema:"変えるタスクの ID"`
+		TaskSpec
+	}
+	EnabledArgs struct {
+		ID      string `json:"id" jsonschema:"タスクの ID"`
+		Enabled bool   `json:"enabled"`
 	}
 )
 
-type taskArgs struct {
-	ID string `json:"id"`
-	TaskSpec
-}
+type (
+	noArgs       struct{}
+	listRunsArgs struct {
+		TaskID string `json:"task_id,omitempty" jsonschema:"このタスクの実行だけを返す"`
+		Limit  int    `json:"limit,omitempty" jsonschema:"返す数(既定 20、最大 100)"`
+	}
+	oneShotArgs struct {
+		Scenario json.RawMessage `json:"scenario" jsonschema:"シナリオ"`
+		Purpose  string          `json:"purpose" jsonschema:"実行する目的(承認カードに出る)"`
+	}
+	secretRequestArgs struct {
+		Origin string `json:"origin" jsonschema:"秘密情報を使うオリジン(例: https://example.com)"`
+		Name   string `json:"name" jsonschema:"秘密情報の名前"`
+		Reason string `json:"reason" jsonschema:"利用者に示す、入力を頼む理由"`
+	}
+)
 
-func withID(props map[string]any) map[string]any {
-	p := map[string]any{"id": strProp}
-	maps.Copy(p, props)
-	return p
-}
+// errRefused は、調査セッションがタスクや実行を変えようとしたか、利用者に何かを頼もうとしたときのエラー。
+var errRefused = errors.New("調査セッションでは、タスクと実行の変更、利用者への依頼(承認・秘密情報の入力)はできません")
 
-// errRefused は、調査セッションが承認の要る操作やタスクの変更を求めたときの誤り。
-var errRefused = errors.New("調査セッションでは、タスクの変更と承認が要る操作はできません")
-
-// tools はコーディネーターと調査セッションのツール。調査セッションは同じツールを持つが、変更と承認の要る操作は断る。
+// tools はコーディネーターと調査セッションのツール。調査セッションは同じツールを持つが、調べるだけなので errRefused の操作は断る。
 func (a *App) tools(r role) []*agent.Tool {
-	inv := r == roleInvestigator
-	refuse := func(fn func(context.Context, json.RawMessage) (string, error)) func(context.Context, json.RawMessage) (string, error) {
-		if inv {
-			return func(context.Context, json.RawMessage) (string, error) { return "", errRefused }
-		}
-		return fn
+	investigating := r == roleInvestigator
+	// scenarioTool はシナリオを受け取るツールに、シナリオの書き方を添える。
+	scenarioTool := func(t *agent.Tool) *agent.Tool {
+		t.Guide = scenario.Guide
+		return t
 	}
-	return append(opdoc.Tools(a.Ops, nil),
-		&agent.Tool{Name: "list_tasks", Summary: "タスクの一覧", Description: "タスクの ID・タイトル・有効か・次の実行・最後の結果・承認待ちかを返す。",
-			Schema: agent.Schema(map[string]any{}),
-			Run: func(ctx context.Context, _ json.RawMessage) (string, error) {
+	return append(opdoc.Tools(a.ops, nil),
+		agent.NewTool("list_tasks", "タスクの一覧。タスクの ID・タイトル・有効か・次の実行・最後の結果・承認待ちかを返す。",
+			func(ctx context.Context, _ noArgs) (string, error) {
 				rows, err := a.TaskRows()
 				return agent.JSON(rows), err
-			}},
-		&agent.Tool{Name: "get_task", Summary: "タスクの詳細(シナリオ・起動のきっかけ・読むもの送るもの)", Description: "id のタスクの、有効なバージョンと承認待ちのバージョンを返す。",
-			Schema: agent.Schema(map[string]any{"id": strProp}, "id"),
-			Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
-				args, err := agent.Decode[struct{ ID string }](raw)
-				if err != nil {
-					return "", err
-				}
-				v, err := a.TaskView(args.ID)
+			}),
+		agent.NewTool("get_task", "タスクの詳細。id のタスクの、有効なバージョンと承認待ちのバージョン(シナリオ・起動のきっかけ・読むもの送るもの)を返す。",
+			func(ctx context.Context, in TaskIDArgs) (string, error) {
+				v, err := a.TaskView(in.ID)
 				return agent.JSON(v), err
-			}},
-		&agent.Tool{Name: "check_scenario", Summary: "シナリオの静的チェック(誤り・読むもの・送るもの)", Description: "scenario と triggers を確かめ、誤りと、読むもの・送り先と送るデータを返す。",
-			Schema: agent.Schema(map[string]any{"scenario": objProp, "triggers": taskProps["triggers"]}, "scenario"),
-			Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
-				args, err := agent.Decode[taskArgs](raw)
-				if err != nil {
-					return "", err
+			}),
+		scenarioTool(agent.NewTool("add_task", "タスクを登録する。シナリオにエラーがあればエラーを返す。利用者が承認するまで動かない。",
+			func(ctx context.Context, in TaskSpec) (string, error) {
+				if investigating {
+					return "", errRefused
 				}
-				_, rep := a.Check(args.Scenario, args.Triggers)
-				return agent.JSON(rep), nil
-			}},
-		&agent.Tool{Name: "add_task", Summary: "タスクを登録する(利用者の承認を待つ)", Description: "タスクを登録する。利用者が承認するまで動かない。",
-			Schema: agent.Schema(taskProps, "title", "description", "scenario", "triggers"),
-			Run: refuse(func(ctx context.Context, raw json.RawMessage) (string, error) {
-				args, err := agent.Decode[taskArgs](raw)
-				if err != nil {
-					return "", err
-				}
-				res, err := a.SaveTask(AuthorAI, "", args.TaskSpec)
+				res, err := a.SaveTask(AuthorAI, "", in)
 				if err != nil {
 					return "", err
 				}
 				return fmt.Sprintf("タスク %s を登録しました。承認カードを出したので、利用者が承認すると動きます。", res.Task.ID), nil
-			})},
-		&agent.Tool{Name: "update_task", Summary: "タスクを変える", Description: "id のタスクを、渡した内容に置き換える(項目はすべて渡す)。読むもの・送り先と送るデータの組み合わせが変わるときは、利用者の承認を待つ。",
-			Schema: agent.Schema(withID(taskProps), "id", "title", "description", "scenario", "triggers"),
-			Run: refuse(func(ctx context.Context, raw json.RawMessage) (string, error) {
-				args, err := agent.Decode[taskArgs](raw)
-				if err != nil {
-					return "", err
+			})),
+		scenarioTool(agent.NewTool("update_task", "タスクを変える。id のタスクを、渡した内容に置き換える(項目はすべて渡す)。シナリオにエラーがあればエラーを返す。読むもの・送り先と送るデータの組み合わせが変わるときは、利用者の承認を待つ。",
+			func(ctx context.Context, in UpdateTaskArgs) (string, error) {
+				if investigating {
+					return "", errRefused
 				}
-				res, err := a.SaveTask(AuthorAI, args.ID, args.TaskSpec)
+				res, err := a.UpdateTask(AuthorAI, in)
 				if err != nil {
 					return "", err
 				}
@@ -106,30 +96,23 @@ func (a *App) tools(r role) []*agent.Tool {
 					return "変更しました。読むもの・送るものが変わったので、利用者の承認を待っています。", nil
 				}
 				return "変更しました。新しいバージョンが有効になりました。", nil
-			})},
-		&agent.Tool{Name: "delete_task", Summary: "タスクを削除する(利用者の承認を待つ)", Description: "id のタスクを削除する。利用者の承認を待つ。",
-			Schema: agent.Schema(map[string]any{"id": strProp}, "id"),
-			Run: refuse(func(ctx context.Context, raw json.RawMessage) (string, error) {
-				args, err := agent.Decode[struct{ ID string }](raw)
-				if err != nil {
-					return "", err
+			})),
+		agent.NewTool("delete_task", "タスクを削除する。利用者の承認を待つ。",
+			func(ctx context.Context, in TaskIDArgs) (string, error) {
+				if investigating {
+					return "", errRefused
 				}
-				if _, err := a.DeleteTask(AuthorAI, args.ID); err != nil {
+				if _, err := a.DeleteTask(AuthorAI, in.ID); err != nil {
 					return "", err
 				}
 				return "削除の確認カードを出しました。", nil
-			})},
-		&agent.Tool{Name: "set_task_enabled", Summary: "タスクを有効・無効にする(無効にするときは利用者の承認を待つ)", Description: "id のタスクを有効(enabled: true)か無効にする。",
-			Schema: agent.Schema(map[string]any{"id": strProp, "enabled": boolProp}, "id", "enabled"),
-			Run: refuse(func(ctx context.Context, raw json.RawMessage) (string, error) {
-				args, err := agent.Decode[struct {
-					ID      string
-					Enabled bool
-				}](raw)
-				if err != nil {
-					return "", err
+			}),
+		agent.NewTool("set_task_enabled", "タスクを有効(enabled: true)か無効にする。無効にするときは利用者の承認を待つ。",
+			func(ctx context.Context, in EnabledArgs) (string, error) {
+				if investigating {
+					return "", errRefused
 				}
-				ap, err := a.SetEnabled(AuthorAI, args.ID, args.Enabled)
+				ap, err := a.SetEnabled(AuthorAI, in.ID, in.Enabled)
 				if err != nil {
 					return "", err
 				}
@@ -137,120 +120,77 @@ func (a *App) tools(r role) []*agent.Tool {
 					return "無効にする確認カードを出しました。", nil
 				}
 				return "有効にしました。", nil
-			})},
-		&agent.Tool{Name: "run_task", Summary: "タスクを今すぐ 1 回実行する", Description: "id のタスクの有効なバージョンを、今すぐ実行する。承認待ちのバージョンは動かない。",
-			Schema: agent.Schema(map[string]any{"id": strProp}, "id"),
-			Run: refuse(func(ctx context.Context, raw json.RawMessage) (string, error) {
-				args, err := agent.Decode[struct{ ID string }](raw)
-				if err != nil {
-					return "", err
+			}),
+		agent.NewTool("list_runs", "実行の記録の一覧。新しい順に返す。task_id を渡すとそのタスクだけ。",
+			func(ctx context.Context, in listRunsArgs) (string, error) {
+				if in.Limit <= 0 {
+					in.Limit = 20
+				} else if in.Limit > 100 {
+					in.Limit = 100
 				}
-				run, err := a.StartTask(args.ID, RunTrigger{Type: TriggerManual}, "")
-				if err != nil {
-					return "", err
-				}
-				return "実行 " + run.ID + " を始めました。", nil
-			})},
-		&agent.Tool{Name: "list_runs", Summary: "実行の記録の一覧", Description: "新しい順に実行の記録を返す。task_id を渡すとそのタスクだけ。",
-			Schema: agent.Schema(map[string]any{"task_id": strProp, "limit": map[string]any{"type": "integer"}}),
-			Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
-				args, err := agent.Decode[struct {
-					TaskID string `json:"task_id"`
-					Limit  int
-				}](raw)
-				if err != nil {
-					return "", err
-				}
-				if args.Limit <= 0 || args.Limit > 100 {
-					args.Limit = 20
-				}
-				runs, err := a.DB.Runs(args.TaskID, args.Limit)
+				runs, err := a.db.Runs(in.TaskID, in.Limit)
 				return agent.JSON(runs), err
-			}},
-		&agent.Tool{Name: "get_run_log", Summary: "実行のログ(手順ごとの記録)", Description: "run_id の実行の状態・誤り・手順ごとの記録を返す。",
-			Schema: agent.Schema(map[string]any{"run_id": strProp}, "run_id"),
-			Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
-				args, err := agent.Decode[struct {
-					RunID string `json:"run_id"`
-				}](raw)
-				if err != nil {
-					return "", err
-				}
-				v, err := a.RunView(args.RunID)
+			}),
+		agent.NewTool("get_run_log", "実行のログ。run_id の実行の状態・エラー・ステップごとの記録を返す。",
+			func(ctx context.Context, in RunIDArgs) (string, error) {
+				v, err := a.RunView(in.RunID)
 				return agent.JSON(v), err
-			}},
-		&agent.Tool{Name: "run_scenario", Summary: "単発のシナリオを実行する(外とつながるときは利用者の承認を待つ)",
-			Description: "タスクにしないシナリオを 1 回実行する。purpose に目的を書く。外とつながる・データを変える操作があれば承認カードを出し、承認されると実行する。結果は終わったら [お知らせ] で届く。",
-			Schema:      agent.Schema(map[string]any{"scenario": objProp, "purpose": strProp}, "scenario", "purpose"),
-			Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
-				args, err := agent.Decode[struct {
-					Scenario json.RawMessage
-					Purpose  string
-				}](raw)
-				if err != nil {
-					return "", err
+			}),
+		scenarioTool(agent.NewTool("run_scenario",
+			"タスクにしないシナリオを 1 回実行する。purpose に目的を書く。外とつながる・データを変える操作があれば承認カードを出し、承認されると実行する。"+
+				"結果は終わったら [お知らせ] で届く(調査では、承認の要らないものだけを実行し、終わるまで待って結果を返す)。",
+			func(ctx context.Context, in oneShotArgs) (string, error) {
+				if investigating {
+					return a.tryOneShot(ctx, in.Scenario, in.Purpose)
 				}
-				return a.requestOneShot(args.Scenario, args.Purpose, inv)
-			}},
-		&agent.Tool{Name: "cancel_run", Summary: "実行を中止する", Description: "run_id の実行を中止する。",
-			Schema: agent.Schema(map[string]any{"run_id": strProp}, "run_id"),
-			Run: refuse(func(ctx context.Context, raw json.RawMessage) (string, error) {
-				args, err := agent.Decode[struct {
-					RunID string `json:"run_id"`
-				}](raw)
-				if err != nil {
-					return "", err
+				return a.requestOneShot(in.Scenario, in.Purpose)
+			})),
+		agent.NewTool("cancel_run", "run_id の実行を中止する。",
+			func(ctx context.Context, in RunIDArgs) (string, error) {
+				if investigating {
+					return "", errRefused
 				}
-				return "中止しました。", a.Cancel(args.RunID)
-			})},
-		&agent.Tool{Name: "resume_run", Summary: "止まった実行を、止まった位置から再開する", Description: "run_id の止まった実行を、タスクのいま有効なバージョンで再開する。",
-			Schema: agent.Schema(map[string]any{"run_id": strProp}, "run_id"),
-			Run: refuse(func(ctx context.Context, raw json.RawMessage) (string, error) {
-				args, err := agent.Decode[struct {
-					RunID string `json:"run_id"`
-				}](raw)
-				if err != nil {
-					return "", err
+				return "中止しました。", a.Cancel(in.RunID)
+			}),
+		agent.NewTool("resume_run", "run_id の止まった実行を、止まった位置から、タスクのいま有効なバージョンで再開する。",
+			func(ctx context.Context, in RunIDArgs) (string, error) {
+				if investigating {
+					return "", errRefused
 				}
-				return "再開しました。", a.Resume(args.RunID)
-			})},
-		&agent.Tool{Name: "request_secret", Summary: "利用者に秘密情報の入力を頼む", Description: "origin(例: https://example.com)で使う秘密情報 name の入力カードを出す。値はあなたには見えない。シナリオでは browser.type の secret で使う。",
-			Schema: agent.Schema(map[string]any{"origin": strProp, "name": strProp, "reason": strProp}, "origin", "name", "reason"),
-			Run: refuse(func(ctx context.Context, raw json.RawMessage) (string, error) {
-				args, err := agent.Decode[store.SecretRequest](raw)
-				if err != nil {
-					return "", err
+				return "再開しました。", a.Resume(in.RunID)
+			}),
+		agent.NewTool("list_models", "llm.chat の model に書ける \"接続先の名前/モデル名\" の一覧を返す。",
+			func(ctx context.Context, in ModelsArgs) (string, error) {
+				list, err := a.Models(ctx, in.Query)
+				if err != nil && len(list) > 0 {
+					// 読めた接続先のものは使えるので、読めなかったことと一緒に返す。
+					return agent.JSON(list) + "\nエラー: " + err.Error(), nil
 				}
-				if err := a.RequestSecret(args.Origin, args.Name, args.Reason); err != nil {
+				return agent.JSON(list), err
+			}),
+		agent.NewTool("list_secrets", "保存されている秘密情報のオリジンと名前の一覧を返す。値は返さない。",
+			func(ctx context.Context, _ noArgs) (string, error) {
+				list, err := a.Secrets()
+				return agent.JSON(list), err
+			}),
+		agent.NewTool("request_secret", "利用者に秘密情報の入力を頼む。origin で使う秘密情報 name の入力カードを出す。値はあなたには見えない。シナリオでは browser.type の secret か、mcp の URL のサーバーの secret(origin はその URL のオリジン。Authorization: Bearer で送る)で使う。",
+			func(ctx context.Context, in secretRequestArgs) (string, error) {
+				if investigating {
+					return "", errRefused
+				}
+				if err := a.RequestSecret(in.Origin, in.Name, in.Reason); err != nil {
 					return "", err
 				}
 				return "入力カードを出しました。入力されると [お知らせ] で届きます。", nil
-			})},
-		&agent.Tool{Name: "list_secrets", Summary: "保存されている秘密情報の名前(オリジンと名前だけ)", Description: "秘密情報のオリジンと名前の一覧を返す。値は返さない。",
-			Schema: agent.Schema(map[string]any{}),
-			Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
-				s, err := a.DB.Secrets()
-				return agent.JSON(s), err
-			}},
+			}),
 	)
 }
 
-// requestOneShot は単発実行を始めるか、外とつながるものなら承認カードを出す。調査セッションは承認の要るものを断る。
-func (a *App) requestOneShot(raw json.RawMessage, purpose string, investigator bool) (string, error) {
-	_, rep := a.Check(raw, nil)
-	if !rep.OK() {
-		return "", &ProblemsError{rep}
-	}
-	always, err := a.DB.AlwaysApproved()
+// requestOneShot は単発実行を始めるか、外とつながるものなら承認カードを出す。結果はコーディネーターに届く。
+func (a *App) requestOneShot(raw json.RawMessage, purpose string) (string, error) {
+	rep, eps, need, err := a.oneShotNeeds(raw)
 	if err != nil {
 		return "", err
-	}
-	var need []string
-	eps := endpoints(rep)
-	for _, e := range eps {
-		if !slices.Contains(always, e) {
-			need = append(need, e)
-		}
 	}
 	if len(need) == 0 {
 		run, err := a.startOneShot(raw, purpose)
@@ -259,11 +199,49 @@ func (a *App) requestOneShot(raw json.RawMessage, purpose string, investigator b
 		}
 		return "実行 " + run.ID + " を始めました。結果は終わったら [お知らせ] で届きます。", nil
 	}
-	if investigator {
-		return "", fmt.Errorf("%w(承認が要る相手: %s)", errRefused, strings.Join(need, ", "))
-	}
 	if _, err := a.requestApproval(store.ApprovalOneShot, "", 0, oneShotPayload{Scenario: raw, Report: mustJSON(rep), Purpose: purpose, Endpoints: eps}); err != nil {
 		return "", err
 	}
 	return "承認カードを出しました(承認が要る相手: " + strings.Join(need, ", ") + ")。承認されると実行し、結果は [お知らせ] で届きます。", nil
+}
+
+// tryOneShot は、調査セッションが確かめるための単発実行。承認の要るものは断り、終わるまで待って結果を返す。
+func (a *App) tryOneShot(ctx context.Context, raw json.RawMessage, purpose string) (string, error) {
+	rep, _, need, err := a.oneShotNeeds(raw)
+	if err != nil {
+		return "", err
+	}
+	if len(need) > 0 {
+		return "", fmt.Errorf("%w(承認が要る相手: %s)", errRefused, strings.Join(need, ", "))
+	}
+	if rep.Chat {
+		return "", fmt.Errorf("%w(チャットへの送信)", errRefused)
+	}
+	run, err := a.runAndWait(ctx, raw, RunTrigger{Type: TriggerProbe, Purpose: purpose})
+	if err != nil {
+		return "", err
+	}
+	if run.Status == store.RunSucceeded {
+		return fmt.Sprintf("実行 %s が終わりました。出力: %s", run.ID, text.Truncate(string(run.Output), 20000)), nil
+	}
+	return fmt.Sprintf("実行 %s はステップ %s で止まりました(%s): %s", run.ID, run.ErrorStep, run.Status, run.Error), nil
+}
+
+// oneShotNeeds は単発実行のシナリオを確かめ、外とつながる相手(eps)と、そのうち承認の要る相手(need)を返す。
+func (a *App) oneShotNeeds(raw json.RawMessage) (rep *scenario.Report, eps, need []string, err error) {
+	_, rep = a.Check(raw, nil)
+	if !rep.OK() {
+		return nil, nil, nil, &ProblemsError{rep}
+	}
+	always, err := a.db.AlwaysApproved()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	eps = endpoints(rep)
+	for _, e := range eps {
+		if !slices.Contains(always, e) {
+			need = append(need, e)
+		}
+	}
+	return rep, eps, need, nil
 }

@@ -35,6 +35,30 @@ jobs:
       - run: npx playwright install --only-shell chromium
       - run: npm test
 
+  # 画面から本物の Go のバックエンド(LLM はダミー)まで通す。失敗しても Go のテストとビルドは止めない。
+  e2e:
+    needs: frontend
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/download-artifact@v8
+        with:
+          name: frontend-dist
+          path: frontend/dist/
+      - run: npm ci && npx playwright install --only-shell chromium
+      - run: npm run e2e
+
   test:
     needs: frontend
     strategy:

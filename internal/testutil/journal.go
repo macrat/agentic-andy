@@ -31,7 +31,7 @@ func (j *Journal) Log(e engine.Event) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.Events = append(j.Events, e)
-	if e.Kind == "op" {
+	if e.Kind == engine.EventOp {
 		if j.counts == nil {
 			j.counts = map[string]int{}
 		}
@@ -58,7 +58,7 @@ func (j *Journal) Restore(t testing.TB) *engine.State {
 	return &st
 }
 
-// Parse はシナリオを読む。誤りがあればテストを止める。
+// Parse はシナリオを読む。エラーがあればテストを止める。
 func Parse(t testing.TB, src string) *scenario.Scenario {
 	t.Helper()
 	s, err := scenario.Parse([]byte(src))

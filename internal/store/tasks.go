@@ -19,7 +19,7 @@ type Task struct {
 	UpdatedAt      time.Time `json:"updatedAt"`
 }
 
-// Version はタスクのシナリオと起動条件の 1 つの版。
+// Version はタスクのシナリオと起動条件の 1 つのバージョン。
 type Version struct {
 	TaskID    string          `json:"taskId"`
 	Version   int             `json:"version"`
@@ -48,25 +48,11 @@ func scanTask(row interface{ Scan(...any) error }) (*Task, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	t.CreatedAt, t.UpdatedAt = Time(c), Time(u)
-	return &t, err
-}
-
-func (d *DB) Tasks() ([]*Task, error) {
-	rows, err := d.db.Query(`SELECT ` + taskCols + ` FROM tasks ORDER BY created_at`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []*Task
-	for rows.Next() {
-		t, err := scanTask(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, t)
-	}
-	return out, rows.Err()
+	t.CreatedAt, t.UpdatedAt = Time(c), Time(u)
+	return &t, nil
 }
 
 func (d *DB) Task(id string) (*Task, error) {
@@ -106,7 +92,7 @@ func activate(tx *sql.Tx, taskID string, version int) error {
 	if _, err := tx.Exec(`UPDATE task_versions SET status = ? WHERE task_id = ? AND status = ?`, VersionOld, taskID, VersionActive); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE task_versions SET status = ? WHERE task_id = ? AND version = ?`, VersionActive, taskID, version); err != nil {
+	if err := notFoundIfNone(tx.Exec(`UPDATE task_versions SET status = ? WHERE task_id = ? AND version = ?`, VersionActive, taskID, version)); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE task_versions SET status = ? WHERE task_id = ? AND status = ? AND version < ?`, VersionRejected, taskID, VersionPending, version); err != nil {
@@ -126,15 +112,23 @@ func (d *DB) AddVersion(v *Version) error {
 	})
 }
 
-// Activate は承認待ちのバージョンを有効にする。
+// Activate は承認待ちのバージョンを有効にする。もう承認待ちでなければ(新しいバージョンに置き換わったなど) ErrNotFound。
 func (d *DB) Activate(taskID string, version int) error {
-	return d.tx(func(tx *sql.Tx) error { return activate(tx, taskID, version) })
+	return d.tx(func(tx *sql.Tx) error {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM task_versions WHERE task_id = ? AND version = ? AND status = ?`, taskID, version, VersionPending).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		return activate(tx, taskID, version)
+	})
 }
 
-// Reject は承認待ちのバージョンを取り下げる。
+// Reject は承認待ちのバージョンを取り下げる。承認待ちのそのバージョンがなければ ErrNotFound。
 func (d *DB) Reject(taskID string, version int) error {
-	_, err := d.db.Exec(`UPDATE task_versions SET status = ? WHERE task_id = ? AND version = ? AND status = ?`, VersionRejected, taskID, version, VersionPending)
-	return err
+	return notFoundIfNone(d.db.Exec(`UPDATE task_versions SET status = ? WHERE task_id = ? AND version = ? AND status = ?`, VersionRejected, taskID, version, VersionPending))
 }
 
 func (d *DB) Version(taskID string, version int) (*Version, error) {
@@ -146,8 +140,11 @@ func (d *DB) Version(taskID string, version int) (*Version, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
+	if err != nil {
+		return nil, err
+	}
 	v.Scenario, v.Triggers, v.Report, v.CreatedAt = json.RawMessage(scen), json.RawMessage(trig), json.RawMessage(rep), Time(c)
-	return &v, err
+	return &v, nil
 }
 
 // PendingVersion は承認待ちのバージョン。なければ nil。
@@ -175,25 +172,33 @@ func (d *DB) SetEnabled(id string, enabled bool) error {
 	return notFoundIfNone(res, err)
 }
 
+// DeleteTask はタスクを消し、そのタスクの承認待ちを取り下げる。
 func (d *DB) DeleteTask(id string) error {
 	return d.tx(func(tx *sql.Tx) error {
-		for _, q := range []string{`DELETE FROM folder_seen WHERE task_id = ?`, `DELETE FROM tasks WHERE id = ?`} {
-			if _, err := tx.Exec(q, id); err != nil {
-				return err
-			}
+		if _, err := tx.Exec(`UPDATE approvals SET status = ?, decided_at = ? WHERE task_id = ? AND status = ?`, ApprovalSuperseded, now(), id, ApprovalPending); err != nil {
+			return err
 		}
-		return nil
+		if _, err := tx.Exec(`DELETE FROM folder_seen WHERE task_id = ?`, id); err != nil {
+			return err
+		}
+		return notFoundIfNone(tx.Exec(`DELETE FROM tasks WHERE id = ?`, id))
 	})
 }
 
 func notFoundIfNone(res sql.Result, err error) error {
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	n, err := affected(res, err)
+	if err == nil && n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return err
+}
+
+// affected は Exec の結果から、変えた行の数を返す。
+func affected(res sql.Result, err error) (int64, error) {
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // FolderSeen は監視フォルダで処理済みのファイルかを返し、まだなら記録する。
@@ -201,11 +206,14 @@ func (d *DB) FolderSeen(taskID, path string, size, mtime int64) (bool, error) {
 	res, err := d.db.Exec(`INSERT INTO folder_seen (task_id, path, size, mtime) VALUES (?, ?, ?, ?)
 		ON CONFLICT(task_id, path) DO UPDATE SET size = excluded.size, mtime = excluded.mtime
 		WHERE folder_seen.size <> excluded.size OR folder_seen.mtime <> excluded.mtime`, taskID, path, size, mtime)
-	if err != nil {
-		return false, err
-	}
-	n, _ := res.RowsAffected()
-	return n == 0, nil
+	n, err := affected(res, err)
+	return err == nil && n == 0, err
+}
+
+// ForgetFolderFile は、監視フォルダのファイルを処理済みでなくする(タスクに渡せなかったとき)。
+func (d *DB) ForgetFolderFile(taskID, path string) error {
+	_, err := d.db.Exec(`DELETE FROM folder_seen WHERE task_id = ? AND path = ?`, taskID, path)
+	return err
 }
 
 // ActiveTriggers は、有効で承認済みのバージョンがあるタスクの起動のきっかけ(タスクの ID ごと)。

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"path"
 	"slices"
 	"strings"
@@ -27,6 +28,9 @@ import (
 // Ops は LLM と Jev の操作。
 func Ops() []*engine.Op { return []*engine.Op{chat, jev} }
 
+// ProviderJev は Jev(TypeSafe AI)の接続の種類。jev.judge は、connection を省くとこの名前の接続を使う。
+const ProviderJev = "typesafe"
+
 // SplitModel は "接続先/モデル" を分ける。
 func SplitModel(ref string) (conn, model string, err error) {
 	conn, model, ok := strings.Cut(ref, "/")
@@ -36,30 +40,56 @@ func SplitModel(ref string) (conn, model string, err error) {
 	return conn, model, nil
 }
 
-// Client は設定の接続先から LLM のクライアントを作る。hc が nil なら既定の HTTP クライアントを使う。
-func Client(svc engine.Services, conn string, hc *http.Client) (llm.Client, error) {
+// Client は設定の接続先から LLM のクライアントを作る。
+func Client(svc engine.Services, conn string) (llm.Client, error) {
+	return newClient(svc, conn, nil)
+}
+
+func newClient(svc engine.Services, conn string, hc *http.Client) (llm.Client, error) {
 	c, err := svc.Connection(conn)
 	if err != nil {
 		return nil, err
 	}
-	if c.Provider == "typesafe" {
+	if c.Provider == ProviderJev {
 		return nil, fmt.Errorf("接続先 %s は Jev 用です。LLM には使えません", conn)
 	}
 	return llm.New(c.Provider, c.BaseURL, c.APIKey, hc)
 }
 
+// onDelivered は、相手につないだ要求ごとに delivered を呼ぶ HTTP クライアント。
+// つないだなら、返事が来なくても(時間切れや中止でも)相手にデータが届いているかもしれないので、届いたものとみなす。
+func onDelivered(base *http.Client, delivered func()) *http.Client {
+	hc := *base
+	rt := hc.Transport
+	if rt == nil {
+		rt = http.DefaultTransport
+	}
+	hc.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		// 返事を待つ間に落ちても残るよう、つないだときに記録する。
+		trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { delivered() }}
+		return rt.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+	})
+	return &hc
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 var chat = &engine.Op{
 	OpSpec: &OpSpec{
-		Name:    "llm.chat",
-		Summary: "LLM に文章を作らせる・判断させる。schema を渡すとその形の JSON で答える",
-		Doc: "model は \"接続先の名前/モデル名\"(接続先は設定で登録したもの)。images は作業フォルダの PNG/JPEG のパスの配列。" +
+		Name:      "llm.chat",
+		Summary:   "LLM に文章を作らせる・判断させる。schema を渡すとその形の JSON で答える",
+		Output:    TUnknown,
+		OutputDoc: "schema がなければ答えの文字列。schema があれば、その形の値",
+		Doc: "model は \"接続先の名前/モデル名\"(使える組み合わせは、コーディネーターの list_models で調べられる)。images は作業フォルダの PNG/JPEG のパスの配列。" +
 			"tools に送り先の一覧(オリジン、* を使える。\"jev\" や \"mcp:サーバー名\"、\"store\"、\"artifact\" も書ける)を渡すと、" +
 			"LLM はツールで単発のシナリオを書いて実行できる(送り先は tools の中だけ)。tools の中に \"jev\" があれば Jev も呼べる。LLM はツールとして LLM を呼べない。",
 		Args: []ArgSpec{{Name: "model", Type: TString, Required: true, Literal: true},
 			{Name: "system", Type: TString}, {Name: "prompt", Type: TString, Required: true},
 			{Name: "images", Type: TArray(TString)},
 			{Name: "schema", Type: TMap(TUnknown), Literal: true, Doc: "答えの JSON Schema"},
-			{Name: "tools", Type: TArray(TString), Literal: true, Doc: "LLM のツールが送ってよい送り先"}},
+			{Name: "tools", Type: TArray(TString), Literal: true, Doc: "LLM のツールが送ってよい送り先(アプリのチャットに送らせるなら \"chat\")"}},
 		Analyze: func(c *OpCheck) *Type {
 			ref, _ := c.LitString("model")
 			conn, _, err := SplitModel(ref)
@@ -89,6 +119,10 @@ var chat = &engine.Op{
 						c.Errorf("LLM はツールとして LLM を呼べません")
 						continue
 					}
+					if d == DestChat {
+						c.Chat()
+						continue
+					}
 					c.Send(d, data)
 					outSrc = append(outSrc, d)
 				}
@@ -99,8 +133,7 @@ var chat = &engine.Op{
 			return out
 		},
 	},
-	Sends: true,
-	Run:   runChat,
+	Run: runChat, // 送るのはツールのシナリオだけ(engine.Op.Sends)
 }
 
 func runChat(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
@@ -109,7 +142,9 @@ func runChat(ctx context.Context, c *engine.Call, args map[string]any) (any, err
 	if err != nil {
 		return nil, err
 	}
-	client, err := Client(c.Env.Services, conn, nil)
+	client, err := newClient(c.Env.Services, conn, onDelivered(http.DefaultClient, func() {
+		c.Shared(DestLLM(conn), "LLM("+model+")に問い合わせました")
+	}))
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +164,6 @@ func runChat(ctx context.Context, c *engine.Call, args map[string]any) (any, err
 	schema, _ := args["schema"].(map[string]any)
 	allow, _ := engine.StringList(args["tools"])
 	history := []llm.Message{{Role: "user", Text: prompt, Images: images}}
-	c.Sent(DestLLM(conn), "LLM("+model+")に問い合わせました")
 
 	var text string
 	if len(allow) == 0 {
@@ -139,7 +173,7 @@ func runChat(ctx context.Context, c *engine.Call, args map[string]any) (any, err
 		}
 		text = res.Text
 	} else {
-		a := &agent.Agent{Client: client, Model: model, System: system + "\n\n" + Guide, Tools: tools(c, allow), MaxTurns: 30}
+		a := &agent.Agent{Client: client, Model: model, System: system, Tools: tools(c, allow), MaxTurns: 30}
 		if schema != nil {
 			_, text, err = a.RunStructured(ctx, history, schema)
 		} else {
@@ -160,14 +194,6 @@ func runChat(ctx context.Context, c *engine.Call, args map[string]any) (any, err
 }
 
 func readImages(c *engine.Call, paths []string) ([]llm.Image, error) {
-	if len(paths) == 0 {
-		return nil, nil
-	}
-	root, err := core.OpenWork(c)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
 	var out []llm.Image
 	for _, p := range paths {
 		clean, err := core.CleanPath(p)
@@ -178,7 +204,7 @@ func readImages(c *engine.Call, paths []string) ([]llm.Image, error) {
 		if mime == "" {
 			return nil, fmt.Errorf("画像 %s は PNG か JPEG でなければなりません", p)
 		}
-		data, err := root.ReadFile(clean)
+		data, err := core.ReadWork(c, clean)
 		if err != nil {
 			return nil, err
 		}
@@ -187,38 +213,51 @@ func readImages(c *engine.Call, paths []string) ([]llm.Image, error) {
 	return out, nil
 }
 
+type subScenarioArgs struct {
+	Scenario json.RawMessage `json:"scenario" jsonschema:"シナリオ"`
+}
+
+type jevArgs struct {
+	State      any            `json:"state" jsonschema:"判定の対象(文字列か JSON)"`
+	Questions  map[string]any `json:"questions" jsonschema:"問いの名前と問い"`
+	Images     []string       `json:"images,omitempty" jsonschema:"作業フォルダの PNG/JPEG のパス。state の中で $image0 のように順番で参照する"`
+	Connection string         `json:"connection,omitempty" jsonschema:"設定の Jev の接続先の名前(既定 typesafe)"`
+	Model      string         `json:"model,omitempty" jsonschema:"既定 jev-latest"`
+}
+
 // tools は llm.chat の LLM に渡すツール。
 func tools(c *engine.Call, allow []string) []*agent.Tool {
 	ops := c.Ops().Without("llm.chat")
+	run := agent.NewTool("run_scenario", "単発のシナリオを実行して出力を受け取る。scenario にシナリオの JSON を渡す。許された送り先: "+
+		strings.Join(allow, ", ")+"。MCP サーバーは mcp を書かずに、元のシナリオで定義した名前で使う。",
+		func(ctx context.Context, in subScenarioArgs) (string, error) {
+			return runSub(ctx, c, ops, allow, in.Scenario)
+		})
+	run.Guide = Guide
 	ts := append(opdoc.Tools(ops, func(ctx context.Context, server string) (any, error) {
 		if !slices.ContainsFunc(allow, func(p string) bool { return MatchDest(p, DestMCP(server)) }) {
 			return nil, fmt.Errorf("MCP サーバー %s は送り先として許されていません", server)
 		}
+		if err := c.Unrecorded(); err != nil {
+			return nil, err
+		}
 		return mcp.ListTools(ctx, c, server)
-	}),
-		&agent.Tool{Name: "run_scenario", Summary: "単発のシナリオを実行して出力を受け取る(送り先は許されたものだけ)",
-			Description: "scenario にシナリオの JSON を渡す。許された送り先: " + strings.Join(allow, ", ") + "。MCP サーバーは mcp を書かずに、元のシナリオで定義した名前で使う。",
-			Schema:      agent.Schema(map[string]any{"scenario": map[string]any{"type": "object"}}, "scenario"),
-			Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
-				args, err := agent.Decode[struct{ Scenario json.RawMessage }](raw)
-				if err != nil {
-					return "", err
-				}
-				return runSub(ctx, c, ops, allow, args.Scenario)
-			}})
+	}), run)
 	if slices.Contains(allow, DestJev) {
-		ts = append(ts, &agent.Tool{Name: "jev", Summary: "Jev(TypeSafe AI)に判定させる",
-			Description: "state(判定の対象)と questions(名前→{type: noul|choice|score, instructions, criteria})を渡す。jev.judge 操作と同じ。",
-			Schema: agent.Schema(map[string]any{"state": map[string]any{}, "questions": map[string]any{"type": "object"}},
-				"state", "questions"),
-			Run: func(ctx context.Context, raw json.RawMessage) (string, error) {
-				args, err := agent.Decode[map[string]any](raw)
-				if err != nil {
+		ts = append(ts, agent.NewTool("jev", "Jev(TypeSafe AI)に判定させる。"+
+			"state(判定の対象)と questions(名前→{type: noul|choice|score, instructions, criteria})を渡す。jev.judge 操作と同じ。",
+			func(ctx context.Context, in jevArgs) (string, error) {
+				if err := c.Unrecorded(); err != nil {
 					return "", err
 				}
-				v, err := runJev(ctx, c, args)
+				images := make([]any, len(in.Images))
+				for i, p := range in.Images {
+					images[i] = p
+				}
+				v, err := runJev(ctx, c, map[string]any{"state": in.State, "questions": in.Questions, "images": images,
+					"connection": in.Connection, "model": in.Model})
 				return agent.JSON(v), err
-			}})
+			}))
 	}
 	return ts
 }
@@ -242,6 +281,9 @@ func runSub(ctx context.Context, c *engine.Call, ops engine.Catalog, allow []str
 			return "", fmt.Errorf("送り先 %s は許されていません(許された送り先: %s)", s.Dest, strings.Join(allow, ", "))
 		}
 	}
+	if r.Chat && !slices.Contains(allow, DestChat) {
+		return "", fmt.Errorf("チャットへの送信は許されていません(許された送り先: %s)", strings.Join(allow, ", "))
+	}
 	for _, u := range r.Secrets {
 		if !slices.ContainsFunc(allow, func(p string) bool { return MatchDest(p, u.Origin) }) {
 			return "", fmt.Errorf("秘密情報 %s %s は、許された送り先のものではありません", u.Origin, u.Name)
@@ -249,7 +291,7 @@ func runSub(ctx context.Context, c *engine.Call, ops engine.Catalog, allow []str
 	}
 	out := c.RunScenario(ctx, sub, ops)
 	if out.Status != engine.Succeeded {
-		return "", fmt.Errorf("シナリオが止まりました(手順 %s): %s", out.Step, out.Error)
+		return "", fmt.Errorf("シナリオが止まりました(ステップ %s): %s", out.Step, out.Error)
 	}
 	return agent.JSON(out.Output), nil
 }
@@ -264,10 +306,15 @@ var jevAnswerType = map[string]*Type{
 
 var jev = &engine.Op{
 	OpSpec: &OpSpec{
-		Name:    "jev.judge",
-		Summary: "Jev(TypeSafe AI)に判定させる。答えは問いの名前ごとの確率や選択",
+		Name:      "jev.judge",
+		Summary:   "Jev(TypeSafe AI)に判定させる。答えは問いの名前ごとの確率や選択",
+		Output:    TMap(TUnknown),
+		OutputDoc: "問いの名前ごとの答え(形は doc)",
 		Doc: `questions は {"名前": {"type": "noul"(はい/いいえ。答えの noul ははいの確率) | "choice"(criteria に {選択肢: 説明}) | "score"(criteria に段階の説明の配列), "instructions": "問い"}}。` +
-			"images は作業フォルダの PNG/JPEG のパスの配列で、state の中で \"$image0\" のように順番で参照する。connection は設定の接続先の名前(既定 typesafe)、model は既定 jev-latest。",
+			"images は作業フォルダの PNG/JPEG のパスの配列で、state の中で \"$image0\" のように順番で参照する。connection は設定の接続先の名前(既定 typesafe)、model は既定 jev-latest。" +
+			`結果は {"問いの名前": 答え}。noul の答えは {"type": "noul", "noul": はいの確率(0〜1)}。` +
+			`choice は {"type": "choice", "choice": 選んだ選択肢, "confidence": 確信度, "probabilities": {選択肢: 確率}}。` +
+			`score は {"type": "score", "score": 選んだ段階(criteria の 0 から数えた位置), "confidence": 確信度, "legend": その段階の説明, "probabilities": {"段階の位置": 確率}}。`,
 		Args: []ArgSpec{{Name: "state", Required: true, Doc: "判定の対象(文字列か JSON)"},
 			{Name: "questions", Type: TMap(TUnknown), Required: true, Literal: true},
 			{Name: "images", Type: TArray(TString)},
@@ -295,7 +342,6 @@ var jev = &engine.Op{
 			return out
 		},
 	},
-	Sends: true,
 	Run: func(ctx context.Context, c *engine.Call, args map[string]any) (any, error) {
 		return runJev(ctx, c, args)
 	},
@@ -309,13 +355,13 @@ func runJev(ctx context.Context, c *engine.Call, args map[string]any) (any, erro
 		return nil, err
 	}
 	if name == "" {
-		name = "typesafe"
+		name = ProviderJev
 	}
 	conn, err := c.Env.Services.Connection(name)
 	if err != nil {
 		return nil, err
 	}
-	if conn.Provider != "typesafe" {
+	if conn.Provider != ProviderJev {
 		return nil, fmt.Errorf("接続先 %s は Jev(typesafe)ではありません", name)
 	}
 	model, err := engine.ArgString(args, "model")
@@ -344,6 +390,7 @@ func runJev(ctx context.Context, c *engine.Call, args map[string]any) (any, erro
 	if base == "" {
 		base = "https://api.typesafe.ai/v1"
 	}
+	hc := onDelivered(jevHTTP, func() { c.Shared(DestJev, "Jev に判定させました") })
 	var res *http.Response
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(base, "/")+"/systemone", bytes.NewReader(data))
@@ -355,7 +402,7 @@ func runJev(ctx context.Context, c *engine.Call, args map[string]any) (any, erro
 		if len(images) > 0 {
 			req.Header.Set("TypeSafe-Danger-Zone-Images", "true")
 		}
-		res, err = jevHTTP.Do(req)
+		res, err = hc.Do(req)
 		if err != nil {
 			return nil, err
 		}
@@ -375,7 +422,6 @@ func runJev(ctx context.Context, c *engine.Call, args map[string]any) (any, erro
 	if err != nil {
 		return nil, err
 	}
-	c.Sent(DestJev, "Jev に判定させました")
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("Jev が %s を返しました: %s", res.Status, bytes.TrimSpace(raw))
 	}

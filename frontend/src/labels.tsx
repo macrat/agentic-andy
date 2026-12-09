@@ -12,8 +12,7 @@ export function endpoint(name: string): string {
     case "secret": return `秘密情報 ${r}`;
   }
   return ({
-    file: "作業フォルダのファイル", store: "データストア", artifact: "アーティファクト", time: "現在時刻",
-    trigger: "起動のきっかけ", jev: "Jev(TypeSafe AI)",
+    store: "データストア", artifact: "アーティファクト", chat: "チャット", trigger: "起動のきっかけ", jev: "Jev(TypeSafe AI)",
   } as Record<string, string>)[name] ?? name;
 }
 
@@ -45,7 +44,7 @@ export function cronText(cron: string): string {
 }
 
 export function triggerText(t: Trigger): string {
-  return t.type === "schedule" ? cronText(t.cron ?? "") : `監視フォルダ ${t.folder}`;
+  return t.type === "schedule" ? cronText(t.cron ?? "") : `監視フォルダ ${t.folder}${t.pattern ? `(${t.pattern})` : ""}`;
 }
 
 export function timeText(iso?: string): string {
@@ -60,7 +59,7 @@ export function timeText(iso?: string): string {
 
 export const authorLabel = { human: "人", ai: "AI", import: "インポート" } as const;
 
-const triggerTypeLabel: Record<string, string> = { schedule: "スケジュール", folder: "監視フォルダ", manual: "手動", oneshot: "単発実行" };
+const triggerTypeLabel: Record<string, string> = { schedule: "スケジュール", folder: "監視フォルダ", manual: "手動", oneshot: "単発実行", probe: "調査" };
 
 export function triggerKind(trigger?: Record<string, unknown>): string {
   const t = String(trigger?.type ?? "");
@@ -73,6 +72,15 @@ export function StatusIcon({ status, title }: { status: RunStatus; title?: strin
 }
 
 export function Investigation({ inv }: { inv: Inv }) {
+  // 調べられなかったときは、原因を推定していないので、実行のエラーをそのまま示す。
+  if (inv.unavailable) {
+    return (
+      <div class="investigation">
+        <div><b>エラー</b>: {inv.cause}</div>
+        <div><b>原因を調べられませんでした</b>: {inv.unavailable}</div>
+      </div>
+    );
+  }
   return (
     <div class="investigation">
       <div><b>推定した原因</b>(確度 {inv.confidence}): {inv.cause}</div>
@@ -81,7 +89,16 @@ export function Investigation({ inv }: { inv: Inv }) {
   );
 }
 
-// sentEvents は、実行がすでに外へ送ったもの(送ったか分からないものも含む)。
-export function sentEvents(run: RunView) {
-  return run.events.filter((e) => e.kind === "sent" || e.kind === "uncertain");
+// SentList は、実行がすでに外へ送ったもの(送ったか分からないものも含む)。
+// inline なら、ないときの「なし」を見出しの横に並べる。
+export function SentList({ run, inline }: { run: RunView; inline?: boolean }) {
+  const sent = run.events.filter((e) => e.kind === "sent" || e.kind === "uncertain");
+  if (sent.length === 0) return inline ? <span class="muted"> なし</span> : <div class="muted">なし</div>;
+  return (
+    <ul>
+      {sent.map((e) => (
+        <li key={e.seq}><code>{e.step}</code> {e.message}{e.kind === "uncertain" ? "(途中で止まったため送信済みとみなしました)" : ""}</li>
+      ))}
+    </ul>
+  );
 }

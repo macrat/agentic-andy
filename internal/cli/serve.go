@@ -6,24 +6,48 @@ import (
 	"errors"
 	"fmt"
 	goio "io"
+	"sync/atomic"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/macrat/agentic-andy/internal/agent"
 	"github.com/macrat/agentic-andy/internal/app"
 )
 
 // serve はタスクをスケジュールに沿って実行し、標準入出力で MCP サーバーとして CLI と同じ機能を出す。
+// MCP のクライアントが何か送ってきていたなら、クライアントが閉じたら終わる(ロックを持って残り続けない)。
+// 何も来ないまま標準入力が閉じたか、標準入力がない(常駐のサービスや cron で /dev/null・空のパイプ・閉じたものに
+// なっているなど)なら、止められるまでタスクを実行し続ける。何も読んでいなければ何も書いていないので、
+// そのときのエラーは標準入力を読めなかったものだけ。
 // MCP の操作は利用者が CLI で行うのと同じ扱いで、承認を求めない。秘密情報の値は出さない。
 func serve(ctx context.Context, a *app.App, io IO) error {
 	if err := a.Start(); err != nil {
 		return err
 	}
-	s := NewMCPServer(a)
-	err := s.Run(ctx, &mcp.IOTransport{Reader: goio.NopCloser(io.In), Writer: nopWriteCloser{io.Out}})
-	if errors.Is(err, context.Canceled) {
+	in := &watchedReader{r: io.In}
+	err := NewMCPServer(a).Run(ctx, &mcp.IOTransport{Reader: goio.NopCloser(in), Writer: nopWriteCloser{io.Out}})
+	if !in.got.Load() {
+		<-ctx.Done()
 		return nil
 	}
-	return err
+	if err != nil && !errors.Is(err, goio.EOF) && !errors.Is(err, context.Canceled) {
+		return err
+	}
+	return nil
+}
+
+// watchedReader は、何か読んだかを覚える。
+type watchedReader struct {
+	r   goio.Reader
+	got atomic.Bool
+}
+
+func (w *watchedReader) Read(p []byte) (int, error) {
+	n, err := w.r.Read(p)
+	if n > 0 {
+		w.got.Store(true)
+	}
+	return n, err
 }
 
 // nopWriteCloser は、MCP の接続が閉じても標準出力を閉じない。
@@ -31,42 +55,23 @@ type nopWriteCloser struct{ goio.Writer }
 
 func (nopWriteCloser) Close() error { return nil }
 
-type idArg struct {
-	ID string `json:"id" jsonschema:"タスクの ID"`
-}
-
-type runIDArg struct {
-	RunID string `json:"run_id" jsonschema:"実行の ID"`
-}
-
-type taskArg struct {
-	ID             string         `json:"id,omitempty" jsonschema:"変更するタスクの ID(task_update のとき)"`
-	Title          string         `json:"title"`
-	Description    string         `json:"description"`
-	Scenario       map[string]any `json:"scenario" jsonschema:"シナリオ"`
-	Triggers       []app.Trigger  `json:"triggers"`
-	BrowserVisible bool           `json:"browserVisible,omitempty"`
-}
-
-func (t taskArg) spec() (app.TaskSpec, error) {
-	b, err := json.Marshal(t.Scenario)
-	return app.TaskSpec{Title: t.Title, Description: t.Description, Scenario: b, Triggers: t.Triggers, BrowserVisible: t.BrowserVisible}, err
-}
-
 type scenarioArg struct {
-	Scenario map[string]any `json:"scenario" jsonschema:"シナリオ"`
-	Triggers []app.Trigger  `json:"triggers,omitempty"`
+	Scenario json.RawMessage `json:"scenario" jsonschema:"シナリオ"`
+}
+
+type checkArg struct {
+	scenarioArg
+	Triggers []app.Trigger `json:"triggers,omitempty"`
 }
 
 type secretArg struct {
 	Origin string `json:"origin" jsonschema:"オリジン(例: https://example.com)"`
 	Name   string `json:"name"`
-	Value  string `json:"value,omitempty" jsonschema:"値(secret_set のとき)"`
 }
 
-type enabledArg struct {
-	ID      string `json:"id"`
-	Enabled bool   `json:"enabled"`
+type secretSetArg struct {
+	secretArg
+	Value string `json:"value"`
 }
 
 type runsArg struct {
@@ -91,7 +96,7 @@ func result(v any, err error) (*mcp.CallToolResult, any, error) {
 }
 
 func tool[In any](s *mcp.Server, name, desc string, fn func(context.Context, In) (any, error)) {
-	mcp.AddTool(s, &mcp.Tool{Name: name, Description: desc}, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: name, Description: desc, InputSchema: agent.JSONSchema[In]()}, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
 		return result(fn(ctx, in))
 	})
 }
@@ -99,20 +104,12 @@ func tool[In any](s *mcp.Server, name, desc string, fn func(context.Context, In)
 // NewMCPServer は CLI と同じ機能を持つ MCP サーバー。
 func NewMCPServer(a *app.App) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "agentic-andy", Version: "1"}, nil)
-	tool(s, "check_scenario", "シナリオ(と起動のきっかけ)を静的チェックし、誤り・読むもの・送るものを返す", func(ctx context.Context, in scenarioArg) (any, error) {
-		b, err := json.Marshal(in.Scenario)
-		if err != nil {
-			return nil, err
-		}
-		_, rep := a.Check(b, in.Triggers)
+	tool(s, "check_scenario", "シナリオ(と起動のきっかけ)を静的チェックし、エラー・読むもの・送るものを返す", func(ctx context.Context, in checkArg) (any, error) {
+		_, rep := a.Check(in.Scenario, in.Triggers)
 		return rep, nil
 	})
 	tool(s, "run_scenario", "シナリオを 1 回実行し、終わるまで待って結果を返す", func(ctx context.Context, in scenarioArg) (any, error) {
-		b, err := json.Marshal(in.Scenario)
-		if err != nil {
-			return nil, err
-		}
-		r, err := a.RunScenario(ctx, b)
+		r, err := a.RunScenario(ctx, in.Scenario)
 		if err != nil {
 			return nil, err
 		}
@@ -120,38 +117,27 @@ func NewMCPServer(a *app.App) *mcp.Server {
 		return r, nil
 	})
 	tool(s, "task_list", "タスクの一覧", func(ctx context.Context, _ struct{}) (any, error) { return a.TaskRows() })
-	tool(s, "task_get", "タスクの詳細", func(ctx context.Context, in idArg) (any, error) { return a.TaskView(in.ID) })
-	tool(s, "task_add", "タスクを追加する", func(ctx context.Context, in taskArg) (any, error) {
-		spec, err := in.spec()
-		if err != nil {
-			return nil, err
-		}
-		return a.SaveTask(app.AuthorHuman, "", spec)
+	tool(s, "task_get", "タスクの詳細", func(ctx context.Context, in app.TaskIDArgs) (any, error) { return a.TaskView(in.ID) })
+	tool(s, "task_add", "タスクを追加する", func(ctx context.Context, in app.TaskSpec) (any, error) {
+		return a.SaveTask(app.AuthorHuman, "", in)
 	})
-	tool(s, "task_update", "タスクを変更する(項目はすべて渡す)", func(ctx context.Context, in taskArg) (any, error) {
-		if in.ID == "" {
-			return nil, errors.New("id を渡してください")
-		}
-		spec, err := in.spec()
-		if err != nil {
-			return nil, err
-		}
-		return a.SaveTask(app.AuthorHuman, in.ID, spec)
+	tool(s, "task_update", "タスクを変更する(項目はすべて渡す)", func(ctx context.Context, in app.UpdateTaskArgs) (any, error) {
+		return a.UpdateTask(app.AuthorHuman, in)
 	})
-	tool(s, "task_delete", "タスクを削除する", func(ctx context.Context, in idArg) (any, error) {
+	tool(s, "task_delete", "タスクを削除する", func(ctx context.Context, in app.TaskIDArgs) (any, error) {
 		_, err := a.DeleteTask(app.AuthorHuman, in.ID)
 		return "削除しました", err
 	})
-	tool(s, "task_set_enabled", "タスクを有効・無効にする", func(ctx context.Context, in enabledArg) (any, error) {
+	tool(s, "task_set_enabled", "タスクを有効・無効にする", func(ctx context.Context, in app.EnabledArgs) (any, error) {
 		_, err := a.SetEnabled(app.AuthorHuman, in.ID, in.Enabled)
 		return "変更しました", err
 	})
 	tool(s, "task_runs", "実行記録の一覧(新しい順)。task_id を渡すとそのタスクだけ", func(ctx context.Context, in runsArg) (any, error) {
-		return a.DB.Runs(in.TaskID, 100)
+		return a.Runs(in.TaskID, 100)
 	})
-	tool(s, "run_log", "実行ログ(手順ごとの記録)", func(ctx context.Context, in runIDArg) (any, error) { return a.RunView(in.RunID) })
-	tool(s, "secret_list", "秘密情報の一覧(オリジンと名前だけ。値は返さない)", func(ctx context.Context, _ struct{}) (any, error) { return a.DB.Secrets() })
-	tool(s, "secret_set", "秘密情報を追加するか、値を変える", func(ctx context.Context, in secretArg) (any, error) {
+	tool(s, "run_log", "実行ログ(ステップごとの記録)", func(ctx context.Context, in app.RunIDArgs) (any, error) { return a.RunView(in.RunID) })
+	tool(s, "secret_list", "秘密情報の一覧(オリジンと名前だけ。値は返さない)", func(ctx context.Context, _ struct{}) (any, error) { return a.Secrets() })
+	tool(s, "secret_set", "秘密情報を追加するか、値を変える", func(ctx context.Context, in secretSetArg) (any, error) {
 		return fmt.Sprintf("%s の %s を保存しました", in.Origin, in.Name), a.SetSecret(in.Origin, in.Name, in.Value)
 	})
 	tool(s, "secret_delete", "秘密情報を削除する", func(ctx context.Context, in secretArg) (any, error) {
