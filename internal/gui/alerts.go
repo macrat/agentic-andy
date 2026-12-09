@@ -129,7 +129,7 @@ func (n *alerter) send(text string) {
 	done := n.deliver(text)
 	n.sending.Done() // ウィンドウを出すのは待たせない(終える途中のメインスレッドを待ち合わせないため)
 	if !done && !n.show() {
-		n.keep(text) // 出そうとする間に終え始めた
+		n.keep(text) // ウィンドウを出そうとする間に終え始めた
 	}
 }
 

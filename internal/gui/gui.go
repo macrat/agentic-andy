@@ -74,6 +74,10 @@ func Run(a *app.App, relaunch []string, exit Exit, lg *slog.Logger) (closed, clo
 		win.Show()
 		win.UnMinimise()
 		win.Focus()
+		if quitting.Load() { // 出している間に閉じ始めた(閉じ始めたほうが隠したあとに出したかもしれない)
+			win.Hide()
+			return false
+		}
 		return true
 	}
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {

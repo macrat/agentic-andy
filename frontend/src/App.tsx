@@ -20,8 +20,9 @@ export function App() {
   const [seen, setSeen] = useState<number>();
   const [seenError, setSeenError] = useState<string>();
   const saving = useRef(Promise.resolve()); // 残すのは順に(古い発言を後から残さない)
+  const saved = useRef<number>(); // 残した(か残している途中の)発言。残せなければ、次にチャットが変わるか開いたときに残し直す
   useEffect(() => {
-    api.chatSeen().then(setSeen, (e) => { setSeen(0); setSeenError(errorText(e)); });
+    api.chatSeen().then((id) => { saved.current = id; setSeen(id); }, (e) => { setSeen(0); setSeenError(errorText(e)); });
   }, []);
   // セットアップは、保存のあとの接続の確かめが終わるまで出したままにする(つながらなければ、そのエラーを見せる)。
   const [inSetup, setInSetup] = useState(false);
@@ -30,10 +31,14 @@ export function App() {
   useEffect(() => {
     if (!chatVisible || !chats?.length || seen === undefined) return;
     const id = chats[chats.length - 1].id;
-    if (id === seen) return;
     setSeen(id);
-    saving.current = saving.current.then(() => api.setChatSeen(id)).then(() => setSeenError(undefined), (e) => setSeenError(errorText(e)));
-  }, [chatVisible, chats, seen]);
+    if (id === saved.current) return;
+    saved.current = id;
+    saving.current = saving.current.then(() => api.setChatSeen(id)).then(() => setSeenError(undefined), (e) => {
+      if (saved.current === id) saved.current = undefined;
+      setSeenError(errorText(e));
+    });
+  }, [chatVisible, chats, seen === undefined]);
   useEffect(() => { if (state?.setupNeeded) setInSetup(true); }, [state?.setupNeeded]);
   // チャットに出せなかった知らせ。上端に、ページを押し下げて出す。状態を読めないページでは、エラーと読み直すボタンを隠さないよう中身の前に置く。
   const banner = (inline: boolean) => !!alerts?.length && (
