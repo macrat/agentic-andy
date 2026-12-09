@@ -294,7 +294,14 @@ func (a *App) settle(ar *activeRun, run *store.Run, out engine.Outcome) {
 	if err := a.db.UpdateRun(run); err != nil {
 		a.lifecycle.Unlock()
 		// andy.db では動いている実行のままなので、次に起動したときに、保存してある位置から続ける。
-		a.Alert(fmt.Sprintf("タスク「%s」の実行 %s の結果を保存できません。次に起動したときに続きから動かします", a.taskTitle(run.TaskID), run.ID), err)
+		next := "次に起動したときに続きから動かします"
+		switch out.Status {
+		case engine.Canceled:
+			next = "次に起動したときに続きから動き始めるので、止めるときはもう一度中止してください"
+		case engine.Waiting:
+			next = "次に起動したときに、待たずに続きから動かします"
+		}
+		a.Alert(fmt.Sprintf("タスク「%s」の実行 %s の結果を保存できません。%s", a.taskTitle(run.TaskID), run.ID, next), err)
 		a.release(run.ID, false)
 		return
 	}

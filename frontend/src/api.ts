@@ -223,17 +223,19 @@ export function useRun(id: string): [RunView | undefined, string | undefined] {
   }, [run, id]);
   useEffect(() => {
     let timer: number | undefined;
+    let live = true; // 別の実行に移ったら、読みかけの記録を足さない
     const off = onChange((t, data) => {
       if (t !== "runlog" || data !== id) return;
       clearTimeout(timer);
       timer = window.setTimeout(() => api.runEvents(id, last.current).then((more) => {
+        if (!live) return;
         more = more.filter((e) => e.seq > last.current);
         if (!more.length) return;
         last.current = more[more.length - 1].seq;
         setEvents((cur) => [...cur, ...more]);
-      }, reload), 80);
+      }, () => { if (live) reload(); }), 80);
     });
-    return () => { off(); clearTimeout(timer); };
+    return () => { live = false; off(); clearTimeout(timer); };
   }, [id, reload]);
   return [run && { ...run, events }, error];
 }

@@ -304,7 +304,7 @@ var check = &engine.Op{
 			return nil, err
 		}
 		// ラベル(かその中の文字)を指したときは、そのラベルの入力欄を使う。
-		box := chromedp.JSPath(fmt.Sprintf("(e => !e || e instanceof HTMLInputElement ? e : (e.closest('label')?.control ?? e))(%s)", sel.one()))
+		box := chromedp.JSPath(fmt.Sprintf("(e => !e || e.tagName === 'INPUT' ? e : (e.closest('label')?.control ?? e))(%s)", sel.one()))
 		state, err := runValue(ctx, s, chromedp.Evaluate[any](fmt.Sprintf("(b => b?.type === 'checkbox' || b?.type === 'radio' ? b.checked : null)(%s)", box)))
 		if err != nil {
 			return nil, err
@@ -436,7 +436,8 @@ var table = &engine.Op{
 			const unique = k => { while (used.has(k)) k += "_"; used.add(k); return k; };
 			const head = headRow ? Array.from(headRow.cells).map((c, i) => unique(norm(c.innerText) || String(i + 1))) : [];
 			const body = rows.filter(r => r !== headRow && r.cells.length > 0);
-			for (let i = head.length; i < Math.max(0, ...body.map(r => r.cells.length)); i++) head.push(unique(String(i + 1)));
+			const width = body.reduce((m, r) => Math.max(m, r.cells.length), 0);
+			for (let i = head.length; i < width; i++) head.push(unique(String(i + 1)));
 			return body.map(r => Object.fromEntries(Array.from(r.cells).map((c, i) => [head[i], norm(c.innerText)])));
 		})(%s)`, sel.one())
 		v, err := runValue(ctx, s, chromedp.Evaluate[[]any](js))

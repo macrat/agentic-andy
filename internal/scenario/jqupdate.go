@@ -140,12 +140,12 @@ func (in *inferer) updateFunc(f *gojq.Func, t *Type, fn func(*Type) *Type) *Type
 		}
 	case "first", "last":
 		if n == 0 {
-			return setElem(t, fn)
+			return setElem(t, fn, false)
 		}
 		return in.update(f.Args[0], t, fn)
 	case "nth":
 		if n == 1 {
-			return setElem(t, fn)
+			return setElem(t, fn, true)
 		}
 		return in.update(f.Args[1], t, fn)
 	case "limit", "skip":
@@ -180,7 +180,7 @@ func setKey(t *Type, k key, fn func(*Type) *Type) *Type {
 	case string:
 		return setField(t, l, fn)
 	case float64:
-		return setElem(t, fn)
+		return setElem(t, fn, l >= 1) // 0 と負の添字は、範囲外でも null で埋まらない
 	}
 	if k.typ.Unknown {
 		return TUnknown
@@ -190,7 +190,7 @@ func setKey(t *Type, k key, fn func(*Type) *Type) *Type {
 		r = Union(r, setAnyField(t, fn))
 	}
 	if k.typ.Has(KNumber) {
-		r = Union(r, setElem(t, fn))
+		r = Union(r, setElem(t, fn, true))
 	}
 	if k.typ.Has(KObject) {
 		r = Union(r, setSlice(t, fn))
@@ -242,15 +242,18 @@ func setField(t *Type, key string, fn func(*Type) *Type) *Type {
 	return r
 }
 
-// setElem は配列の要素 1 つを置き換えた型。範囲外の添字なら null で埋まる。
-func setElem(t *Type, fn func(*Type) *Type) *Type {
+// setElem は配列の要素 1 つを置き換えた型。pad は、範囲外の添字で null で埋まりうるか(長さはわからない)。
+func setElem(t *Type, fn func(*Type) *Type, pad bool) *Type {
 	var r *Type
 	if t.Kinds&KArray != 0 {
 		old := TNull
 		if t.Elem != nil {
 			old = Union(t.Elem, TNull)
 		}
-		r = arrayOf(Union(Union(t.Elem, fn(old)), TNull)) // 長さはわからないので、範囲外の添字で埋まる null を含める
+		r = arrayOf(Union(t.Elem, fn(old)))
+		if pad {
+			r = arrayOf(Union(r.Elem, TNull))
+		}
 	}
 	if t.Kinds&KNull != 0 {
 		if v := fn(TNull); isNever(v) {

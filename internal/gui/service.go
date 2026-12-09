@@ -220,7 +220,7 @@ func fileName(title string) string {
 // maxFileName は、拡張子を除いたファイル名の長さ(バイト)の上限。
 const maxFileName = 200
 
-// deviceNumber は、name が prefix に 1〜9 か ¹²³ を付けた装置の名前か。
+// deviceNumber は、name が prefix に 0〜9 か ¹²³ を付けた装置の名前か。
 func deviceNumber(name, prefix string) bool {
 	n, ok := strings.CutPrefix(name, prefix)
 	return ok && utf8.RuneCountInString(n) == 1 && strings.ContainsAny(n, "0123456789¹²³")

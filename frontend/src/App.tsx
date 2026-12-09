@@ -23,10 +23,13 @@ export function App() {
   const area = route[0];
   const chatVisible = area === "chat" || sideChat;
   useEffect(() => {
-    if (!chatVisible || !chats?.length) return;
-    const id = chats[chats.length - 1].id;
-    setSeen(id);
-    localStorage.setItem("andy.chatSeen", String(id));
+    if (!chats) return;
+    const id = chats.length ? chats[chats.length - 1].id : 0;
+    // 覚えた発言が最後の発言より新しければ、別のデータフォルダ(か作り直した andy.db)のものなので、今ある発言を見たものとする。
+    if (chatVisible || seen > id) {
+      setSeen(id);
+      localStorage.setItem("andy.chatSeen", String(id));
+    }
   }, [chatVisible, chats]);
   useEffect(() => { if (state?.setupNeeded) setInSetup(true); }, [state?.setupNeeded]);
   // チャットに出せなかった知らせ。上端に、ページを押し下げて出す。状態を読めないページでは、エラーと読み直すボタンを隠さないよう中身の前に置く。
