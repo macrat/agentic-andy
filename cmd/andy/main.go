@@ -76,7 +76,7 @@ func main() {
 	if abs, err := filepath.Abs(inst.Dir); err == nil {
 		relaunch[1] = abs
 	}
-	closed, closeFailed, err := gui.Run(inst.App, relaunch, gui.Exit{Close: inst.CloseApp, Record: record, Pending: pending}, lg)
+	closed, closeFailed, err := gui.Run(inst.App, relaunch, gui.Exit{Close: inst.App.Close, Record: record, Pending: pending}, lg)
 	deliver := func(err error) {
 		if !gui.ShowError(err.Error()) {
 			record(err) // ダイアログを出せないので、次に起動したときに知らせる

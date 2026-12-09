@@ -73,7 +73,6 @@ type Instance struct {
 	stop       chan struct{}
 	stopOnce   sync.Once
 	alertsOnce sync.Once
-	exitAlert  string // AlertExitErrors が出した知らせ(閉じるまで残したファイルにあり、閉じなければ次の起動でもう一度知らせる)
 }
 
 // Open はデータフォルダ(空なら OS ごとの既定の場所)をロックして App を開く。
@@ -96,38 +95,17 @@ func Open(dataDir string, lg *slog.Logger) (*Instance, error) {
 	return &Instance{App: a, Dir: dataDir, unlock: unlock, stop: make(chan struct{})}, nil
 }
 
-// Close は App を閉じて(CloseApp)ロックを外す。
+// Close は App を閉じてロックを外す。
 func (i *Instance) Close() error {
-	err := i.CloseApp()
+	err := i.App.Close()
 	return errors.Join(err, i.Unlock())
 }
 
-// CloseApp は App を閉じ、利用者がまだ閉じていない知らせ(App.Alerts)を、次の起動で知らせるよう残す。
-func (i *Instance) CloseApp() error {
-	err := i.App.Close()
-	i.stopWriting()
-	var kept error
-	for _, t := range i.App.Alerts() {
-		if t != i.exitAlert {
-			kept = errors.Join(kept, i.RecordExitError(errors.New(t)))
-		}
-	}
-	if kept != nil {
-		err = errors.Join(err, fmt.Errorf("閉じていない知らせを、次の起動で知らせるように残せません: %w", kept))
-	}
-	return err
-}
-
-// Unlock はロックを外す。CloseApp で閉じたあと、データフォルダに書き終えてから呼ぶ。
+// Unlock はロックを外す。App.Close で閉じたあと、データフォルダに書き終えてから呼ぶ。
 func (i *Instance) Unlock() error {
-	i.stopWriting()
-	return i.unlock()
-}
-
-// stopWriting は、データフォルダに書く goroutine を止めて、終わるのを待つ。
-func (i *Instance) stopWriting() {
 	i.stopOnce.Do(func() { close(i.stop) })
 	i.wg.Wait()
+	return i.unlock()
 }
 
 // exitErrorFile は、画面を出したあとで知らせられなかった終了のときのエラーを、次に起動したときに知らせるために残すファイル。
@@ -200,7 +178,6 @@ func (i *Instance) alertExitErrors() {
 	}
 	const msg = "前回の終了のときにエラーが起きました"
 	text := msg + ": " + prev
-	i.exitAlert = text
 	// 知らせが変わるたびに、この知らせが閉じられたかを確かめる。知らせを閉じている途中に知らせを足さないよう、
 	// 記録は別の goroutine で消す。
 	changed := make(chan struct{}, 1)
@@ -318,5 +295,8 @@ func appendLine(path string, err error) error {
 		return ferr
 	}
 	_, werr := fmt.Fprintf(f, "%s %s\n", time.Now().Format(time.DateTime), err)
+	if werr == nil {
+		werr = f.Sync() // 終えた直後に電源が落ちても失わない
+	}
 	return errors.Join(werr, f.Close())
 }

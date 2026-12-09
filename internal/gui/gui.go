@@ -67,16 +67,18 @@ func Run(a *app.App, relaunch []string, exit Exit, lg *slog.Logger) (closed, clo
 		BackgroundColour:   application.NewRGB(0x1f, 0x1f, 0x1f),
 		UseApplicationMenu: true,
 	})
-	show := func() {
+	show := func() bool {
 		if quitting.Load() {
-			return
+			return false
 		}
 		win.Show()
 		win.UnMinimise()
 		win.Focus()
 		if quitting.Load() { // 出している間に閉じ始めた(閉じ始めたほうが隠したあとに出したかもしれない)
 			win.Hide()
+			return false
 		}
+		return true
 	}
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		e.Cancel()
@@ -88,7 +90,7 @@ func Run(a *app.App, relaunch []string, exit Exit, lg *slog.Logger) (closed, clo
 		}
 	})
 
-	alerts := &alerter{ns: notifications.New(), show: show, relaunch: relaunch, lg: lg}
+	alerts := &alerter{ns: notifications.New(), show: show, relaunch: relaunch, record: exit.Record, ending: quitting.Load, lg: lg}
 	wa.RegisterService(application.NewService(alerts))
 	wa.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		go alerts.ready(a.Alerts)
@@ -165,7 +167,7 @@ func Run(a *app.App, relaunch []string, exit Exit, lg *slog.Logger) (closed, clo
 	}
 	st.SetTooltip("Agentic Andy")
 	st.SetMenu(trayMenu)
-	st.OnClick(show)
+	st.OnClick(func() { show() })
 
 	showPaused = func(p bool) {
 		trayPause.SetChecked(p)
