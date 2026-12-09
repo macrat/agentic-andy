@@ -304,7 +304,7 @@ var check = &engine.Op{
 			return nil, err
 		}
 		// ラベル(かその中の文字)を指したときは、そのラベルの入力欄を使う。
-		box := chromedp.JSPath(fmt.Sprintf("(e => !e || e.tagName === 'INPUT' ? e : (e.closest('label')?.control ?? e))(%s)", sel.one()))
+		box := chromedp.JSPath(fmt.Sprintf("(e => !e || e.localName === 'input' ? e : (e.closest('label')?.control ?? e))(%s)", sel.one()))
 		state, err := runValue(ctx, s, chromedp.Evaluate[any](fmt.Sprintf("(b => b?.type === 'checkbox' || b?.type === 'radio' ? b.checked : null)(%s)", box)))
 		if err != nil {
 			return nil, err
@@ -371,7 +371,7 @@ var selectOption = &engine.Op{
 		// apply が偽なら選ばずに、選べるかだけを確かめる。
 		choose := func(apply bool) chromedp.Action[chromedp.Void] {
 			js := fmt.Sprintf(`((e, by, want, apply) => {
-				if (!e || e.tagName !== "SELECT") return "notselect";
+				if (!e || e.localName !== "select") return "notselect";
 				const norm = s => s.replace(/\s+/g, " ").trim();
 				const o = Array.from(e.options).find(o => by === "value" ? o.value === want : norm(o.text) === norm(want));
 				if (!o) return "nooption";
@@ -427,10 +427,10 @@ var table = &engine.Op{
 			return nil, err
 		}
 		js := fmt.Sprintf(`((t) => {
-			if (!t || t.tagName !== "TABLE") return null;
+			if (!t || t.localName !== "table") return null;
 			const norm = s => s.replace(/\s+/g, " ").trim();
 			const rows = Array.from(t.rows);
-			const headRow = rows.find(r => r.cells.length > 0 && Array.from(r.cells).every(c => c.tagName === "TH"));
+			const headRow = rows.find(r => r.cells.length > 0 && Array.from(r.cells).every(c => c.localName === "th"));
 			// 列の名前は見出しの文字(空なら列の番号)。同じ名前は後ろのものに _ を足して分ける(csv.read と同じ)。
 			const used = new Set();
 			const unique = k => { while (used.has(k)) k += "_"; used.add(k); return k; };

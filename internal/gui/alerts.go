@@ -20,6 +20,8 @@ type alerter struct {
 	relaunch []string // OS の通知を押してアプリを起動し直すときに付ける引数
 	// record は、アプリを終えたあとの知らせ(データフォルダを閉じている間のものなど)を、次の起動で知らせるよう残す。
 	record func(error) error
+	// ending は、アプリを終え始めたか(データフォルダを閉じ始めると、ウィンドウを出さない)。
+	ending func() bool
 	lg     *slog.Logger
 
 	mu       sync.Mutex
@@ -28,7 +30,7 @@ type alerter struct {
 	prepared bool            // OS の通知を準備できたか
 	usable   bool            // OS の通知が許可されて使えるか
 	closed   bool            // アプリを終えて、OS の通知もウィンドウも使えない
-	sending  sync.WaitGroup  // 出している途中の OS の通知
+	sending  sync.WaitGroup  // mark して、まだ出し終えていない知らせ
 }
 
 // ServiceStartup は OS の通知を準備する。使えなくてもアプリは起動する。許可を求めるのは ready でする
@@ -70,7 +72,7 @@ func (n *alerter) authorize() {
 	n.mu.Unlock()
 }
 
-// ServiceShutdown は OS の通知を止める(出している途中の通知を待ってから)。このあとの知らせ(データフォルダを
+// ServiceShutdown は OS の通知を止める(出している途中の知らせを待ってから)。このあとの知らせ(データフォルダを
 // 閉じている間のものなど)は、出さずに record で残す。
 func (n *alerter) ServiceShutdown() error {
 	n.mu.Lock()
@@ -84,9 +86,9 @@ func (n *alerter) ServiceShutdown() error {
 	return n.ns.ServiceShutdown()
 }
 
-// mark は知らせを出すことにして、OS の通知かウィンドウで出すべきか(notify)と、アプリを終えたあとなので
+// mark は知らせを出すことにして、OS の通知かウィンドウで出すべきか(notify)と、アプリを終え始めたので
 // 残すべきか(keep)を返す。アプリが起動する前(起動したときに ready で出す)と、出して利用者がまだ閉じていない
-// 知らせなら、どちらも false。
+// 知らせなら、どちらも false。notify なら、出し終えるまで(send が戻るまで)ServiceShutdown を待たせる。
 func (n *alerter) mark(text string) (notify, keep bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -97,7 +99,16 @@ func (n *alerter) mark(text string) (notify, keep bool) {
 		n.shown = map[string]bool{}
 	}
 	n.shown[text] = true
-	return !n.closed, n.closed
+	if n.closing() {
+		return false, true
+	}
+	n.sending.Add(1) // closed にしたあとは Add しないので、ServiceShutdown の Wait と重ならない
+	return true, false
+}
+
+// closing は、アプリを終え始めたか。mu を持って呼ぶ。
+func (n *alerter) closing() bool {
+	return n.closed || n.ending != nil && n.ending()
 }
 
 // keep は、アプリを終えたあとの知らせを、次の起動で知らせるよう残す。終えるまでに残し終えるよう、知らせを
@@ -111,23 +122,35 @@ func (n *alerter) keep(text string) {
 	}
 }
 
-// send は mark した知らせを OS の通知で出す。通知を使えなければウィンドウを前に出す。
+// send は mark した知らせを OS の通知で出す。通知を使えなければウィンドウを前に出す。出すまでにアプリを
+// 終え始めたら、出さずに残す。
 func (n *alerter) send(text string) {
-	n.mu.Lock()
-	usable := n.usable
-	if usable {
-		n.sending.Add(1) // 通知を止める(ServiceShutdown)のは、出し終えるのを待ってから
+	done := n.deliver(text)
+	n.sending.Done() // ウィンドウを出すのは待たせない(終える途中のメインスレッドを待ち合わせないため)
+	if !done {
+		n.show()
 	}
+}
+
+// deliver は、知らせを OS の通知で出すか、アプリを終え始めたので残す。どちらもできなければ false。
+func (n *alerter) deliver(text string) bool {
+	n.mu.Lock()
+	closing, usable := n.closing(), n.usable
 	n.mu.Unlock()
-	if usable {
+	if !closing && usable {
 		err := n.ns.SendNotification(notifications.NotificationOptions{ID: rand.Text(), Title: "Agentic Andy", Body: text})
-		n.sending.Done()
 		if err == nil {
-			return
+			return true
 		}
 		n.lg.Warn("OS の通知を出せません", "err", err)
+		n.mu.Lock()
+		closing = n.closing()
+		n.mu.Unlock()
 	}
-	n.show()
+	if closing {
+		n.keep(text)
+	}
+	return closing
 }
 
 // alert は知らせを 1 つ出す(mark と send)。

@@ -379,6 +379,7 @@ func TestInferTypes(t *testing.T) {
 		`reduce $xs[] as $x (0; . + $x.n)`:          `number`,
 		`[foreach $xs[] as $x (0; . + 1; $x.name)]`: `string[]`,
 		`["a"] | .[0] |= ascii_downcase`:            `string[]`, `["a"] | last |= ascii_downcase`: `string[]`,
+		`null | .[0] = 1`: `number[]`, `null | first = 1`: `number[]`, `null | .[2] = 1`: `(null | number)[]`,
 		`$o | .a |= tostring`:                      `{a: string, b: string[], c: {d: boolean}}`,
 		`$o | .c.d = 1`:                            `{a: number, b: string[], c: {d: number}}`,
 		`$o | .z //= 3`:                            `{a: number, b: string[], c: {d: boolean}, z: number}`,

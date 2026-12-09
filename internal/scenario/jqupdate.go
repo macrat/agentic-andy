@@ -258,8 +258,10 @@ func setElem(t *Type, fn func(*Type) *Type, pad bool) *Type {
 	if t.Kinds&KNull != 0 {
 		if v := fn(TNull); isNever(v) {
 			r = Union(r, TNull)
-		} else {
+		} else if pad {
 			r = Union(r, TArray(Union(v, TNull)))
+		} else {
+			r = Union(r, TArray(v))
 		}
 	}
 	if r == nil {

@@ -169,6 +169,7 @@ type Settings struct {
 const (
 	settingsKey = "settings"
 	pausedKey   = "paused"
+	chatSeenKey = "chat_seen"
 )
 
 // DefaultSettings は、まだ保存していないときの設定。
@@ -288,6 +289,16 @@ func carryOverPause(db *store.DB) (unreadable, err error) {
 	}
 	return unreadable, db.SetSetting(pausedKey, old.Paused)
 }
+
+// ChatSeen は、利用者が画面で見たチャットの最後の発言の ID(見ていなければ 0)。
+func (a *App) ChatSeen() (int64, error) {
+	var id int64
+	_, err := a.db.GetSetting(chatSeenKey, &id)
+	return id, err
+}
+
+// SetChatSeen は、利用者が画面で見たチャットの最後の発言の ID を残す。
+func (a *App) SetChatSeen(id int64) error { return a.db.SetSetting(chatSeenKey, id) }
 
 // SetPaused はスケジュールと監視フォルダによる起動を止める・再開する。
 func (a *App) SetPaused(paused bool) error {

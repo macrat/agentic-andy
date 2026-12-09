@@ -67,9 +67,9 @@ const findJS = `((kind, q, prefer) => {
 	const bare = want.replace(/ /g, "");
 	const near = t => { t = (t || "").replace(/\s+/g, ""); return t.toLowerCase().includes(bare.toLowerCase()) || t.toUpperCase().includes(bare.toUpperCase()) };
 	const all = docs.flatMap(d => Array.from(d.body ? d.body.querySelectorAll("*") : []))
-		.filter(e => e.tagName === "INPUT" || near(e.textContent));
+		.filter(e => e.localName === "input" || near(e.textContent));
 	const fold = s => s.toLowerCase();
-	const text = new Map(all.map(e => [e, fold(norm(e.tagName === "INPUT" && ["button", "submit", "reset"].includes(e.type) ? e.value : e.innerText))]));
+	const text = new Map(all.map(e => [e, fold(norm(e.localName === "input" && ["button", "submit", "reset"].includes(e.type) ? e.value : e.innerText))]));
 	const inner = xs => xs.filter(e => !xs.some(x => x !== e && e.contains(x)));
 	const same = e => text.get(e) === fold(want), has = e => text.get(e).includes(fold(want));
 	const shown = all.filter(e => !e.checkVisibility || e.checkVisibility());

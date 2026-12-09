@@ -85,7 +85,7 @@ func Run(a *app.App, relaunch []string, exit Exit, lg *slog.Logger) (closed, clo
 		}
 	})
 
-	alerts := &alerter{ns: notifications.New(), show: show, relaunch: relaunch, record: exit.Record, lg: lg}
+	alerts := &alerter{ns: notifications.New(), show: show, relaunch: relaunch, record: exit.Record, ending: quitting.Load, lg: lg}
 	wa.RegisterService(application.NewService(alerts))
 	wa.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		go alerts.ready(a.Alerts)

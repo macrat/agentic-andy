@@ -1,6 +1,6 @@
 // 画面の骨組み。左端のアクティビティバー(チャット・タスク・設定)、サイドバー、本体、右側に開けるチャット、下端のステータスバー。
 import { useEffect, useState } from "preact/hooks";
-import { api, useAction, useLive } from "./api";
+import { api, errorText, useAction, useLive } from "./api";
 import { Chat } from "./Chat";
 import { RunDetail } from "./Run";
 import { Settings, Setup } from "./Settings";
@@ -16,21 +16,24 @@ export function App() {
   const [dismissing, setDismissing] = useState<string[]>(); // 閉じようとした知らせ(知らせが変わったら、閉じられなかったエラーは見せない)
   const route = useRoute();
   const [sideChat, setSideChat] = useState(false);
-  // seen は見たチャットの最後の発言。アプリを開き直しても、見た発言を新しいものとしない。
-  const [seen, setSeen] = useState(() => Number(localStorage.getItem("andy.chatSeen")) || 0);
+  // seen は見たチャットの最後の発言。データフォルダに残すので、アプリを開き直しても見た発言を新しいものとしない。
+  const [stored, storedError] = useLive(() => api.chatSeen(), []);
+  const [seenNow, setSeenNow] = useState<number>();
+  const [seenError, setSeenError] = useState<string>();
+  const seen = seenNow ?? stored ?? (storedError ? 0 : undefined);
   // セットアップは、保存のあとの接続の確かめが終わるまで出したままにする(つながらなければ、そのエラーを見せる)。
   const [inSetup, setInSetup] = useState(false);
   const area = route[0];
   const chatVisible = area === "chat" || sideChat;
   useEffect(() => {
-    if (!chats) return;
+    if (!chats || seen === undefined) return;
     const id = chats.length ? chats[chats.length - 1].id : 0;
-    // 覚えた発言が最後の発言より新しければ、別のデータフォルダ(か作り直した andy.db)のものなので、今ある発言を見たものとする。
-    if (chatVisible || seen > id) {
-      setSeen(id);
-      localStorage.setItem("andy.chatSeen", String(id));
+    // 覚えた発言が最後の発言より新しければ、作り直した andy.db のものなので、今ある発言を見たものとする。
+    if ((chatVisible || seen > id) && seen !== id) {
+      setSeenNow(id);
+      api.setChatSeen(id).then(() => setSeenError(undefined), (e) => setSeenError(errorText(e)));
     }
-  }, [chatVisible, chats]);
+  }, [chatVisible, chats, seen]);
   useEffect(() => { if (state?.setupNeeded) setInSetup(true); }, [state?.setupNeeded]);
   // チャットに出せなかった知らせ。上端に、ページを押し下げて出す。状態を読めないページでは、エラーと読み直すボタンを隠さないよう中身の前に置く。
   const banner = (inline: boolean) => !!alerts?.length && (
@@ -61,7 +64,7 @@ export function App() {
       </div>
     );
   }
-  const unread = (chats ?? []).filter((m) => m.id > seen && m.role === "coordinator").length;
+  const unread = seen === undefined ? 0 : (chats ?? []).filter((m) => m.id > seen && m.role === "coordinator").length;
   const showTasks = area === "tasks" || area === "runs";
   return (
     <div class="app">
@@ -101,6 +104,7 @@ export function App() {
           </button>
         )}
         {actError && <span title={actError}><i class="codicon codicon-error" />{actError}</span>}
+        {(seenError ?? storedError) && <span title={seenError ?? storedError}><i class="codicon codicon-error" />見たチャットを覚えられません: {seenError ?? storedError}</span>}
         {stateError && <span title={stateError}><i class="codicon codicon-error" />状態を読み直せません: {stateError}</span>}
         <span class="spacer" />
         {area !== "chat" && (

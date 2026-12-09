@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { installMock } from "./mock";
 
-async function open(page: Page, opts: { setupNeeded?: boolean } = {}, hash = "") {
+async function open(page: Page, opts: { setupNeeded?: boolean; chatSeen?: number } = {}, hash = "") {
   await page.addInitScript(installMock, opts);
   await page.goto("/" + hash);
 }
@@ -199,6 +199,23 @@ test("タスクを見ながら右側でチャットできる", async ({ page }) 
   await open(page, {}, "#/tasks/t1");
   await page.getByTitle("チャットを右に開く").click();
   await expect(page.locator(".side-chat .card.failure")).toBeVisible();
+});
+
+test("見たチャットはデータフォルダに覚え、開き直しても新しい発言としない", async ({ page }) => {
+  await open(page, {}, "#/tasks/t1");
+  const button = page.getByTitle("チャットを右に開く");
+  await expect(button.locator(".dot")).toBeVisible();
+  await button.click();
+  await page.getByTitle("右のチャットを閉じる").click();
+  await expect(button.locator(".dot")).toHaveCount(0);
+  const seen = await page.evaluate(() => (window as any).__mock.chatSeen); // eslint-disable-line @typescript-eslint/no-explicit-any
+  const last = await page.evaluate(() => (window as any).__mock.chat.at(-1).id); // eslint-disable-line @typescript-eslint/no-explicit-any
+  expect(seen).toBe(last);
+
+  const reopened = await page.context().newPage();
+  await open(reopened, { chatSeen: last }, "#/tasks/t1");
+  await expect(reopened.getByTitle("チャットを右に開く")).toBeVisible();
+  await expect(reopened.getByTitle("チャットを右に開く").locator(".dot")).toHaveCount(0);
 });
 
 test("タスクを見ているところから新しいタスクを作り始められる", async ({ page }) => {

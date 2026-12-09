@@ -253,6 +253,8 @@ func (s *Service) Chat(before int64) ([]*store.ChatMessage, error) {
 	return s.a.ChatMessages(before, 100)
 }
 
+func (s *Service) ChatSeen() (int64, error)                           { return s.a.ChatSeen() }
+func (s *Service) SetChatSeen(id int64) error                         { return s.a.SetChatSeen(id) }
 func (s *Service) SendChat(text string, files []app.Attachment) error { return s.a.Chat(text, files) }
 
 func (s *Service) Approval(id string) (*app.ApprovalView, error) { return s.a.ApprovalView(id) }

@@ -47,3 +47,22 @@ func TestAlerterAfterShutdown(t *testing.T) {
 		t.Fatalf("shown=%d recorded=%v", shown, recorded)
 	}
 }
+
+// データフォルダを閉じ始めたあと(ウィンドウを出さなくなったあと)の知らせも、出さずに残す。
+func TestAlerterWhileClosing(t *testing.T) {
+	shown, ending := 0, false
+	var recorded []string
+	n := &alerter{show: func() { shown++ }, record: func(err error) error { recorded = append(recorded, err.Error()); return nil },
+		ending: func() bool { return ending }, lg: slog.New(slog.DiscardHandler)}
+	n.ready(func() []string { return nil })
+	notify, _ := n.mark("閉じ始める前に受け取った知らせ")
+	ending = true
+	n.published("閉じ始めたあとの知らせ")
+	if notify {
+		n.send("閉じ始める前に受け取った知らせ")
+	}
+	n.sending.Wait()
+	if shown != 0 || len(recorded) != 2 {
+		t.Fatalf("shown=%d recorded=%v", shown, recorded)
+	}
+}

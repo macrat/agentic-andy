@@ -2,7 +2,7 @@
 // 返す値は src/api.ts の型に合わせる(型が Go の JSON とずれていれば、画面も同じようにずれる)。
 import type { Approval, ChatMessage, Report, Run, RunEvent, Scenario, SecretRef, SecretRequest, Settings, TaskView, Version } from "../src/api";
 
-export function installMock(initial: { setupNeeded?: boolean } = {}) {
+export function installMock(initial: { setupNeeded?: boolean; chatSeen?: number } = {}) {
   type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
   const emit = (topic: string, data?: unknown) => setTimeout(() => (window as Any).__andyEmit?.(topic, data), 0);
   const now = () => new Date().toISOString();
@@ -48,6 +48,7 @@ export function installMock(initial: { setupNeeded?: boolean } = {}) {
     thinking: false,
     paused: false,
     alerts: [] as string[],
+    chatSeen: initial.chatSeen ?? 0,
   };
   let nextId = 1;
   const post = (m: Omit<ChatMessage, "id" | "at">) => { s.chat.push({ id: nextId++, at: now(), ...m }); emit("chat"); };
@@ -124,6 +125,8 @@ export function installMock(initial: { setupNeeded?: boolean } = {}) {
     CancelRun: (id: string) => { s.calls.push(["CancelRun", id]); },
     ResumeRun: (id: string) => { s.calls.push(["ResumeRun", id]); },
     Chat: () => s.chat,
+    ChatSeen: () => s.chatSeen,
+    SetChatSeen: (id: number) => { s.chatSeen = id; },
     SendChat: (text: string, files: Any[]): unknown => {
       if (s.sendGate) return s.sendGate.then(() => { s.sendGate = undefined; return andy.SendChat(text, files); });
       s.calls.push(["SendChat", text, files.map((f) => f.name)]);

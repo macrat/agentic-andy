@@ -207,7 +207,7 @@ var typeText = &engine.Op{
 			if strings.ContainsAny(value, "\r\n") {
 				// 1 行の入力欄では改行が Enter になり、フォームを送ってしまう(送ったことを記録しないまま)。
 				// 入れられないなら、消す前に断る。
-				multiline, err := chromedp.Evaluate[bool](fmt.Sprintf(`(e => e.tagName === "TEXTAREA" || e.isContentEditable)(%s)`, sel.one()))(ctx, t)
+				multiline, err := chromedp.Evaluate[bool](fmt.Sprintf(`(e => e.localName === "textarea" || e.isContentEditable)(%s)`, sel.one()))(ctx, t)
 				if err != nil {
 					return err
 				}
@@ -296,8 +296,8 @@ var text = &engine.Op{
 }
 
 // textJS は、要素の画面に出ている文字を返す関数。入力欄は入っている値、選択欄は選んでいる選択肢の文字。
-const textJS = `(e => e.tagName === "INPUT" || e.tagName === "TEXTAREA" ? e.value :
-	e.tagName === "SELECT" ? (e.selectedOptions[0]?.text ?? "") : e.innerText)`
+const textJS = `(e => e.localName === "input" || e.localName === "textarea" ? e.value :
+	e.localName === "select" ? (e.selectedOptions[0]?.text ?? "") : e.innerText)`
 
 // noWaitDoc は、当てはまるすべての要素を読む操作(evalAll)の説明。
 const noWaitDoc = "要素が現れるのを待たずに、今あるものを読む(なければ空の配列)。後から読み込まれる要素は、browser.wait で現れるのを待ってから読む。"

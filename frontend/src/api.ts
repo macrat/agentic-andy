@@ -109,6 +109,9 @@ export const api = {
   resumeRun: (id: string) => call<void>("ResumeRun", id),
   runEvents: (id: string, after: number) => call<RunEvent[]>("RunEvents", id, after),
   chat: (before: number) => call<ChatMessage[]>("Chat", before),
+  // chatSeen は、画面で見たチャットの最後の発言(データフォルダごと)。
+  chatSeen: () => call<number>("ChatSeen"),
+  setChatSeen: (id: number) => call<void>("SetChatSeen", id),
   sendChat: (text: string, files: Attachment[]) => call<void>("SendChat", text, files),
   approval: (id: string) => call<Approval>("Approval", id),
   // edited は、単発実行の承認でカードの上で直したシナリオ。
